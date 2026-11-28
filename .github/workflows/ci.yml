@@ -189,6 +189,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y openvswitch-switch build-essential autoconf automake libtool pkg-config libssl-dev python3-six
+      - name: Offline paired backup and per-owner staged recovery with live OVS forwarding
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo -- env OVS_CI_SYSTEMD_RESTART=1 GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            python3 tests/daemon/smoke.py --bin-dir outputs/runtime --offline-pair-probe
+      - name: Independent owner-locked VLAN checkpoint publication and verification
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -o pipefail
+          go test -c -o outputs/runtime/vlan-checkpoint.test ./internal/repository/sqlite
+          sudo -- outputs/runtime/vlan-checkpoint.test \
+            -test.run '^TestVLANCheckpoint(OfflinePublicationAndIndependentVerification|InterruptedStagingPreservesVerifiedCheckpoint)$' -test.v -test.timeout=120s \
+            | go tool test2json -p native-vlan-checkpoint | tee test-results/go-offline-vlan-checkpoint.json
       - name: Bounded Ethernet-header capture on a disposable Linux network
         if: runner.environment == 'github-hosted'
         run: |
@@ -437,19 +450,6 @@ jobs:
           done
       - name: Real systemd, Unix peers and isolated OVS forwarding smoke test
         run: sudo -- python3 tests/daemon/smoke.py --bin-dir outputs/runtime
-      - name: Offline paired backup and per-owner staged recovery with live OVS forwarding
-        if: runner.environment == 'github-hosted'
-        run: |
-          sudo -- env OVS_CI_SYSTEMD_RESTART=1 GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-            python3 tests/daemon/smoke.py --bin-dir outputs/runtime --offline-pair-probe
-      - name: Independent owner-locked VLAN checkpoint publication and verification
-        if: runner.environment == 'github-hosted'
-        run: |
-          set -o pipefail
-          go test -c -o outputs/runtime/vlan-checkpoint.test ./internal/repository/sqlite
-          sudo -- outputs/runtime/vlan-checkpoint.test \
-            -test.run '^TestVLANCheckpoint(OfflinePublicationAndIndependentVerification|InterruptedStagingPreservesVerifiedCheckpoint)$' -test.v -test.timeout=120s \
-            | go tool test2json -p native-vlan-checkpoint | tee test-results/go-offline-vlan-checkpoint.json
       - name: Real authentication, encrypted sessions and revocation across daemon restarts
         run: sudo -- python3 tests/daemon/authentication.py --bin-dir outputs/runtime
       - name: Encrypted TLS identity, fresh connection confirmation and real recovery deadline

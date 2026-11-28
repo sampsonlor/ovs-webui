@@ -198,10 +198,18 @@ def stop_restored_daemon(component):
             raise
 
 
+def closed_restore_image(image):
+    sidecars = [image.with_name(image.name + suffix) for suffix in ('-wal', '-shm', '-journal')]
+    present = {path.suffix: path.lstat().st_size for path in sidecars if os.path.lexists(path)}
+    assert not present, ('owner command left SQLite sidecars on the working copy', present)
+    return closing(sqlite3.connect(image.as_uri() + '?mode=ro&immutable=1', uri=True))
+
+
 def reconcile_restored_manager(manager, fixture, scratch_database, manager_key, owner, ipc_socket):
     def lifecycle(immutable):
-        params = '?mode=ro' + ('&immutable=1' if immutable else '')
-        with sqlite3.connect(scratch_database.as_uri() + params, uri=True, timeout=0.2) as db:
+        reader = (closed_restore_image(scratch_database) if immutable else
+                  closing(sqlite3.connect(scratch_database.as_uri() + '?mode=ro', uri=True, timeout=0.2)))
+        with reader as db:
             return db.execute('SELECT generation,state,pending_digest,restore_required FROM inventory_state').fetchone()
 
     previous = lifecycle(True)
@@ -232,10 +240,10 @@ def reconcile_restored_manager(manager, fixture, scratch_database, manager_key, 
         stop_restored_daemon(component)
     offline = live_args + ['--reconciliation-reason', 'Reviewed disposable OVS restore evidence', '--reconcile-ovsdb']
     refused = subprocess.run(offline + ['0' * 64], check=False, capture_output=True, text=True, timeout=15)
-    assert refused.returncode != 0 and lifecycle(True)[0] == previous[0]
+    assert refused.returncode != 0 and lifecycle(True) == observed
     run(*offline, observed[2])
     accepted = lifecycle(True)
-    assert accepted[0] != previous[0] and accepted[1:] == ('confirmed', '', 0)
+    assert accepted[0] != previous[0] and accepted[1:] == ('confirmed', '', 0), (previous, accepted)
     return service
 
 
@@ -346,19 +354,13 @@ def canonical_restore_stage(binary_dir, fixture, destination, pair, manager_db, 
             os.chown(image, owner.pw_uid, owner.pw_gid)
         work[kind] = image
 
-    def closed_image(image):
-        sidecars = [image.with_name(image.name + suffix) for suffix in ('-wal', '-shm', '-journal')]
-        present = {path.suffix: path.lstat().st_size for path in sidecars if os.path.lexists(path)}
-        assert not present, ('owner command left SQLite sidecars on the working copy', present)
-        return closing(sqlite3.connect(image.as_uri() + '?mode=ro&immutable=1', uri=True))
-
     def rows(image, query):
-        with closed_image(image) as db:
+        with closed_restore_image(image) as db:
             return db.execute(query).fetchone()
 
     def logical_digest(image):
         digest = hashlib.sha256()
-        with closed_image(image) as db:
+        with closed_restore_image(image) as db:
             for statement in db.iterdump():
                 digest.update(statement.encode('utf-8') + b'\n')
         return digest.hexdigest()
