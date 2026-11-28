@@ -439,6 +439,23 @@ test('native Port VLAN Exact Restore requires the reviewed member and stages a c
   expect(nativeState()).toEqual(native);
 });
 
+function nativePortConfiguration(raw: string) {
+  const port = JSON.parse(raw) as {
+    data: unknown[][];
+    headings: string[];
+  };
+  const column = port.headings.indexOf('external_ids');
+  expect(column).toBeGreaterThanOrEqual(0);
+  expect(port.data).toHaveLength(1);
+  const [type, entries] = port.data[0][column] as ['map', [string, string][]];
+  expect(type).toBe('map');
+  const markerKey = 'ovs-webui.vlan-commit';
+  const marker = entries.find(([key]) => key === markerKey)?.[1];
+  // The provider keeps its reserved commit evidence through compensation.
+  port.data[0][column] = ['map', entries.filter(([key]) => key !== markerKey)];
+  return { configuration: port, marker };
+}
+
 test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the exact native Port on rollback', async ({
   page,
 }) => {
@@ -458,6 +475,7 @@ test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the 
   const before = (await apiRead<Workspace>(page, '/workspace')).candidate!;
   expect(before.intents).toEqual([]);
   const native = nativeState();
+  const originalPort = nativePortConfiguration(native.port);
   const memberUUID = vsctl('get', 'Interface', port, '_uuid');
   const destination = await apiRead<Port>(page, `/ports/${id}`);
   expect(destination.interface_refs).toHaveLength(1);
@@ -513,12 +531,20 @@ test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the 
   expect(staged).toMatchObject({
     id: before.id,
     instance_generation: generation,
-    intents: [expect.objectContaining({
+    intents: [{
       operation: 'port.vlan.set',
-      object: { management_id: id, ovs_uuid: document.ports[0].binding.ovs_uuid },
-      value: { vlan_mode: 'access', tag: restoredTag, trunks: [] },
-    })],
+      object: {
+        management_id: id,
+        ovs_uuid: document.ports[0].binding.ovs_uuid,
+        table: 'Port',
+        instance_generation: generation,
+      },
+      schema_digest: document.schema_digest,
+      before: { vlan_mode: 'access', tag: 10, trunks: [], cvlans: [] },
+      value: { vlan_mode: 'access', tag: restoredTag, trunks: [], cvlans: [] },
+    }],
   });
+  expect(staged.revision).not.toBe(before.revision);
 
   const validating = page.waitForResponse(apiReply('POST', '/validations'));
   await page.getByRole('button', { name: 'Validate Candidate', exact: true }).click();
@@ -586,7 +612,11 @@ test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the 
   });
   expect(applied.allowed_actions).toContain('rollback');
   expect(vsctl('get', 'Port', port, 'tag')).toBe(String(restoredTag));
-  expect(BigInt(nativeState().nextConfig)).toBeGreaterThan(BigInt(native.nextConfig));
+  const appliedNative = nativeState();
+  const appliedMarker = nativePortConfiguration(appliedNative.port).marker;
+  expect(appliedMarker).toMatch(/^[a-f0-9]{64}$/);
+  expect(appliedMarker).not.toBe(originalPort.marker);
+  expect(BigInt(appliedNative.nextConfig)).toBeGreaterThan(BigInt(native.nextConfig));
 
   const decisionPath = transactionPath + '/decisions';
   const rollback = page.getByRole('button', { name: 'Request rollback', exact: true });
@@ -624,8 +654,11 @@ test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the 
   expect(vsctl('get', 'Port', port, 'tag')).toBe('10');
   expect(vsctl('get', 'Interface', port, '_uuid')).toBe(memberUUID);
   const after = nativeState();
-  expect(after.port).toBe(native.port);
-  expect(BigInt(after.nextConfig)).toBeGreaterThan(BigInt(native.nextConfig));
+  const restoredPort = nativePortConfiguration(after.port);
+  expect(restoredPort.configuration).toEqual(originalPort.configuration);
+  expect(restoredPort.marker).toMatch(/^[a-f0-9]{64}$/);
+  expect(restoredPort.marker).not.toBe(appliedMarker);
+  expect(BigInt(after.nextConfig)).toBeGreaterThan(BigInt(appliedNative.nextConfig));
   expect(commands).toEqual([
     '/api/v1' + importPath,
     '/api/v1/validations',
