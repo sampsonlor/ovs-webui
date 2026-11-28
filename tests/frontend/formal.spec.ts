@@ -3906,20 +3906,44 @@ test('closing the browser leaves the actual 120-second server deadline and rollb
   await awaiting(page);
   const url = page.url(),
     id = url.split('/').pop();
-  const original = await get(context, '/transactions/' + id);
+  const path = '/transactions/' + id;
+  const original: Transaction = await get(context, path);
+  if (original.confirmation_deadline === null)
+    throw new Error('Missing Safe Apply deadline');
   expect(
     Date.parse(original.confirmation_deadline) -
       Date.parse(original.server_time),
   ).toBeGreaterThan(100000);
   await page.close();
+  let readUnavailable = false;
+  let restored: Transaction | undefined;
   await expect
-    .poll(async () => (await get(context, '/transactions/' + id)).safe_apply, {
-      timeout: 145000,
-      intervals: [2000],
-    })
+    .poll(
+      async () => {
+        const reply = await getReply(context, path);
+        if (reply.status() === 503) {
+          expect((await reply.json()).code).toBe('AUTH_UNAVAILABLE');
+          expect(readUnavailable, 'repeated unavailable transaction read').toBe(
+            false,
+          );
+          readUnavailable = true;
+          return 'temporarily-unavailable';
+        }
+        expect(reply.status(), path).toBe(200);
+        const transaction: Transaction = await reply.json();
+        expect(transaction.id).toBe(id);
+        expect(transaction.instance_generation).toBe(original.instance_generation);
+        expect(transaction.confirmation_deadline).toBe(original.confirmation_deadline);
+        if (transaction.safe_apply === 'rolled-back') restored = transaction;
+        return transaction.safe_apply;
+      },
+      { timeout: 145000, intervals: [2000] },
+    )
     .toBe('rolled-back');
-  const restored = await get(context, '/transactions/' + id);
-  expect(restored.confirmation_deadline).toBe(original.confirmation_deadline);
+  if (!restored) throw new Error('Missing authoritative rollback evidence');
+  expect(Date.parse(restored.server_time)).toBeGreaterThanOrEqual(
+    Date.parse(original.confirmation_deadline),
+  );
   expect(vsctl('get', 'Port', 'inv-p1', 'tag')).toBe('41');
   const reopened = await context.newPage();
   await reopened.goto(url);
