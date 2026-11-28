@@ -1,0 +1,115 @@
+name: AlmaLinux stock VM preflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_solve:
+        description: Attempt a same-boot read-only DNF solve from the frozen signed metadata
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/workflows/alma-stock-preflight.yml
+      - tests/packaging/alma9_stock_preflight.py
+      - tests/packaging/alma9_stock_rpmdb.py
+      - tests/packaging/test_alma9_stock_preflight.py
+      - tests/packaging/test_alma9_stock_rpmdb.py
+      - tests/packaging/alma9_asset_verify.py
+      - tests/packaging/qemu_lifecycle.py
+      - tests/packaging/guest_os_release.py
+      - tests/packaging/ubuntu_qemu_pilot.py
+      - tests/packaging/ubuntu_ovs_debs.py
+
+permissions:
+  contents: read
+
+jobs:
+  observe:
+    name: AlmaLinux 9.9 stock preflight (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            machine: x86_64
+            runner: ubuntu-24.04
+            qemu: qemu-system-x86
+          - arch: arm64
+            machine: aarch64
+            runner: ubuntu-24.04-arm
+            qemu: qemu-system-arm
+    env:
+      STOCK_ARCH: ${{ matrix.arch }}
+      STOCK_MACHINE: ${{ matrix.machine }}
+      STOCK_QEMU: ${{ matrix.qemu }}
+      STOCK_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      STOCK_DRY_SOLVE: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_solve }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ env.STOCK_COMMIT }}
+      - name: Prepare QEMU on the disposable runner
+        shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = "$STOCK_MACHINE"
+          test -r /etc/apt/sources.list.d/ubuntu.sources
+          opts=(-o Dir::Etc::sourceparts=- -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources)
+          sudo apt-get "${opts[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${opts[@]}" install -y --no-install-recommends "$STOCK_QEMU" qemu-utils cloud-image-utils genisoimage
+      - name: Record the stock guest without installing packages
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$STOCK_COMMIT"
+          report="$RUNNER_TEMP/alma-stock-preflight.json"
+          evidence="$RUNNER_TEMP/alma-stock-rpmdb"
+          mkdir -m 0700 -- "$evidence"
+          solver=()
+          if test "$STOCK_DRY_SOLVE" = true; then
+            metadata="$RUNNER_TEMP/alma-solve-metadata"
+            solution="$RUNNER_TEMP/alma-stock-solver.json"
+            if timeout 180s python3 -B tests/packaging/alma9_solver_metadata.py --arch "$STOCK_ARCH" --output "$metadata" > "$RUNNER_TEMP/alma-metadata-result.json"; then
+              sum="$(sha256sum "$metadata/metadata.json")"
+              solver=(--solve-metadata "$metadata" --solve-metadata-sha256 "${sum%% *}" --solve-report "$solution")
+            else
+              python3 -B - <<'PY' > "$solution"
+          import json
+          import os
+          print(json.dumps({"state": "unavailable", "scope": "alma-rpm-offline-solve-only",
+                            "reason": "frozen-signed-metadata-unavailable", "architecture": os.environ["STOCK_ARCH"],
+                            "commit": os.environ["STOCK_COMMIT"], "run_id": int(os.environ["GITHUB_RUN_ID"]),
+                            "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"])}))
+          PY
+            fi
+          fi
+          python3 -B tests/packaging/alma9_stock_preflight.py --arch "$STOCK_ARCH" --commit "$STOCK_COMMIT" \
+            --rpmdb-evidence "$evidence" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT" "${solver[@]}" > "$report"
+          python3 -B tests/packaging/alma9_stock_preflight.py --arch "$STOCK_ARCH" --commit "$STOCK_COMMIT" --verify-report "$report"
+          python3 -B tests/packaging/alma9_stock_rpmdb.py --arch "$STOCK_ARCH" --commit "$STOCK_COMMIT" \
+            --stock-report "$report" --evidence "$evidence" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
+          printf '%s\n' 'Recorded stock AlmaLinux observations. Inspect the evidence for missing capabilities.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain stock-only evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: alma-9.9-stock-preflight-${{ matrix.arch }}
+          path: ${{ runner.temp }}/alma-stock-preflight.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain separate RPMDB evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: alma-9.9-stock-rpmdb-${{ matrix.arch }}
+          path: ${{ runner.temp }}/alma-stock-rpmdb/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain optional same-boot dry solve evidence
+        if: env.STOCK_DRY_SOLVE == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: alma-9.9-stock-dry-solve-${{ matrix.arch }}
+          path: ${{ runner.temp }}/alma-stock-solver.json
+          if-no-files-found: error
+          retention-days: 7

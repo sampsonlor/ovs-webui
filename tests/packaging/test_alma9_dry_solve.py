@@ -1,0 +1,239 @@
+from pathlib import Path
+import gzip
+import json
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+import alma9_dry_solve as solve
+import alma9_solver_metadata as metadata
+from test_alma9_stock_rpmdb import STOCK_HEADERS, report as stock_report
+
+
+def signed_xml(compressed):
+    entries = []
+    for kind, raw, body in compressed:
+        digest = metadata.digest(body)
+        entries.append(f"""
+        <data type="{kind}"><checksum type="sha256">{digest}</checksum>
+          <open-checksum type="sha256">{metadata.digest(raw)}</open-checksum>
+          <location href="repodata/{digest}-{metadata.FILES[kind]}"/>
+          <size>{len(body)}</size><open-size>{len(raw)}</open-size>
+        </data>""")
+    return ('<repomd xmlns="http://linux.duke.edu/metadata/repo">' + "".join(entries) + "</repomd>").encode()
+
+
+class AlmaSolverMetadataTests(unittest.TestCase):
+    def setUp(self):
+        self.contents = [("primary", b"primary"), ("filelists", b"file lists"),
+                         ("group", b"groups"), ("updateinfo", b"updates")]
+        self.objects = [(kind, body, body if kind == "group" else gzip.compress(body, mtime=0)) for kind, body in self.contents]
+        self.repomd = signed_xml(self.objects)
+        self.pins = {"amd64": {"BaseOS": metadata.digest(self.repomd)}}
+
+    def test_frozen_signed_source_materializes_and_independently_rechecks_complete_tree(self):
+        tree = dict((f"repodata/{metadata.digest(body)}-{metadata.FILES[kind]}", body)
+                    for kind, _, body in self.objects)
+        tree.update({"repodata/repomd.xml": self.repomd, "repodata/repomd.xml.asc": b"synthetic-detached-signature"})
+        native_url = metadata.source("BaseOS", "amd64")[0]
+        requested = []
+
+        def fetch(url, destination, maximum):
+            requested.append(url)
+            content = tree[url.removeprefix(native_url)] if url.startswith(native_url) else b"synthetic-key"
+            self.assertLessEqual(len(content), maximum)
+            destination.write_bytes(content)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(metadata, "PINS", self.pins):
+            output = Path(tmp).resolve() / "repository"
+            with patch.object(metadata.assets, "gpg"), patch.object(metadata.assets, "verify_key") as key, patch.object(
+                    metadata.assets, "verify_signature_status") as signature:
+                receipt = metadata.materialize("amd64", output, fetch=fetch)
+            self.assertEqual(key.call_count, 2)
+            signature.assert_called_once()
+            self.assertEqual(set(requested), {pair[0] for pair in metadata.KEYS.values()} | {native_url + path for path in tree})
+            doc = metadata.verify_materialized(output, "amd64", receipt)
+            self.assertEqual(doc["repositories"]["BaseOS"]["repomd_sha256"], self.pins["amd64"]["BaseOS"])
+            self.assertEqual(doc["architecture"], "amd64")
+            with self.assertRaisesRegex(ValueError, "receipt differs"):
+                metadata.verify_materialized(output, "amd64", "f" * 64)
+            ref = next(path for path in tree if path.endswith("-primary.xml.gz"))
+            (output / "BaseOS" / ref).write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "signed metadata digest differs"):
+                metadata.verify_materialized(output, "amd64", receipt)
+
+    def test_rejects_missing_metadata_path_rewrites_and_decompression_mismatch(self):
+        with self.assertRaisesRegex(ValueError, "metadata missing"):
+            metadata.references(signed_xml(self.objects[:1]), "BaseOS")
+        with self.assertRaisesRegex(ValueError, "metadata identity"):
+            metadata.references(self.repomd.replace(b"repodata/", b"../"), "BaseOS")
+        with self.assertRaisesRegex(ValueError, "metadata entry"):
+            metadata.references(signed_xml(self.objects + self.objects[:1]), "BaseOS")
+        with self.assertRaisesRegex(ValueError, "XML"):
+            metadata.references(b"<!DOCTYPE repomd>" + self.repomd, "BaseOS")
+        primary = next(item for item in metadata.references(self.repomd, "BaseOS") if item.kind == "primary")
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp).resolve() / "primary.xml.gz"
+            file.write_bytes(self.objects[0][2])
+            with self.assertRaisesRegex(ValueError, "decompression exceeds"):
+                metadata.verify_content(file, metadata.Item(primary.kind, primary.href, primary.size, primary.sha256,
+                                                           primary.open_size - 1, primary.open_sha256), True)
+
+
+class Query:
+    def __init__(self, installed, available):
+        self.stock, self.remote = installed, available
+
+    def __iter__(self):
+        return iter(self.remote)
+
+    def installed(self):
+        return self.stock
+
+    def available(self):
+        return self
+
+    def filter(self, **fields):
+        return Query(self.stock, [pkg for pkg in self.remote if all(getattr(pkg, key) == value for key, value in fields.items())])
+
+
+def package(root, repo, key, sha256):
+    name, epoch, version, release, arch = key
+    path = root / repo / "Packages" / name[:1] / f"{name}-{version}-{release}.{arch}.rpm"
+    return SimpleNamespace(name=name, epoch=epoch, version=version, release=release, arch=arch, downloadsize=10,
+                           reponame=repo, chksum=(3, bytes.fromhex(sha256)), remote_location=lambda **opts: path.as_uri())
+
+
+class AlmaDrySolveTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path("/metadata").resolve()
+        self.stock = [("rpm", 0, "4.16.1.3", "43.el9_9", "x86_64")]
+        self.selected = [package(self.root, "nfv", key, value) for key, value in solve.reviewed_roots("amd64").items()]
+        self.selected += [package(self.root, "BaseOS", ("unbound-libs", 0, "1.26.1", "1.el9_9", "x86_64"), "f" * 64)]
+        self.base = Mock()
+        self.base.conf = SimpleNamespace(substitutions={})
+        self.base.repos.iter_enabled.return_value = iter(())
+        self.base.sack.query.return_value = Query([package(self.root, "BaseOS", self.stock[0], "a" * 64)], self.selected)
+        self.base.resolve.return_value = True
+        self.base.transaction = SimpleNamespace(install_set=self.selected, remove_set=())
+
+    def resolve(self):
+        return solve.resolve_only(self.base, "amd64", self.root / "work", self.root / "copied-stock", self.root, self.stock, 3)
+
+    def test_resolve_only_reads_private_stock_and_locked_local_repos_without_transaction(self):
+        rows = self.resolve()
+        self.assertEqual([row["name"] for row in rows], sorted(pkg.name for pkg in self.selected))
+        self.assertTrue(all(row["url"].startswith("https://") for row in rows))
+        self.assertEqual(self.base.package_install.call_count, 2)
+        self.base.resolve.assert_called_once_with(allow_erasing=False)
+        self.base.do_transaction.assert_not_called()
+        self.base.download_packages.assert_not_called()
+        self.base.read_all_repos.assert_not_called()
+        self.base.fill_sack.assert_called_once_with(load_system_repo=True, load_available_repos=True)
+        sources = [call.kwargs["baseurl"][0] for call in self.base.repos.add_new_repo.call_args_list]
+        self.assertEqual(sources, [(self.root / repo).as_uri() + "/" for repo in metadata.PINS["amd64"]])
+        self.assertFalse(self.base.conf.plugins)
+        self.assertFalse(self.base.conf.install_weak_deps)
+
+    def test_refuses_removals_changed_root_identity_and_external_package_source(self):
+        self.base.transaction.remove_set = (self.selected[0],)
+        with self.assertRaisesRegex(ValueError, "remove or replace"):
+            self.resolve()
+        self.base.transaction.remove_set = ()
+        initial = self.selected[0].chksum
+        self.selected[0].chksum = (3, b"x" * 32)
+        with self.assertRaisesRegex(ValueError, "target identity unavailable"):
+            self.resolve()
+        self.selected[0].chksum = initial
+        self.selected[-1].remote_location = lambda **opts: "https://outside.invalid/package.rpm"
+        with self.assertRaisesRegex(ValueError, "escaped its local"):
+            self.resolve()
+
+
+class SameBootSolveTests(unittest.TestCase):
+    def setUp(self):
+        self.report = stock_report()
+        self.report["observations"]["python"] = {"dnf_python": "available", "state": "usable"}
+        self.raw = solve.stock.stock_report_bytes(self.report)
+        self.metadata_sha = "f" * 64
+        self.nonce = "1" * 32
+        self.before = {"machine_id": "e" * 32, "boot_id": self.report["boot_id"]}
+        self.identity = solve.guest_report_identity(self.report, self.raw, 52, 2, self.metadata_sha)
+
+    def observe(self, work, exported):
+        return solve.observe_in_guest(work, 32323, self.nonce, self.before, self.report, self.raw, 52, 2,
+                                      work / "metadata", self.metadata_sha, exported)
+
+    def test_absent_export_or_bindings_does_not_stage_anything(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(solve.stock.vm, "upload") as upload, patch.object(
+                solve.stock.vm, "guest") as guest:
+            work = Path(tmp).resolve()
+            unavailable = self.observe(work, ("export-failed", None))
+            self.assertEqual(unavailable, {**self.identity, "state": "unavailable", "reason": "export-failed"})
+            self.report["observations"]["python"]["dnf_python"] = "unavailable"
+            unavailable = self.observe(work, ("", STOCK_HEADERS))
+            self.assertEqual(unavailable, {**self.identity, "state": "unavailable", "reason": "native-solver-bindings-unavailable"})
+            self.assertFalse(list(work.iterdir()))
+            guest.assert_not_called()
+            upload.assert_not_called()
+
+    def test_stages_only_fixed_attested_inputs_then_invokes_nonroot_solver(self):
+        dummy_sha = "a" * 64
+        snapshot_sha = "d" * 64
+        tree = {"repositories": {"nfv": {"repomd_sha256": dummy_sha, "signature_sha256": dummy_sha,
+                "files": [{"href": "repodata/pinned-primary.xml.gz", "size": 96, "sha256": dummy_sha}]}}}
+        good = {**self.identity, "state": "observed", "rpmdb_sha256": snapshot_sha,
+                "source_headers_sha256": solve.rpmdb.sha256(STOCK_HEADERS),
+                "candidate_selection": {"format": "ovs-webui.alma-offline-rpm-selection.v1", "architecture": "amd64",
+                "image_sha256": self.report["image"]["sha256"], "rpmdb_sha256": snapshot_sha,
+                "ovs_release": "3.3.4-107.el9", "packages": [
+                    {**dict(zip(solve.stock.NEVRA_FIELDS, key)), "sha256": digest}
+                    for key, digest in solve.reviewed_roots("amd64").items()]}}
+        events = []
+
+        def guest(work, port, args, **kwargs):
+            if args[0] == solve.GUEST_PYTHON:
+                self.assertEqual(args[4], solve.GUEST_STAGE)
+                self.assertEqual(args[6:], [self.nonce, self.before["machine_id"], self.before["boot_id"]])
+                events.append(args[5])
+                return subprocess.CompletedProcess(args, 0, b"", b"")
+            events.append("solve")
+            self.assertEqual(args[:4], ["/usr/sbin/runuser", "-u", "nobody", "--"])
+            self.assertEqual(kwargs, {"timeout": 260, "check": False})
+            self.assertIn(self.metadata_sha, args)
+            self.assertIn(self.identity["stock_report_sha256"], args)
+            return subprocess.CompletedProcess(args, 0, json.dumps(good).encode(), b"")
+
+        def upload(work, port, interpreter, src, target, maximum, checksum):
+            target_root = "/run/ovs-webui-alma-solver-" + self.nonce + "/inputs/"
+            self.assertTrue(target.startswith(target_root))
+            events.append(target.removeprefix(target_root))
+            if src.name == "rpmdb.headers":
+                self.assertEqual(maximum, len(STOCK_HEADERS))
+                self.assertEqual(checksum, good["source_headers_sha256"])
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(solve.metadata, "verify_materialized", return_value=tree), patch.object(
+                solve.stock.vm, "upload", side_effect=upload), patch.object(solve.stock.vm, "guest", side_effect=guest):
+            self.assertEqual(self.observe(Path(tmp).resolve(), ("", STOCK_HEADERS)), good)
+        self.assertEqual(events[0], "start")
+        self.assertEqual(events[-2:], ["seal", "solve"])
+        self.assertEqual(set(events[1:-2]), {"stock.json", "evidence/rpmdb.headers", "evidence/rpmdb-evidence.json",
+                         "metadata/metadata.json", "metadata/nfv/repodata/pinned-primary.xml.gz",
+                         "metadata/nfv/repodata/repomd.xml", "metadata/nfv/repodata/repomd.xml.asc",
+                         *("code/" + name for name in solve.SOLVER_FILES)})
+        with self.assertRaisesRegex(ValueError, "report identity differs"):
+            solve.verify_guest_solution({**good, "run_attempt": 3}, self.identity, good["source_headers_sha256"])
+
+    def test_reboot_invalidates_only_solver_evidence(self):
+        bare = {**self.identity, "state": "observed"}
+        response = subprocess.CompletedProcess([], 0, b"", b"")
+        remote = Mock(return_value=response)
+        with patch.object(solve.stock, "parse_identity", return_value=self.before):
+            self.assertIs(solve.bind_solver_boot(bare, self.identity, self.before, self.nonce, remote), bare)
+        with patch.object(solve.stock, "parse_identity", return_value={**self.before, "boot_id": "new"}):
+            failed = solve.bind_solver_boot(bare, self.identity, self.before, self.nonce, remote)
+        self.assertEqual(failed["reason"], "solver-guest-identity-unavailable")
+        self.assertEqual(failed["state"], "unavailable")
+        self.assertEqual(self.report["boot_id"], self.before["boot_id"])

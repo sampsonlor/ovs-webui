@@ -1,0 +1,443 @@
+"""Run one package lifecycle cell in a locally qualified disposable QEMU guest."""
+
+import argparse
+from contextlib import contextmanager
+import hashlib
+import inspect
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+from guest_os_release import read_guest_os_release
+from ubuntu_ovs_debs import MAX_DEB, MAX_MANIFEST, RELEASES, reviewed_manifest
+
+
+ARCH = {"amd64": ("qemu-system-x86_64", "q35"), "arm64": ("qemu-system-aarch64", "virt")}
+DISTRO = {"ubuntu": ("24.04", "deb"), "debian": ("13", "deb"), "rocky": ("9", "rpm"), "almalinux": ("9", "rpm")}
+REPO = Path(__file__).resolve().parents[2]
+GUEST_ROOT = "/var/lib/ovs-webui-package-ci"
+GUEST_HARNESS = GUEST_ROOT + "/launcher/tests/packaging/lifecycle_vm.py"
+GUEST_OVS = GUEST_ROOT + "/launcher/tests/packaging/provision_dummy_ovs.py"
+GUEST_OFFLINE_OVS = GUEST_ROOT + "/launcher/tests/packaging/ubuntu_ovs_debs.py"
+HASH = re.compile(r"[a-f0-9]{64}")
+BOOT = re.compile(r"[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
+MAX_DISK = 32 << 30
+MAX_PACKAGE = 256 << 20
+MAX_FIRMWARE = 128 << 20
+LIFECYCLE_STAGES = ("prior-installed", "operator-bootstrap-verified", "pre-upgrade-pair-verified",
+                    "candidate-upgrade-verified", "manager-schema-admission-verified",
+                    "default-removal-preserved-state", "reinstall-verified")
+POST_UPGRADE_RECOVERY = "worker-terminated-after-deb-commit"
+GUEST_ACTIONS = frozenset({"prepare", "upload-input", "stage-offline-ovs", "start-ovs-fixture",
+                           "exercise", "reboot", "verify-reboot"})
+GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
+                       for stage in (*LIFECYCLE_STAGES, "ovs-baseline-verified",
+                                     "reboot-identity-verified", "boot-forwarding-verified")}
+
+# Run only over the pinned, fresh guest SSH connection. Before producing an
+# identity or allowing the marker, require the same isolation as the harness.
+GUEST_PROBE = inspect.getsource(read_guest_os_release) + r"""
+import json, os, platform, re, subprocess, sys
+from pathlib import Path
+nonce = sys.argv[1]
+hostname = 'ovs-webui-package-ci-' + nonce[:8]
+assert os.geteuid() == 0 and platform.node() == hostname
+assert Path('/proc/1/comm').read_text().strip() == 'systemd'
+assert subprocess.run(['systemd-detect-virt', '--vm'], capture_output=True).stdout.strip() in (b'qemu', b'kvm')
+assert subprocess.run(['systemd-detect-virt', '--container'], capture_output=True).returncode != 0
+if sys.argv[2] == 'with-fixture':
+    run = Path('/run/ovs-webui-package-ci/ovs')
+    assert all((run / name).is_socket() for name in ('db.sock', 'switch.ctl', 'ci-pkg.mgmt'))
+    witness = json.loads((run / 'ready.json').read_bytes())
+    assert witness == dict(nonce=nonce, boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+distro = read_guest_os_release()
+machine = Path('/etc/machine-id').read_text().strip()
+assert re.fullmatch('[0-9a-f]{32}', machine) and machine != '0' * 32
+print(json.dumps(dict(machine_id=machine, boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+    hostname=hostname, distribution=distro['ID'], release=distro['VERSION_ID'],
+    arch={'x86_64':'amd64','aarch64':'arm64'}[platform.machine()])))
+"""
+
+GUEST_PREPARE = r"""
+import json, os, stat, sys
+from pathlib import Path
+root, nonce, machine, boot = Path('/var/lib/ovs-webui-package-ci'), *sys.argv[1:]
+assert Path('/etc/machine-id').read_text().strip() == machine
+assert Path('/proc/sys/kernel/random/boot_id').read_text().strip() == boot
+info = root.parent.lstat()
+assert root.parent.resolve() == root.parent and stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and info.st_mode & 0o022 == 0
+assert not os.path.lexists('/etc/ovs-webui-package-ci.json')
+os.umask(0o077)
+root.mkdir(mode=0o700)
+artifacts = root / 'artifacts'
+artifacts.mkdir(mode=0o700, exist_ok=True)
+info = artifacts.lstat()
+assert stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and info.st_mode & 0o022 == 0
+assert not any(artifacts.iterdir())
+(root / 'launcher').mkdir(mode=0o700)
+(root / 'launcher/packaging').mkdir(mode=0o700)
+(root / 'launcher/tests').mkdir(mode=0o700)
+(root / 'launcher/tests/packaging').mkdir(mode=0o700)
+os.umask(0o077)
+with Path('/etc/ovs-webui-package-ci.json').open('x') as marker:
+    json.dump(dict(nonce=nonce, machine_id=machine, purpose='ovs-webui-package-lifecycle'), marker)
+"""
+
+GUEST_PUT = r"""
+import hashlib, os, sys
+from pathlib import Path
+path, checksum, maximum = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+os.umask(0o077)
+total, sha = 0, hashlib.sha256()
+with path.open('xb') as output:
+    while block := sys.stdin.buffer.read(1 << 20):
+        total += len(block)
+        if total > maximum:
+            raise RuntimeError('guest artifact exceeds its limit')
+        output.write(block)
+        sha.update(block)
+if total == 0 or sha.hexdigest() != checksum:
+    raise RuntimeError('guest artifact digest differs')
+"""
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def release_supported(distribution, release, package_format):
+    stable, native = DISTRO[distribution]
+    same_release = release == stable or native == "rpm" and re.fullmatch(r"9\.[0-9]{1,2}", release)
+    return bool(same_release and package_format in (native, "tar"))
+
+
+def copy_verified(source, destination, checksum, maximum, *, sparse=False):
+    """Verify the private bytes QEMU or the guest actually consumes."""
+    require(HASH.fullmatch(checksum), "a lowercase SHA-256 is required")
+    total, digest = 0, hashlib.sha256()
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    with os.fdopen(os.open(source, flags), "rb") as original:
+        info = os.fstat(original.fileno())
+        require(stat.S_ISREG(info.st_mode) and 0 < info.st_size <= maximum, "invalid local input size or type")
+        with destination.open("xb") as private:
+            while block := original.read(1 << 20):
+                if sparse and total == 0:
+                    require(not block.startswith(b"QFI\xfb"), "the local fixture disk must be raw")
+                total += len(block)
+                require(total <= maximum, "local input exceeds its limit")
+                digest.update(block)
+                if sparse and block.count(0) == len(block):
+                    private.seek(len(block), os.SEEK_CUR)
+                else:
+                    private.write(block)
+            private.truncate(total)
+    require(total == info.st_size and digest.hexdigest() == checksum, "local input SHA-256 differs")
+
+
+def command(args, work, *, timeout=30, stdin=None, check=True):
+    # Local tools use this account's installed binaries and this work directory.
+    # In particular, do not inherit SSH agent/proxy, cloud or QEMU variables.
+    env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(work),
+           "LC_ALL": "C", "TMPDIR": str(work)}
+    result = subprocess.run(args, cwd=work, env=env, stdin=stdin if stdin else subprocess.DEVNULL,
+                            capture_output=True, timeout=timeout)
+    if check:
+        require(result.returncode == 0, f"{Path(args[0]).name} failed with status {result.returncode}")
+    return result
+
+
+def qemu_arguments(arch, port, firmware):
+    require(1024 <= port <= 65535 and (arch != "arm64" or firmware), "invalid QEMU port or missing arm64 firmware")
+    binary, machine = ARCH[arch]
+    args = [binary, "-machine", machine, "-accel", "tcg,thread=multi", "-cpu", "max", "-smp", "2", "-m", "3072",
+            "-nodefaults", "-no-user-config", "-display", "none", "-monitor", "none", "-serial", "file:serial.log",
+            "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+            "-netdev", f"user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:{port}-:22",
+            "-device", "virtio-net-pci,netdev=ssh",
+            "-drive", "if=none,id=disk,file=overlay.qcow2,format=qcow2",
+            "-device", "virtio-blk-pci,drive=disk,bootindex=1",
+            "-drive", "if=none,id=seed,file=seed.iso,format=raw,readonly=on",
+            "-device", "virtio-blk-pci,drive=seed"]
+    if firmware:
+        args.extend(["-drive", "if=pflash,file=firmware-code.fd,format=raw,readonly=on",
+                     "-drive", "if=pflash,file=firmware-vars.fd,format=raw"])
+    return args
+
+
+def make_seed(work, nonce, port):
+    for name in ("client-key", "guest-key"):
+        command(["ssh-keygen", "-q", "-t", "ed25519", "-C", "ovs-package-fixture", "-N", "", "-f", name], work)
+    guest_public = (work / "guest-key.pub").read_text().strip()
+    client_public = "restrict " + (work / "client-key.pub").read_text().strip()
+    user_data = {
+        "hostname": "ovs-webui-package-ci-" + nonce[:8], "preserve_hostname": False,
+        "disable_root": False, "ssh_pwauth": False, "allow_public_ssh_keys": False,
+        "ssh_genkeytypes": [], "ssh_deletekeys": True, "ssh_publish_hostkeys": {"enabled": False},
+        "ssh_keys": {"ed25519_private": (work / "guest-key").read_text(), "ed25519_public": guest_public},
+        "users": [{"name": "root", "lock_passwd": True, "ssh_authorized_keys": [client_public]}],
+    }
+    (work / "known-hosts").write_text(f"[127.0.0.1]:{port} {guest_public}\n")
+    (work / "user-data").write_text("#cloud-config\n" + json.dumps(user_data) + "\n")
+    (work / "meta-data").write_text(f"instance-id: ovs-package-{nonce}\nlocal-hostname: {user_data['hostname']}\n")
+    command(["cloud-localds", "--filesystem", "iso9660", "seed.iso", "user-data", "meta-data"], work)
+
+
+def ssh_arguments(port):
+    return ["ssh", "-F", "/dev/null", "-T", "-p", str(port), "-i", "client-key",
+            "-o", "UserKnownHostsFile=known-hosts", "-o", "GlobalKnownHostsFile=/dev/null",
+            "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "UpdateHostKeys=no",
+            "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
+            "-o", "ProxyCommand=none", "-o", "ProxyJump=none", "-o", "ClearAllForwardings=yes",
+            "-o", "ForwardAgent=no", "-o", "ControlMaster=no", "-o", "ConnectTimeout=4", "root@127.0.0.1"]
+
+
+def guest_failure(action, stderr):
+    stderr = stderr or b""
+    tail = stderr[-(16 << 10):]
+    if len(tail) < len(stderr):
+        tail = tail.partition(b"\n")[2]
+    for line in reversed(tail.split(b"\n")):
+        if line in GUEST_STAGE_MARKERS:
+            return f"guest action {action} failed (last stage: {GUEST_STAGE_MARKERS[line]})"
+    return f"guest action {action} failed (last stage: unreported)"
+
+
+def guest(work, port, args, *, action=None, timeout=30, stdin=None, check=True):
+    require(action is None or action in GUEST_ACTIONS, "invalid guest action")
+    try:
+        result = command(ssh_arguments(port) + [shlex.join(args)], work, timeout=timeout, stdin=stdin, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        if not check and action is None:
+            raise
+        raise RuntimeError(guest_failure(action or "remote-command", getattr(error, "stderr", None))) from None
+    if check and result.returncode != 0:
+        raise RuntimeError(guest_failure(action or "remote-command", result.stderr))
+    require(len(result.stdout) < 128 << 10, "guest report exceeds its limit")
+    return result
+
+
+def check_guest(info, nonce, arch, distribution, release, previous):
+    require(isinstance(info, dict) and info.get("hostname") == "ovs-webui-package-ci-" + nonce[:8] and info.get("arch") == arch and
+            info.get("distribution") == distribution and info.get("release") == release and
+            re.fullmatch(r"[a-f0-9]{32}", info.get("machine_id", "")) and BOOT.fullmatch(info.get("boot_id", "")),
+            "guest fixture platform or identity differs")
+    if previous:
+        require(info["machine_id"] == previous["machine_id"], "guest instance changed during reboot")
+        return info["boot_id"] != previous["boot_id"]
+    return True
+
+
+def wait_guest(vm, work, port, args, nonce, previous=None):
+    deadline = time.monotonic() + args.boot_timeout
+    while time.monotonic() < deadline:
+        require(vm.poll() is None, "QEMU exited before guest readiness")
+        try:
+            mode = "with-fixture" if previous else "fresh-guest"
+            result = guest(work, port, [args.guest_python, "-I", "-B", "-c", GUEST_PROBE, nonce, mode], timeout=10, check=False)
+        except subprocess.TimeoutExpired:
+            result = None
+        if result is not None and result.returncode == 0:
+            info = json.loads(result.stdout)
+            if check_guest(info, nonce, args.arch, args.distribution, args.release, previous):
+                return info
+        time.sleep(2)
+    which = "a new boot" if previous else "a pinned guest SSH and systemd identity"
+    raise RuntimeError(f"did not observe {which} within the boot budget")
+
+
+@contextmanager
+def launched(vm_args, work):
+    with (work / "qemu.log").open("xb") as log:
+        vm = subprocess.Popen(vm_args, cwd=work, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                              env={"PATH": os.environ.get("PATH", os.defpath), "HOME": str(work), "LC_ALL": "C"})
+        try:
+            yield vm
+        finally:
+            if vm.poll() is None:
+                vm.terminate()
+                try:
+                    vm.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    vm.kill()
+                    vm.wait(timeout=10)
+
+
+def upload(work, port, interpreter, source, target, maximum, checksum=None):
+    if checksum is None:
+        require(source.stat().st_size <= maximum, "local harness file exceeds its limit")
+        checksum = hashlib.sha256(source.read_bytes()).hexdigest()
+    with source.open("rb") as stream:
+        guest(work, port, [interpreter, "-I", "-B", "-c", GUEST_PUT, target, checksum, str(maximum)],
+              action="upload-input", stdin=stream, timeout=180)
+
+
+def prepare_offline_inputs(work, args):
+    if args.offline_ovs_debs is None:
+        return {}
+    require(RELEASES.get(args.distribution) == args.release and
+            args.format in {"deb", "tar"}, "offline OVS platform differs")
+    manifest = work / f"{args.distribution}-ovs.json"
+    copy_verified(args.offline_ovs_debs, manifest, args.offline_ovs_debs_sha256, MAX_MANIFEST)
+    packages = reviewed_manifest(manifest.read_bytes(), args.offline_ovs_debs_sha256, args.arch, args.distribution)
+    for name, details in packages.items():
+        filename = name + ".deb"
+        copy_verified(args.offline_ovs_debs.parent / filename, work / filename, details["sha256"], MAX_DEB)
+    return packages
+
+
+def stage_offline_ovs(work, port, args, nonce, before, packages):
+    interpreter = args.guest_python
+    upload(work, port, interpreter, REPO / "tests/packaging/ubuntu_ovs_debs.py", GUEST_OFFLINE_OVS, 1 << 20)
+    guest_inputs = GUEST_ROOT + "/artifacts/"
+    upload(work, port, interpreter, work / f"{args.distribution}-ovs.json", guest_inputs + f"{args.distribution}-ovs.json", MAX_MANIFEST,
+           args.offline_ovs_debs_sha256)
+    for name, details in packages.items():
+        filename = name + ".deb"
+        upload(work, port, interpreter, work / filename, guest_inputs + filename, MAX_DEB, details["sha256"])
+    result = guest(work, port, ["env", "OVS_WEBUI_PACKAGE_VM=1", interpreter, "-I", "-B", GUEST_OFFLINE_OVS,
+                                 nonce, before["boot_id"], args.arch, args.offline_ovs_debs_sha256, args.distribution],
+                   action="stage-offline-ovs", timeout=300)
+    require(json.loads(result.stdout) == {f"{args.distribution}_ovs_debs_sha256": args.offline_ovs_debs_sha256},
+            "guest did not verify the reviewed offline OVS inputs")
+
+
+def exercise(work, port, args, nonce, before, offline_ovs=None):
+    interpreter = args.guest_python
+    guest(work, port, [interpreter, "-I", "-B", "-c", GUEST_PREPARE, nonce, before["machine_id"], before["boot_id"]],
+          action="prepare")
+    upload(work, port, interpreter, REPO / "tests/packaging/lifecycle_vm.py", GUEST_HARNESS, 1 << 20)
+    upload(work, port, interpreter, REPO / "tests/packaging/guest_os_release.py",
+           GUEST_ROOT + "/launcher/tests/packaging/guest_os_release.py", 1 << 20)
+    upload(work, port, interpreter, REPO / "packaging/build_artifacts.py", GUEST_ROOT + "/launcher/packaging/build_artifacts.py", 1 << 20)
+    upload(work, port, interpreter, REPO / "tests/packaging/provision_dummy_ovs.py", GUEST_OVS, 1 << 20)
+    if offline_ovs:
+        stage_offline_ovs(work, port, args, nonce, before, offline_ovs)
+    guest(work, port, ["env", "OVS_WEBUI_PACKAGE_VM=1", interpreter, "-I", "-B", GUEST_OVS, "install", "--nonce", nonce],
+          action="start-ovs-fixture", timeout=110)
+    prior = GUEST_ROOT + "/artifacts/prior." + args.format
+    candidate = GUEST_ROOT + "/artifacts/candidate." + args.format
+    upload(work, port, interpreter, work / "prior", prior, MAX_PACKAGE, args.prior_sha256)
+    upload(work, port, interpreter, work / "candidate", candidate, MAX_PACKAGE, args.candidate_sha256)
+    prefix = ["env", "OVS_WEBUI_PACKAGE_VM=1", interpreter, "-I", "-B", GUEST_HARNESS]
+    operation = prefix + ["exercise", "--nonce", nonce, "--format", args.format, "--prior", prior,
+                          "--prior-sha256", args.prior_sha256, "--candidate", candidate, "--candidate-sha256", args.candidate_sha256]
+    if args.verify_post_upgrade_recovery:
+        operation.append("--verify-post-upgrade-recovery")
+    report = json.loads(guest(work, port, operation, action="exercise", timeout=900).stdout)
+    require(report.get("boot_id_before") == before["boot_id"], "exercise boot evidence differs")
+    verify_upgrade_recovery_report(args, report)
+    reboot = guest(work, port, ["systemctl", "--no-block", "reboot"], action="reboot", timeout=15, check=False)
+    if reboot.returncode not in (0, 255):
+        raise RuntimeError(guest_failure("reboot", reboot.stderr))
+    return prefix
+
+
+def accept_report(args, before, after, report):
+    require(before["boot_id"] != after["boot_id"] and report["boot_id_before"] == before["boot_id"] and
+            report["boot_id_after"] == after["boot_id"] and
+            report["prior"]["sha256"] == args.prior_sha256 and report["candidate"]["sha256"] == args.candidate_sha256 and
+            report["format"] == args.format and report.get("boot_forwarding") is True and report["forwarding_samples"] > 0,
+            "reboot, package or forwarding evidence differs")
+    require(all(report["host"][key] == before[key] for key in ("arch", "distribution", "release")) and
+            report["stages"] == list(LIFECYCLE_STAGES) and
+            report.get("manager_schema_compatibility") in {"schema-unchanged", "prior-refused-newer-schema"},
+            "incomplete lifecycle evidence")
+    keys = ("host", "format", "prior", "candidate", "candidate_file", "boot_id_before", "boot_id_after", "ovs_config_sha256",
+            "ovs_processes", "boot_ovs_processes", "ovs_version", "stages", "manager_schema_compatibility",
+            "forwarding_samples", "boot_forwarding")
+    verify_upgrade_recovery_report(args, report)
+    if args.verify_post_upgrade_recovery:
+        keys += ("post_upgrade_recovery",)
+    return {"image_sha256": args.image_sha256, "lifecycle": {key: report[key] for key in keys}}
+
+
+def verify_upgrade_recovery_report(args, report):
+    if args.verify_post_upgrade_recovery:
+        require(args.format == "deb" and report.get("post_upgrade_recovery") == POST_UPGRADE_RECOVERY,
+                "missing exact post-upgrade recovery evidence")
+    else:
+        require("post_upgrade_recovery" not in report, "unexpected post-upgrade recovery evidence")
+
+
+def qualification(args):
+    with tempfile.TemporaryDirectory(prefix="ovs-package-qemu-") as tmp:
+        work = Path(tmp).resolve()
+        require(work.stat().st_mode & 0o077 == 0, "work directory is not private")
+        nonce = secrets.token_hex(16)
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+        # If another process claims the port before QEMU binds it, the fresh
+        # pinned host key prevents the driver from sending files to that process.
+        offline_ovs = prepare_offline_inputs(work, args)
+        copy_verified(args.image, work / "base.raw", args.image_sha256, MAX_DISK, sparse=True)
+        (work / "base.raw").chmod(0o400)
+        for name, path, checksum in (("prior", args.prior, args.prior_sha256), ("candidate", args.candidate, args.candidate_sha256)):
+            copy_verified(path, work / name, checksum, MAX_PACKAGE)
+        if args.firmware_code:
+            copy_verified(args.firmware_code, work / "firmware-code.fd", args.firmware_code_sha256, MAX_FIRMWARE)
+            copy_verified(args.firmware_vars, work / "firmware-vars.fd", args.firmware_vars_sha256, MAX_FIRMWARE)
+        command(["qemu-img", "create", "-f", "qcow2", "-F", "raw", "-b", "base.raw", "overlay.qcow2"], work)
+        make_seed(work, nonce, port)
+        with launched(qemu_arguments(args.arch, port, bool(args.firmware_code)), work) as vm:
+            before = wait_guest(vm, work, port, args, nonce)
+            prefix = exercise(work, port, args, nonce, before, offline_ovs)
+            after = wait_guest(vm, work, port, args, nonce, before)
+            result = guest(work, port, prefix + ["verify-reboot", "--nonce", nonce], action="verify-reboot", timeout=300)
+            report = accept_report(args, before, after, json.loads(result.stdout))
+            if offline_ovs:
+                report[f"{args.distribution}_ovs_debs_sha256"] = args.offline_ovs_debs_sha256
+            return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch", choices=ARCH, required=True)
+    parser.add_argument("--distribution", choices=DISTRO, required=True)
+    parser.add_argument("--release", required=True)
+    parser.add_argument("--format", choices=("deb", "rpm", "tar"), required=True)
+    parser.add_argument("--guest-python", choices=("python3", "python3.9", "python3.10", "python3.11", "python3.12", "python3.13", "python3.14"),
+                        default="python3", help="guest Python 3.9 or newer")
+    for key in ("image", "prior", "candidate", "firmware-code", "firmware-vars"):
+        required = not key.startswith("firmware")
+        parser.add_argument("--" + key, type=Path, required=required)
+        parser.add_argument("--" + key + "-sha256", required=required)
+    parser.add_argument("--boot-timeout", type=int, default=300, help="limit in seconds for each of the two boots (60-900)")
+    parser.add_argument("--verify-post-upgrade-recovery", action="store_true", help="exercise worker loss after a native Deb upgrade commits")
+    parser.add_argument("--offline-ovs-debs", "--ubuntu-ovs-debs", type=Path,
+                        help="reviewed Ubuntu 24.04 or Debian 13 OVS DEB manifest next to its exact packages")
+    parser.add_argument("--offline-ovs-debs-sha256", "--ubuntu-ovs-debs-sha256",
+                        help="independently reviewed SHA-256 of the offline OVS manifest")
+    args = parser.parse_args()
+    require(sys.platform == "linux" and os.geteuid() != 0, "run the launcher as an unprivileged Linux host user")
+    require(release_supported(args.distribution, args.release, args.format), "unsupported distribution/release/format cell")
+    require(not args.verify_post_upgrade_recovery or args.format == "deb", "post-upgrade recovery currently requires a native Deb cell")
+    require((args.offline_ovs_debs is None) == (args.offline_ovs_debs_sha256 is None),
+            "provide both offline OVS manifest and SHA-256")
+    require(60 <= args.boot_timeout <= 900 and args.prior_sha256 != args.candidate_sha256, "invalid boot budget or package pair")
+    firmware = [args.firmware_code, args.firmware_code_sha256, args.firmware_vars, args.firmware_vars_sha256]
+    require(all(firmware) or args.arch == "amd64" and not any(firmware), "complete pinned firmware pair required")
+    for binary in (ARCH[args.arch][0], "qemu-img", "cloud-localds", "genisoimage", "ssh-keygen", "ssh"):
+        require(shutil.which(binary), f"required local tool unavailable: {binary}")
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("QEMU qualification interrupted"))
+    print(json.dumps(qualification(args), indent=2))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(f"QEMU package qualification failed: {error}") from None

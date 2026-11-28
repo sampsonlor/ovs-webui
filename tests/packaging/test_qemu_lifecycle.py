@@ -1,0 +1,212 @@
+import ast
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import qemu_lifecycle as runner
+
+
+class QEMULifecycleTests(unittest.TestCase):
+    def test_guest_linux_identity_parser_accepts_literal_fields_and_rejects_ambiguity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            release = Path(directory) / 'os-release'
+            for blob, expected in ((b'ID="almalinux"\nVERSION_ID="9.9"\nID_LIKE="rhel fedora"\n', ('almalinux', '9.9')),
+                                   (b"ID=debian\nVERSION_ID='13'\n", ('debian', '13')),
+                                   (b'VERSION_ID="24.04"\nID=ubuntu\n', ('ubuntu', '24.04'))):
+                release.write_bytes(blob)
+                self.assertEqual(runner.read_guest_os_release(release), dict(zip(("ID", "VERSION_ID"), expected)))
+            for blob in (b'ID=almalinux\nVERSION_ID="9.9"\nID=debian\n', b'ID =almalinux\nVERSION_ID=9.9\n',
+                         b'ID=almalinux\nVERSION_ID="9.9\'\n', b'ID=almalinux\nVERSION_ID=$(uname)\n',
+                         b'ID=almalinux\nVERSION_ID=9.9\0\n', b'ID=almalinux\n', b'x' * 16385):
+                release.write_bytes(blob)
+                with self.subTest(value=blob[:70]), self.assertRaises(ValueError):
+                    runner.read_guest_os_release(release)
+
+    def test_generic_guest_code_uses_python_39_syntax(self):
+        sources = [runner.GUEST_PROBE, runner.GUEST_PREPARE, runner.GUEST_PUT]
+        sources.extend((runner.REPO / path).read_text(encoding="utf-8") for path in (
+            "tests/packaging/lifecycle_vm.py", "tests/packaging/guest_os_release.py",
+            "tests/packaging/provision_dummy_ovs.py", "packaging/build_artifacts.py"))
+        for source in sources:
+            ast.parse(source, feature_version=(3, 9))
+        self.assertNotIn("freedesktop_os_release", runner.GUEST_PROBE)
+
+    def test_verified_private_copy_rejects_changed_bytes_and_non_raw_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = root / "input"
+            blob = b"\0" * (1 << 20) + b"fixture"
+            image.write_bytes(blob)
+            checksum = hashlib.sha256(blob).hexdigest()
+            runner.copy_verified(image, root / "copy", checksum, len(blob), sparse=True)
+            self.assertEqual((root / "copy").read_bytes(), blob)
+            self.assertEqual(image.read_bytes(), blob)
+            image.write_bytes(blob[:-1] + b"x")
+            with self.assertRaisesRegex(RuntimeError, "SHA-256 differs"):
+                runner.copy_verified(image, root / "changed", checksum, len(blob), sparse=True)
+            with self.assertRaisesRegex(RuntimeError, "size or type"):
+                runner.copy_verified(image, root / "too-large", checksum, len(blob) - 1)
+            image.write_bytes(b"QFI\xfbtest")
+            with self.assertRaisesRegex(RuntimeError, "must be raw"):
+                runner.copy_verified(image, root / "qcow", hashlib.sha256(image.read_bytes()).hexdigest(), 8, sparse=True)
+            if hasattr(os, "mkfifo"):
+                name = root / "fifo"
+                os.mkfifo(name)
+                with self.assertRaisesRegex(RuntimeError, "size or type"):
+                    runner.copy_verified(name, root / "fifo-copy", checksum, len(blob))
+
+    def test_architectures_only_use_private_overlay_restricted_loopback_and_seed(self):
+        for arch, binary, firmware in (("amd64", "qemu-system-x86_64", False), ("arm64", "qemu-system-aarch64", True)):
+            with self.subTest(arch=arch):
+                args = runner.qemu_arguments(arch, 35487, firmware)
+                self.assertEqual(args[0], binary)
+                self.assertIn("user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:35487-:22", args)
+                self.assertIn("if=none,id=disk,file=overlay.qcow2,format=qcow2", args)
+                self.assertIn("if=none,id=seed,file=seed.iso,format=raw,readonly=on", args)
+                self.assertNotIn("base.raw", " ".join(args))
+                self.assertNotIn("-virtfs", args)
+                self.assertEqual(firmware, "if=pflash,file=firmware-code.fd,format=raw,readonly=on" in args)
+        with self.assertRaises(RuntimeError):
+            runner.qemu_arguments("arm64", 35487, False)
+        with self.assertRaises(RuntimeError):
+            runner.qemu_arguments("amd64", 22, False)
+
+    def test_seed_pins_fresh_server_key_and_restricts_client(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            calls = []
+
+            def fake_command(args, cwd):
+                self.assertEqual(cwd, work)
+                calls.append(args)
+                if args[0] == "ssh-keygen":
+                    file = args[-1]
+                    (cwd / file).write_text(f"{file}-private\n")
+                    (cwd / (file + ".pub")).write_text(f"ssh-ed25519 {file}-public\n")
+
+            with patch.object(runner, "command", side_effect=fake_command):
+                runner.make_seed(work, "a" * 32, 35487)
+            payload = json.loads((work / "user-data").read_text().split("\n", 1)[1])
+            self.assertEqual(payload["users"][0]["ssh_authorized_keys"], ["restrict ssh-ed25519 client-key-public"])
+            self.assertEqual(payload["ssh_keys"]["ed25519_private"], "guest-key-private\n")
+            self.assertFalse(payload["ssh_pwauth"])
+            self.assertNotIn("client-key-private", json.dumps(payload))
+            self.assertEqual((work / "known-hosts").read_text(), "[127.0.0.1]:35487 ssh-ed25519 guest-key-public\n")
+            self.assertEqual(calls[-1], ["cloud-localds", "--filesystem", "iso9660", "seed.iso", "user-data", "meta-data"])
+            options = runner.ssh_arguments(35487)
+            for option in ("StrictHostKeyChecking=yes", "IdentityAgent=none", "ProxyCommand=none", "ForwardAgent=no"):
+                self.assertIn(option, options)
+            self.assertEqual(options[-1], "root@127.0.0.1")
+
+    def test_guest_witness_demands_same_machine_and_changed_boot(self):
+        nonce = "a" * 32
+        before = {"hostname": "ovs-webui-package-ci-aaaaaaaa", "distribution": "debian", "release": "13", "arch": "arm64",
+                  "machine_id": "1" * 32, "boot_id": "1a1a1a1a-1234-4334-9334-123414141414"}
+        check = lambda info, previous: runner.check_guest(info, nonce, "arm64", "debian", "13", previous)
+        self.assertTrue(check(before, None))
+        self.assertFalse(check(before, before))
+        self.assertTrue(check(dict(before, boot_id="2a1a1a1a-1234-4334-9334-123414141414"), before))
+        for key, value in (("machine_id", "2" * 32), ("arch", "amd64"), ("release", "12"), ("hostname", "unknown")):
+            with self.subTest(field=key), self.assertRaises(RuntimeError):
+                check(dict(before, **{key: value}), before)
+        for source in (runner.GUEST_PROBE, runner.GUEST_PREPARE, runner.GUEST_PUT):
+            compile(source, "guest command", "exec")
+
+    def test_report_requires_exact_boot_package_and_forwarding_evidence(self):
+        args = SimpleNamespace(image_sha256="c", prior_sha256="d", candidate_sha256="e", format="deb", verify_post_upgrade_recovery=False)
+        host = {"distribution": "debian", "arch": "amd64", "release": "13"}
+        before, after = dict(host, boot_id="before"), dict(host, boot_id="after")
+        result = dict(host=host, format="deb", prior={"sha256": "d"}, candidate={"sha256": "e"}, candidate_file="candidate.deb",
+                      boot_id_before="before", boot_id_after="after", ovs_config_sha256="ovs", ovs_processes=[],
+                      boot_ovs_processes=[], ovs_version="test", stages=list(runner.LIFECYCLE_STAGES), forwarding_samples=5, boot_forwarding=True,
+                      manager_schema_compatibility="prior-refused-newer-schema", configuration="private", credentials="private")
+        report = runner.accept_report(args, before, after, result)
+        self.assertEqual(report["lifecycle"]["boot_id_after"], "after")
+        for key in ("configuration", "credentials"):
+            self.assertNotIn(key, report["lifecycle"])
+        for changed in (dict(boot_id_after="before"), dict(prior={"sha256": "different"}),
+                        dict(format="tar"), dict(boot_forwarding=False), dict(forwarding_samples=0)):
+            with self.assertRaises(RuntimeError):
+                runner.accept_report(args, before, after, dict(result, **changed))
+        for changed in (dict(stages=[]), dict(host=dict(host, arch="arm64")), dict(manager_schema_compatibility="unknown")):
+            with self.assertRaisesRegex(RuntimeError, "incomplete lifecycle evidence"):
+                runner.accept_report(args, before, after, dict(result, **changed))
+        qualified = dict(result, post_upgrade_recovery=runner.POST_UPGRADE_RECOVERY)
+        with self.assertRaisesRegex(RuntimeError, "unexpected post-upgrade recovery evidence"):
+            runner.accept_report(args, before, after, qualified)
+        args.verify_post_upgrade_recovery = True
+        with self.assertRaisesRegex(RuntimeError, "missing exact post-upgrade recovery evidence"):
+            runner.accept_report(args, before, after, result)
+        self.assertEqual(runner.accept_report(args, before, after, qualified)["lifecycle"]["post_upgrade_recovery"],
+                         runner.POST_UPGRADE_RECOVERY)
+
+    def test_failed_guest_reports_only_the_fixed_action_and_last_exact_marker(self):
+        raw = (b"package fixture stage: ovs-baseline-verified\n"
+               b"package fixture stage: prior-installed\n"
+               b"package fixture stage: unknown-private-stage\n"
+               b"prefix package fixture stage: reinstall-verified\n"
+               b"package fixture stage: candidate-upgrade-verified /private/path\n")
+        failure = subprocess.CompletedProcess([], 7, b"private stdout", raw)
+        with patch.object(runner, "command", return_value=failure) as command:
+            with self.assertRaises(RuntimeError) as error:
+                runner.guest(Path("work"), 35487, ["/private/guest-command"], action="exercise")
+            self.assertEqual(str(error.exception), "guest action exercise failed (last stage: prior-installed)")
+            with self.assertRaisesRegex(RuntimeError, "^invalid guest action$"):
+                runner.guest(Path("work"), 35487, ["private"], action="private action")
+            self.assertEqual(command.call_count, 1)
+        timeout = subprocess.TimeoutExpired("/private/guest-command", 1, output=b"private stdout",
+                                            stderr=b"package fixture stage: reboot-identity-verified\nprivate stderr")
+        with patch.object(runner, "command", side_effect=timeout):
+            with self.assertRaises(RuntimeError) as error:
+                runner.guest(Path("work"), 35487, ["private"], action="verify-reboot")
+            self.assertEqual(str(error.exception), "guest action verify-reboot failed (last stage: reboot-identity-verified)")
+        self.assertEqual(runner.guest_failure("exercise", b"private stderr"),
+                         "guest action exercise failed (last stage: unreported)")
+
+    def test_exercise_transfers_exact_inputs_and_reboots_only_after_guest_evidence(self):
+        args = SimpleNamespace(format="rpm", guest_python="python3.11", prior_sha256="prior-digest", candidate_sha256="candidate-digest",
+                               verify_post_upgrade_recovery=False)
+        guest_identity = {"machine_id": "machine", "boot_id": "current-boot"}
+        work, port, nonce = Path("work"), 35487, "a" * 32
+        with patch.object(runner, "guest") as guest, patch.object(runner, "upload") as upload:
+            guest.side_effect = [None, None, SimpleNamespace(stdout=b'{"boot_id_before":"current-boot"}'), SimpleNamespace(returncode=255)]
+            prefix = runner.exercise(work, port, args, nonce, guest_identity)
+        self.assertEqual(prefix, ["env", "OVS_WEBUI_PACKAGE_VM=1", "python3.11", "-I", "-B", runner.GUEST_HARNESS])
+        self.assertEqual([call.args[2] for call in upload.call_args_list], ["python3.11"] * 6)
+        self.assertEqual(upload.call_args_list[1].args[4], runner.GUEST_ROOT + "/launcher/tests/packaging/guest_os_release.py")
+        self.assertEqual([call.args[-1] for call in upload.call_args_list[-2:]], ["prior-digest", "candidate-digest"])
+        self.assertEqual(guest.call_args_list[0].args[2][-3:], [nonce, "machine", "current-boot"])
+        self.assertEqual(guest.call_args_list[1].args[2][-4:], [runner.GUEST_OVS, "install", "--nonce", nonce])
+        self.assertEqual(guest.call_args_list[3].args[2], ["systemctl", "--no-block", "reboot"])
+        with patch.object(runner, "guest") as guest, patch.object(runner, "upload"):
+            guest.side_effect = [None, None, SimpleNamespace(stdout=b'{"boot_id_before":"other-boot"}')]
+            with self.assertRaisesRegex(RuntimeError, "boot evidence differs"):
+                runner.exercise(work, port, args, nonce, guest_identity)
+            self.assertEqual(guest.call_count, 3)
+        args.format, args.verify_post_upgrade_recovery = "deb", True
+        with patch.object(runner, "guest") as guest, patch.object(runner, "upload"):
+            guest.side_effect = [None, None, SimpleNamespace(stdout=b'{"boot_id_before":"current-boot"}')]
+            with self.assertRaisesRegex(RuntimeError, "missing exact post-upgrade recovery evidence"):
+                runner.exercise(work, port, args, nonce, guest_identity)
+            self.assertEqual(guest.call_args.args[2][-1], "--verify-post-upgrade-recovery")
+            self.assertEqual(guest.call_count, 3)
+
+    def test_distros_only_qualify_matching_native_formats_and_tar(self):
+        self.assertTrue(runner.release_supported("ubuntu", "24.04", "deb"))
+        self.assertTrue(runner.release_supported("ubuntu", "24.04", "tar"))
+        self.assertTrue(runner.release_supported("debian", "13", "tar"))
+        self.assertTrue(runner.release_supported("rocky", "9.7", "rpm"))
+        self.assertTrue(runner.release_supported("almalinux", "9", "rpm"))
+        self.assertFalse(runner.release_supported("ubuntu", "24.04", "rpm"))
+        self.assertFalse(runner.release_supported("debian", "12", "deb"))
+        self.assertFalse(runner.release_supported("rocky", "10.0", "rpm"))
+
+
+if __name__ == "__main__":
+    unittest.main()
