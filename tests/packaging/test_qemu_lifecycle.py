@@ -13,6 +13,42 @@ import qemu_lifecycle as runner
 
 
 class QEMULifecycleTests(unittest.TestCase):
+    def test_qemu_early_exit_uses_only_allowlisted_stderr_and_status(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            log = work / "qemu.log"
+            for status, stderr, expected in (
+                (1, b"qemu-system-aarch64: -drive if=pflash,file=/private/vars.fd: Could not open\n",
+                 "exit=1, category=firmware-flash"),
+                (1, b"qemu-system-x86_64: Could not set up host forwarding rule '/private/address'\n",
+                 "exit=1, category=host-ssh-forwarding"),
+                (1, b"qemu-system-aarch64: failed to load seccomp syscall filter in kernel: private\n",
+                 "exit=1, category=seccomp-initialization"),
+                (-9, b"unexpected /private/token\n", "signal=9, category=unclassified"),
+                (1, b"guest output: qemu-system-aarch64: invalid option /private/token\n",
+                 "exit=1, category=unclassified"),
+                (1, None, "exit=1, category=diagnostic-unavailable"),
+            ):
+                if stderr is None:
+                    log.unlink()
+                else:
+                    log.write_bytes(stderr)
+                with self.subTest(expected=expected), self.assertRaises(RuntimeError) as error:
+                    runner.wait_guest(SimpleNamespace(poll=lambda: status), work, 35487,
+                                      SimpleNamespace(boot_timeout=1), "ignored")
+                self.assertEqual(str(error.exception), f"QEMU exited before guest readiness ({expected})")
+
+    def test_startup_classification_discards_truncated_line_preceding_tail(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            log = work / "qemu.log"
+            partial = b"qemu-system-aarch64: invalid option\n"
+            padded = partial + b"untagged text".ljust(runner.QEMU_LOG_TAIL - len(partial), b"x")
+            log.write_bytes(b"non-QEMU prefix " + padded)
+            self.assertEqual(runner.qemu_startup_category(work), "unclassified")
+            log.write_bytes(padded + b"\nqemu-system-aarch64: Could not open 'overlay.qcow2'\n")
+            self.assertEqual(runner.qemu_startup_category(work), "virtual-disk")
+
     def test_guest_linux_identity_parser_accepts_literal_fields_and_rejects_ambiguity(self):
         with tempfile.TemporaryDirectory() as directory:
             release = Path(directory) / 'os-release'

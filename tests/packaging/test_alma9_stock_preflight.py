@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -21,6 +22,16 @@ def result(code, text=b""):
 
 
 class StockPreflightTests(unittest.TestCase):
+    def test_stock_readiness_surfaces_early_qemu_exit_before_ssh(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "qemu.log").write_bytes(b"qemu-system-aarch64: -sandbox: seccomp support is disabled\n")
+            with patch.object(stock.vm, "guest") as guest, self.assertRaises(RuntimeError) as error:
+                stock.wait_identity(SimpleNamespace(poll=lambda: 1), work, 35487, "a" * 32, "arm64")
+            guest.assert_not_called()
+            self.assertEqual(str(error.exception),
+                             "QEMU exited before Alma stock SSH was ready (exit=1, category=seccomp-initialization)")
+
     def test_arm_firmware_reads_only_one_pinned_archive_asset(self):
         name = stock.firmware.FIRMWARE_PACKAGE
         version = stock.firmware.FIRMWARE_VERSION

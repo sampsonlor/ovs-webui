@@ -35,6 +35,18 @@ BOOT = re.compile(r"[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}")
 MAX_DISK = 32 << 30
 MAX_PACKAGE = 256 << 20
 MAX_FIRMWARE = 128 << 20
+QEMU_LOG_TAIL = 16 << 10
+QEMU_ERROR_PREFIXES = (b"qemu-system-x86_64:", b"qemu-system-aarch64:", b"qemu:")
+QEMU_STARTUP_ERRORS = (
+    ("seccomp-initialization", (b"seccomp support is disabled", b"failed to initialize seccomp",
+                                b"failed to set seccomp", b"failed to add seccomp", b"failed to load seccomp")),
+    ("host-ssh-forwarding", (b"could not set up host forwarding rule", b"invalid host forwarding rule")),
+    ("firmware-flash", (b"if=pflash", b"failed to find romfile", b"could not load pc bios")),
+    ("host-resource", (b"cannot allocate memory", b"out of memory", b"no space left on device")),
+    ("machine-or-cpu", (b"unsupported machine type", b"unable to find cpu model", b"invalid accelerator")),
+    ("invalid-qemu-option", (b"invalid option", b"unrecognized option", b"unsupported option")),
+    ("virtual-disk", (b"could not open", b"failed to get \"write\" lock", b"image is not in")),
+)
 LIFECYCLE_STAGES = ("prior-installed", "operator-bootstrap-verified", "pre-upgrade-pair-verified",
                     "candidate-upgrade-verified", "manager-schema-admission-verified",
                     "default-removal-preserved-state", "reinstall-verified")
@@ -242,7 +254,7 @@ def check_guest(info, nonce, arch, distribution, release, previous):
 def wait_guest(vm, work, port, args, nonce, previous=None):
     deadline = time.monotonic() + args.boot_timeout
     while time.monotonic() < deadline:
-        require(vm.poll() is None, "QEMU exited before guest readiness")
+        require_qemu_running(vm, work, "guest readiness")
         try:
             mode = "with-fixture" if previous else "fresh-guest"
             result = guest(work, port, [args.guest_python, "-I", "-B", "-c", GUEST_PROBE, nonce, mode], timeout=10, check=False)
@@ -257,10 +269,38 @@ def wait_guest(vm, work, port, args, nonce, previous=None):
     raise RuntimeError(f"did not observe {which} within the boot budget")
 
 
+def qemu_startup_category(work):
+    try:
+        with (work / "qemu.log").open("rb") as log:
+            offset = max(0, log.seek(0, os.SEEK_END) - QEMU_LOG_TAIL)
+            log.seek(offset)
+            tail = log.read(QEMU_LOG_TAIL)
+    except OSError:
+        return "diagnostic-unavailable"
+    if offset:
+        # Discard any partial first line so embedded text cannot become a prefix.
+        tail = tail.partition(b"\n")[2]
+    for line in reversed(tail.lower().splitlines()):
+        if line.startswith(QEMU_ERROR_PREFIXES):
+            for category, markers in QEMU_STARTUP_ERRORS:
+                if any(marker in line for marker in markers):
+                    return category
+    return "unclassified"
+
+
+def require_qemu_running(vm, work, readiness):
+    status = vm.poll()
+    if status is None:
+        return
+    outcome = f"signal={-status}" if status < 0 else f"exit={status}"
+    category = qemu_startup_category(work)
+    raise RuntimeError(f"QEMU exited before {readiness} ({outcome}, category={category})")
+
+
 @contextmanager
 def launched(vm_args, work):
     with (work / "qemu.log").open("xb") as log:
-        vm = subprocess.Popen(vm_args, cwd=work, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+        vm = subprocess.Popen(vm_args, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
                               env={"PATH": os.environ.get("PATH", os.defpath), "HOME": str(work), "LC_ALL": "C"})
         try:
             yield vm

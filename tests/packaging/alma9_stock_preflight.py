@@ -184,7 +184,7 @@ def parse_identity(data, nonce, arch):
 def wait_identity(process, work, port, nonce, arch):
     deadline = time.monotonic() + 450
     while time.monotonic() < deadline:
-        require(process.poll() is None, "QEMU exited before Alma stock SSH was ready")
+        vm.require_qemu_running(process, work, "Alma stock SSH was ready")
         try:
             result = vm.guest(work, port, ["/bin/sh", "-c", GUEST_IDENTITY], timeout=10, check=False)
         except subprocess.TimeoutExpired:
