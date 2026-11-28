@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 const proposal = JSON.parse(readFileSync(new URL('./proposals/phase1-v1.openapi.json', import.meta.url)));
 export const api = structuredClone(proposal);
-api.info = { title: 'OVS WebUI public API', version: '1.40.0', description: 'Phase 1 typed VLAN, Bond/LACP and managed isolated Bridge creation/deletion through Candidate and durable Safe Apply. Deletion compensation uses fresh identities and shared evidence. Independent internal access Port creation and deletion on an explicitly authorized existing Bridge are also supported; deletion recovery preserves the parent and uses fresh child identities. QinQ and customer VLAN lists are supported on eligible existing single-interface system Ports with the native TPID preserved. Interface inventory exposes native field provenance, requested versus observed MTU and reported device status through list/detail pages. Explicit and proven automatic MTU transitions on authorized standalone non-local internal Interfaces use Candidate and Safe Apply with actual device MTU proof and sealed default dependencies. Interface detail adds bounded, independently sourced Linux device observations and exact sysfs hardware associations after matching the native name and ifindex. Interface configuration observes requested port allocation and four ingress policing parameters with explicit native units, unsupported schemas and configuration permissions; configuration does not prove runtime allocation or enforcement. Interface patch configuration resolves reciprocal peers within a fresh snapshot without inferring operational connectivity. Interface MTU lifecycle evidence carries bounded, server-derived immutable target references for shared object-scoped Events/Audit navigation; retained history is not complete history. Interface detail independently observes bounded Linux ingress tc police actions, with explicit kernel units, partial coverage and identity/configuration permission gates. Installed rules are not measured traffic effectiveness or installer ownership. Core system/internal graph creation, deletion, attachment, explicit Bond membership, ofport allocation and paired internal/patch transitions use independent topology authority and High-risk Safe Apply. Tunnel configuration, DPDK/offload activation and host network provisioning retain separate domain gates.' };
+api.info = { title: 'OVS WebUI public API', version: '1.42.0', description: 'Phase 1 typed VLAN, Bond/LACP and managed isolated Bridge creation/deletion through Candidate and durable Safe Apply. Deletion compensation uses fresh identities and shared evidence. Independent internal access Port creation and deletion on an explicitly authorized existing Bridge are also supported; deletion recovery preserves the parent and uses fresh child identities. QinQ and customer VLAN lists are supported on eligible existing single-interface system Ports with the native TPID preserved. Interface inventory exposes native field provenance, requested versus observed MTU and reported device status through list/detail pages. Explicit and proven automatic MTU transitions on authorized standalone non-local internal Interfaces use Candidate and Safe Apply with actual device MTU proof and sealed default dependencies. Interface detail adds bounded, independently sourced Linux device observations and exact sysfs hardware associations after matching the native name and ifindex. Interface configuration observes requested port allocation and four ingress policing parameters with explicit native units, unsupported schemas and configuration permissions; configuration does not prove runtime allocation or enforcement. Interface patch configuration resolves reciprocal peers within a fresh snapshot without inferring operational connectivity. Interface MTU lifecycle evidence carries bounded, server-derived immutable target references for shared object-scoped Events/Audit navigation; retained history is not complete history. Interface detail independently observes bounded Linux ingress tc police actions, with explicit kernel units, partial coverage and identity/configuration permission gates. Installed rules are not measured traffic effectiveness or installer ownership. Core system/internal graph creation, deletion, attachment, explicit Bond membership, ofport allocation and paired internal/patch transitions use independent topology authority and High-risk Safe Apply. Tunnel configuration, DPDK/offload activation and host network provisioning retain separate domain gates.' };
 api.info.description += ' Controlled ingress policing supports one bandwidth or packet rate, or disable, on independently authorized standalone internal Interfaces with native default bursts preserved. A root policy declares exclusive software ingress management. Dispatch, Applied and compensation require qualified kernel and guarded native configuration evidence; neither proves measured traffic effectiveness.';
 api['x-review-status'] = 'implementation-review';
 api.info.description += ' Spanning-tree observation uses a coherent Bridge/Port snapshot, separates configured protocol and unset parameters from daemon-reported state/role, preserves withheld/unknown/stale/unsupported states, and exposes mutual-enable conflicts without resolving them. Native Bond/internal exclusions and unresolved mirror output/type participation remain explicit. Observation never grants write authority. A separate opt-in bridge.spanning-tree.configure intent requires explicit capability/root grants, a qualified native witness, whole-graph CAS and durable Safe Apply. Applied requires actual exclusive protocol/local installation, and compensation preserves raw/unset originals; network convergence is not inferred. Preparation stays non-executable.';
@@ -641,6 +641,39 @@ const ofU32 = integer(0,4294967295);
 const ofU64 = {...string(20),pattern:'^(0|[1-9][0-9]{0,19})$'};
 const ofCookie = {...string(18),pattern:'^0x[0-9a-f]{16}$'};
 const optionalFields = (schema, fields) => ({...schema,required:schema.required.filter(key => !fields.includes(key))});
+const lifecycleProof = choices('verified','unknown','missing','contradicted');
+s.OVSLifecycleDaemonEvidence = optionalFields(closed({
+ identity_state:lifecycleProof,version_state:lifecycleProof,reason:string(96),version:string(32),observed_at:ref('DateTime'),
+}),['version','observed_at']);
+s.OVSLifecycleBindingEvidence = optionalFields(closed({
+ state:lifecycleProof,reason:string(96),instance_generation:id,schema_sha256:{...string(64),pattern:'^[a-f0-9]{64}$'},observed_at:ref('DateTime'),
+}),['instance_generation','schema_sha256','observed_at']);
+s.OVSLifecyclePackageEvidence = optionalFields(closed({
+ state:lifecycleProof,distribution:string(32),os_release:string(32),architecture:choices('amd64','arm64'),
+ version:string(32),package_release:string(128),source:choices('deb','rpm','custom'),observed_at:ref('DateTime'),
+}),['distribution','os_release','architecture','version','package_release','source','observed_at']);
+const lifecycleRollbackGrade = choices('supported','partial','unsupported','unknown');
+s.OVSLifecycleRollbackAxis = closed({
+ declared:lifecycleRollbackGrade,effective:lifecycleRollbackGrade,evidence:lifecycleProof,
+});
+s.OVSLifecycleRollbackEvidence = closed({
+ declared:lifecycleRollbackGrade,effective:lifecycleRollbackGrade,
+ packages:ref('OVSLifecycleRollbackAxis'),native_configuration:ref('OVSLifecycleRollbackAxis'),management_path:ref('OVSLifecycleRollbackAxis'),
+});
+s.OVSLifecyclePreflightCheck = closed({
+ key:choices('ovsdb-server','ovs-vswitchd','native-schema','instance-generation','target-artifacts','live-management-path',
+  'management-backup-pair','package-recovery','native-configuration-recovery','management-path-recovery'),
+ state:lifecycleProof,
+});
+s.OVSLifecyclePreflightEvidence = optionalFields(closed({
+ state:choices('unknown','evidence-current','missing-prerequisites','unsupported'),reason:string(96),
+ source_version:string(32),target_version:string(32),target_package_release:string(96),expected_generation_id:id,
+ observed_at:ref('DateTime'),checks:array(ref('OVSLifecyclePreflightCheck'),10),rollback:ref('OVSLifecycleRollbackEvidence'),
+}),['source_version','target_version','target_package_release','expected_generation_id','observed_at','checks','rollback']);
+s.OVSLifecycleEvidence = optionalFields(closed({
+ database:ref('OVSLifecycleDaemonEvidence'),switch_daemon:ref('OVSLifecycleDaemonEvidence'),
+ binding:ref('OVSLifecycleBindingEvidence'),package:ref('OVSLifecyclePackageEvidence'),preflight:ref('OVSLifecyclePreflightEvidence'),
+}),['preflight']);
 const openFlowRawHex = {...string(512),minLength:2,pattern:'^(?:[a-f0-9]{2}){1,256}$'};
 s.OpenFlowReadQuery = optionalFields(closed({table:ofU8,cookie:ofCookie,limit:integer(1,128),include_groups_meters:bool,raw_fields:bool}),
  ['table','cookie','include_groups_meters','raw_fields']);
@@ -772,6 +805,9 @@ for (const [path, op, issue, cap] of [['health','readHealth',45,'state.read'],['
 api.paths['/health'].get['x-service-state'] = 'implemented';
 api.paths['/health'].get.description = 'Current authenticated management-plane evidence from both services, their storage and the manager-owned provider caches. Each component carries its own authority and time. Cache ages and watchdog cycle state remain independent from dataplane forwarding or recovery authority.';
 add('/runtime/acceleration','get','readRuntimeAcceleration','RuntimeAccelerationEvidence','state.read',47);
+add('/ovs-lifecycle/evidence','get','readOVSLifecycleEvidence','OVSLifecycleEvidence','state.read',49);
+api.paths['/ovs-lifecycle/evidence'].get['x-service-state'] = 'implemented';
+api.paths['/ovs-lifecycle/evidence'].get.description = 'Read-only current evidence for two local OVS daemon identities, a confirmed OVSDB binding and any verified package source. Requires inventory.read. If configured, includes the read-only assessment of one root-reviewed transition for an exact generation. The observation does not grant execution authority.';
 api.paths['/runtime/acceleration'].get['x-service-state'] = 'implemented';
 api.paths['/runtime/acceleration'].get.description = 'Composes manager-owned OVSDB configuration and reported runtime fields with independent Linux global HugeTLB and NUMA evidence. Inventory and runtime permissions are required; OVSDB configuration also requires configuration.read.';
 add('/openflow/bridges/{bridge_id}/snapshots','get','observeOpenFlowSnapshot','OpenFlowReadPage','state.read',47,{
@@ -893,7 +929,7 @@ export const pagePaths = {
  'VI-05':['/statistics','/stream'], 'VI-06':['/dpdk','/runtime/acceleration'], 'VI-07':['/offload','/runtime/acceleration'], 'VI-08':['/telemetry','/candidate'], 'OP-01':['/health'], 'OP-02':['/events'], 'OP-03':['/diagnostics/templates','/diagnostics','/diagnostics/link-lacp','/diagnostics/link-lacp/{job_id}','/diagnostics/interface-counters','/diagnostics/interface-counters/{job_id}','/captures','/captures/targets','/captures/{job_id}','/captures/{job_id}/parts'],
  'OP-04':['/jobs'], 'OP-05':['/jobs/{job_id}','/jobs/{job_id}/cancellations'], 'OP-06':['/audit'], 'OP-07':['/support-bundles','/support-bundles/{job_id}','/support-bundles/{job_id}/parts','/artifacts/{artifact_id}'],
  'CH-01':['/workspace','/candidate'], 'CH-02':['/validations','/validations/{validation_id}'], 'CH-03':['/transactions','/transactions/{transaction_id}','/transactions/{transaction_id}/decisions'],
- 'CH-04':['/drift','/candidate'], 'CH-05':['/checkpoints'], 'AD-01':['/capabilities'], 'AD-02':['/management-network','/candidate'], 'AD-03':['/ovs-lifecycle','/ovs-lifecycle/commands'],
+ 'CH-04':['/drift','/candidate'], 'CH-05':['/checkpoints'], 'AD-01':['/capabilities'], 'AD-02':['/management-network','/candidate'], 'AD-03':['/ovs-lifecycle/evidence','/ovs-lifecycle','/ovs-lifecycle/commands'],
  'AD-04':['/backups','/restores'], 'AD-05':['/configuration/exports','/configuration/imports','/configuration/vlan-export','/configuration/vlan-imports','/artifacts'], 'AD-06':['/users','/roles','/session'], 'AD-07':['/aaa'], 'AD-08':['/tokens'], 'AD-09':['/certificates'],
  'AD-10':['/settings'], 'AD-11':['/runtime','/health'], 'AD-12':['/about','/contract','/openapi.json'],
 };

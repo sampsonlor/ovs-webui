@@ -1,0 +1,55 @@
+# OVS 生命周期只读证据
+
+OVS Lifecycle 页面分别展示两条守护进程证据、当前 OVSDB 实例绑定和已验证构件来源。`state.read` 与 `inventory.read` 同时生效，观察前后均检查当前授权。包来源需要通过同一实例 OVSDB schema 核对。只观测到本地进程时，是否有可管理软件包仍显示未知。
+
+部署方可以在 root 持有的运行配置中指定预期的 `ovsdb-server`、`ovs-vswitchd` 文件以及本地 switch 控制 socket。单独的源清单可提供版本与包来源，其 SHA-256 由部署方确认。服务根据已连接 socket 的 Linux 对端进程和运行中二进制进行比对，失去原生证据时返回缺失、未知或不一致。管理页保留证据时间和实际 OVSDB schema 指纹。
+
+预检评估按已审阅平台、目标构件、确认的实例代次、原生配置检查点、经验证的双库归档及管理路径分别评估恢复证据。包、OVS 配置和管理路径各自保留支持程度。当前交付提供观察、预检评估和隔离测试。升级 Job 和管理 IP/路由迁移的实际准入仍需经验证的包执行器、主机路径归属、事务恢复和 VM 验收。
+
+双架构隔离验收从已安装 DEB 的文件归属、包版本、两条运行进程的可执行文件摘要和实时 schema 生成源清单，并通过生产观察器读回。不同目标或实例代次阻断恢复证据读取。指定验收目标时，缺少构件或恢复检查点仍阻断预检，OVS 配置及 `next_cfg` 保持原值。断链会清除实例绑定，重连后重新核对守护进程身份。验收目标仅用于验证门禁。
+
+Linux 管理路径见证先核对地址、路由和接口身份。可达性测试只允许预先指定的一个 TCP 端点，从明确的源地址和接口尝试一次有时限的握手。接口身份变化时丢弃结果。命名空间验收核对真实对端、源地址和空载荷。地址归属、路由规则和竞争路径仍需独立证据。
+
+隔离恢复演练使用独立的测试日志和一条经核对的 IPv4 地址。它在记录补偿意图后和地址已恢复后分别中止子进程。重启后依据实际地址和路由决定补偿或结案，在发现其他变动时保留冲突保护。用例重新核对同一个 Job、请求回执、审计顺序和独立 TCP 对端。演练覆盖的变更限于测试命名空间内的虚拟端口。
+
+## 已审阅目标的只读预检
+
+在 root 持有的运行配置中同时设置 `LIFECYCLE_REVIEWED_TRANSITION` 和
+`LIFECYCLE_REVIEWED_TRANSITION_SHA256`，并启用原有的 OVS 守护进程观察配置。
+前者指定本机 root 所有的审阅清单，后者是部署方独立批准的清单 SHA-256。
+Manager 在读取证据时检查路径所有权、权限、文件身份和固定摘要。清单被移除或校验失败时，
+现有运行证据仍可查看，审阅目标和检查结果会被撤回。
+
+清单为不超过 16 KiB 的 JSON 对象，`format` 固定为
+`ovs-webui.lifecycle-review.v1`。必须包含以下字段。
+
+- `expected_generation_id` 是批准时从现有 OVSDB 绑定证据取得的实例代次。
+- `platform` 包含 `distribution`、`release` 和 `architecture`。
+- `from` 和 `to` 分别是严格匹配的源与目标构建。每项包含 `version`、`package_release`、
+  `source`、`manifest_sha256`、`schema_sha256`、`database_sha256` 和 `switch_sha256`。
+- `explicit_major` 是审批方对本次主版本升级的声明。同一主版本使用 `false`。
+- `rollback` 分别声明 `packages`、`native_configuration` 和 `management_path` 的支持度。
+  可用值为 `supported`、`partial`、`unsupported`。
+
+页面通过原有证据接口显示审批目标、当前检查和实际恢复证据。缺少目标构件、双库恢复审阅、
+本机 OVS 配置检查点或管理路径恢复见证时，相关项保持未知。页面上的预检始终是一次只读观察。
+
+## 双库备份用途核对
+
+启用上述已审阅目标后，可在 root 持有的运行配置中同时指定 `LIFECYCLE_BACKUP_PAIR_ROOT`、
+`LIFECYCLE_BACKUP_PAIR_USE` 和 `LIFECYCLE_BACKUP_PAIR_USE_SHA256`。备份根目录仍使用 #48 的私有目录。
+用途文件为独立批准的 root 所有 JSON 文件，配置中固定其 SHA-256。文件的 `format` 为
+`ovs-webui.lifecycle-pair-use.v1`，并包含以下字段。
+
+- `pair_id` 和 `pair_manifest_sha256` 对应 #48 封存备份的 ID 及 `backup-pair-<id>/manifest.json` 的精确摘要。
+- `expected_generation_id`、`expected_schema_sha256` 和 `expected_ovsdb_root_uuid` 为经审阅的迁移前实例身份。
+- `target_manifest_sha256` 为同一次转换审阅中目标构建的清单摘要。
+
+Manager 启动后在请求处理之外校验两个 SQLite 镜像、角色清单和总清单。归档的实例身份从同一个已核对
+摘要的 Manager 镜像中读取，要求归档保留已确认的 `Open_vSwitch` 绑定且没有待审阅或恢复标记。
+后续预检只复核目录及文件身份、有界的总清单和用途文件，并通过在线 OVSDB 监听再次确认实例身份。
+启动校验尚未完成、用途撤回、文件被替换、出现 SQLite 附属日志或实例变化时，备份项保持未知。
+更换或重新封存所选备份后，使用新的已审阅用途及摘要重新启动 Manager 来完整校验。
+
+`management-backup-pair` 的核对涵盖封存双库及批准用途。目标及回退软件包、OVS 原生配置检查点、
+管理路径及实际恢复仍有各自的检查。直接恢复到运行目录仍遵循 [#48 恢复流程](MANAGEMENT_BACKUP_v0.1.md)。

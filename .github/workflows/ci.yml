@@ -204,6 +204,37 @@ jobs:
           sudo -- outputs/runtime/vlan-checkpoint.test \
             -test.run '^TestVLANCheckpoint(OfflinePublicationAndIndependentVerification|InterruptedStagingPreservesVerifiedCheckpoint)$' -test.v -test.timeout=120s \
             | go tool test2json -p native-vlan-checkpoint | tee test-results/go-offline-vlan-checkpoint.json
+      - name: Native owner boundaries and published backup manifest
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -o pipefail
+          go test -c -o outputs/runtime/backupop.test ./internal/backupop
+          sudo -- outputs/runtime/backupop.test \
+            -test.run '^Test(FreshRestoreWorkspacePreservesStageAndRefusesReplacement|ReadPublishedRestoreManifestRequiresExactRootOwnedReport)$' \
+            -test.v=test2json -test.timeout=60s \
+            | go tool test2json -t -p native-backup-owner-guards | tee test-results/go-offline-backup-owner-guards.json
+      - name: Native OVS lifecycle and management-path observations
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -o pipefail
+          sudo -- env OVS_EXECUTION_NATIVE_TEST=1 OVS_LIFECYCLE_NATIVE_TEST=1 \
+            OVS_EXECUTION_SCHEMA="$PWD/internal/provider/ovsdb/testdata/vswitch-3.3.9.ovsschema" \
+            unshare --net -- "$PWD/outputs/runtime/execution.test" \
+            -test.run '^TestNativeLifecyclePreflight$' -test.v -test.timeout=90s \
+            | go tool test2json -t -p native-lifecycle-preflight | tee test-results/go-lifecycle-preflight.json
+          go test -c -o outputs/runtime/management-path.test ./internal/provider/linux
+          sudo -- env OVS_LIFECYCLE_NETLINK_NATIVE_TEST=1 unshare --net -- \
+            "$PWD/outputs/runtime/management-path.test" -test.run '^TestNativeLinuxManagementPathRead$' \
+            -test.v -test.timeout=15s | go tool test2json -t -p native-linux-management-path \
+            | tee test-results/go-management-path-native.json
+          sudo -- env OVS_LIFECYCLE_TCP_NATIVE_TEST=1 unshare --net -- \
+            "$PWD/outputs/runtime/management-path.test" -test.run '^TestNativeLinuxManagementPathProbe$' \
+            -test.v -test.timeout=25s | go tool test2json -t -p native-linux-management-probe \
+            | tee test-results/go-management-probe-native.json
+          sudo -- env OVS_NATIVE_L3_REHEARSAL=1 unshare --net -- \
+            "$PWD/outputs/runtime/management-path.test" -test.run '^TestNativeLinuxManagementPathRecoveryRehearsal$' \
+            -test.v=test2json -test.timeout=45s | go tool test2json -t -p native-linux-management-path-rehearsal \
+            | tee test-results/go-management-path-rehearsal-native.json
       - name: Bounded Ethernet-header capture on a disposable Linux network
         if: runner.environment == 'github-hosted'
         run: |
@@ -441,7 +472,13 @@ jobs:
               | go tool test2json -p "native-bond-lacp-$schema" | tee "test-results/go-bond-lacp-$schema.json"
           done
       - name: Real kernel OVS management VLAN loss, daemon kill and deadline recovery
-        run: sudo -- python3 tests/daemon/inventory.py --bin-dir outputs/runtime --safe-apply-network
+        run: |
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            sudo -- env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+              python3 tests/daemon/inventory.py --bin-dir outputs/runtime --safe-apply-network --vlan-checkpoint
+          else
+            sudo -- python3 tests/daemon/inventory.py --bin-dir outputs/runtime --safe-apply-network
+          fi
       - name: Native isolated Bridge identity, GC and safety matrix
         run: |
           set -o pipefail
@@ -492,7 +529,12 @@ jobs:
             test-results/go-systemd-restart.json
             test-results/go-systemd-restart-journal.log
             test-results/go-native-capture.json
+            test-results/go-lifecycle-preflight.json
+            test-results/go-management-path-native.json
+            test-results/go-management-probe-native.json
+            test-results/go-management-path-rehearsal-native.json
             test-results/go-offline-backup-proof.json
+            test-results/go-offline-backup-owner-guards.json
             test-results/go-offline-vlan-checkpoint.json
             test-results/go-offline-backup-journal.log
             test-results/go-auth-smoke.json

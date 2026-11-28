@@ -116,7 +116,8 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                        ('browser-interface-config', 'Reader'), ('browser-interface-config-observer', 'InterfaceObserver'),
                        ('browser-internal-port', 'NetworkAdmin'), ('browser-internal-delete', 'NetworkAdmin'),
                        ('browser-capture', 'NetworkAdmin'), ('browser-vlan-transfer', 'NetworkAdmin'),
-                       ('browser-vlan-restore', 'NetworkAdmin'), ('browser-vlan-rollback', 'NetworkAdmin')]:
+                       ('browser-vlan-restore', 'NetworkAdmin'), ('browser-vlan-rollback', 'NetworkAdmin'),
+                       ('browser-lifecycle', 'InterfaceObserver'), ('browser-lifecycle-state-only', 'SpanningTreeDenied')]:
         secret = 'synthetic-browser-' + secrets.token_hex(16)
         credentials.append(secret)
         code, _, _ = call('/users', 'POST', {'request_id': request_id(), 'username': name, 'password': secret, 'role_ids': [roles[role]]})
@@ -217,6 +218,23 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
     # The reserved capability cannot be delegated by an HTTP caller who does
     # not hold it. Provision this disposable role only through the root CLI.
     assert units['mgrd'].startswith('ovs-mgrd-inventory-')
+    generation = get('/ports?limit=1')['instance_generation']
+    assert isinstance(generation, str)
+    # These explicit fixture versions prove the real file-to-browser read.
+    # The staged switch has no verified source manifest in this browser suite.
+    plan = {'format': 'ovs-webui.lifecycle-review.v1', 'expected_generation_id': generation,
+            'explicit_major': False, 'platform': {'distribution': 'ubuntu', 'release': '24.04',
+                'architecture': {'x86_64': 'amd64', 'aarch64': 'arm64'}[os.uname().machine]},
+            'rollback': dict.fromkeys(('packages', 'native_configuration', 'management_path'), 'supported')}
+    for direction, version, marker in (('from', '91.2.3', 1), ('to', '91.2.4', 5)):
+        build = {'version': version, 'package_release': f'{version}-1', 'source': 'deb'}
+        for offset, name in enumerate(('manifest_sha256', 'schema_sha256', 'database_sha256', 'switch_sha256')):
+            build[name] = f'{marker + offset:064x}'
+        plan[direction] = build
+    lifecycle_review = ovs / 'lifecycle-review.json'
+    lifecycle_review.write_text(json.dumps(plan) + '\n', encoding='ascii')
+    lifecycle_review.chmod(0o600)
+    review_pin = hashlib.sha256(lifecycle_review.read_bytes()).hexdigest()
     run('systemctl','is-active','--quiet',units['mgrd'])
     run('systemctl','stop',units['mgrd'])
     run(str(fixture/'ovs-mgrd'),'--database',str(manager_db),'--grant-port-isolation-role',roles['NativeIsolation'])
@@ -239,6 +257,13 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
     # Allow filtered packet sockets for the explicitly selected fixture veth ports.
     fixture_unit = mirror_unit.replace(families + '\n', families + ' AF_PACKET\n')
     fixture_unit = set_unit_option(fixture_unit, 'capture-interface-ids', 'CAPTURE_INTERFACE_IDS', capture_target['id'])
+    for argument, variable, value in (
+            ('lifecycle-vswitchd-socket', 'LIFECYCLE_VSWITCHD_SOCKET', str(ovs / 'switch.ctl')),
+            ('lifecycle-ovsdb-executable', 'LIFECYCLE_OVSDB_EXECUTABLE', str(ovs / 'bin/ovsdb-server')),
+            ('lifecycle-vswitchd-executable', 'LIFECYCLE_VSWITCHD_EXECUTABLE', str(ovs / 'bin/ovs-vswitchd')),
+            ('lifecycle-reviewed-transition', 'LIFECYCLE_REVIEWED_TRANSITION', str(lifecycle_review)),
+            ('lifecycle-reviewed-transition-sha256', 'LIFECYCLE_REVIEWED_TRANSITION_SHA256', review_pin)):
+        fixture_unit = set_unit_option(fixture_unit, argument, variable, value)
     # Extend the disposable fixture's reviewed VLAN scope, preserving prior grants.
     vlan_id = vlan_transfer['management_id']
     if '--local-vlan-ports=' in fixture_unit:
@@ -265,13 +290,26 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                               'uuid': qos_attach_uuid, 'queue': qos_attach_queue},
                 'qosCreateName': qos_create_name,
                 'telemetryWrite': {'id': telemetry_id, 'bridge': telemetry_bridge},
-                'lldp': lldp, 'captureTarget': capture_target, 'vlanTransfer': {'id': vlan_id, 'port': vlan_port}}
+                'lldp': lldp, 'captureTarget': capture_target, 'vlanTransfer': {'id': vlan_id, 'port': vlan_port},
+                'lifecycleReview': {'generation': generation, 'targetVersion': plan['to']['version']}}
     path = fixture / 'browser-private.json'
     path.write_text(json.dumps(metadata))
     path.chmod(0o600)
     try:
         expected_capture = {'policy_state': 'enabled', 'targets': [capture_target]}
         eventually(lambda: get('/captures/targets') == expected_capture)
+
+        def lifecycle_ready():
+            status, payload, _ = call('/ovs-lifecycle/evidence')
+            if status == 503:
+                return False
+            assert status == 200, f'OVS Lifecycle readiness returned HTTP {status}'
+            return (payload.get('database', {}).get('identity_state') == 'verified' and
+                    payload.get('switch_daemon', {}).get('identity_state') == 'verified' and
+                    payload.get('binding', {}).get('state') == 'verified' and
+                    payload.get('preflight', {}).get('expected_generation_id') == generation)
+
+        eventually(lifecycle_ready)
         # The test runner prints test names and sanitized assertions only. No HAR,
         # network trace, storageState or fixture credentials are retained.
         env = dict(os.environ, OVS_FRONTEND_FIXTURE=str(path))

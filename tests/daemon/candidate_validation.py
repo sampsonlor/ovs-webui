@@ -1,5 +1,6 @@
 """Candidate acceptance exercised inside the isolated real OVS inventory fixture."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 from pathlib import Path
 import secrets
@@ -155,12 +156,12 @@ def verify_candidate(call, get, vsctl, units, manager_db, web_db,
     assert call('/candidate', extra_headers={'Cookie': other_cookie})[0] == 403
     notes.append('two real authenticated principals have isolated drafts, validations and receipts; current role revocation stops reads')
 
-    with sqlite3.connect(manager_db) as db:
+    with closing(sqlite3.connect(manager_db)) as db:
         counts = dict(zip(('validations', 'witnesses'), [db.execute('SELECT count(*) FROM ' + t).fetchone()[0]
                                                        for t in ('candidate_validations', 'candidate_witnesses')]))
         assert counts['validations'] >= 3 and counts['witnesses'] == 2
         assert db.execute('SELECT count(*) FROM candidate_validations v JOIN jobs j ON j.id=v.job_id').fetchone()[0] == counts['validations']
-    with sqlite3.connect(web_db) as db:
+    with closing(sqlite3.connect(web_db)) as db:
         assert db.execute('SELECT count(*) FROM candidate_workspaces').fetchone()[0] == 2
         serialized = ''.join(bytes(row[0]).decode() for row in db.execute('SELECT envelope FROM candidate_workspaces'))
         assert all(secret not in serialized for secret in credentials)

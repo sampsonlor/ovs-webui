@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -198,16 +199,23 @@ func VerifyBackup(ctx context.Context, directory string, kind repository.Kind) (
 		return fail()
 	}
 	defer db.Close()
-	if integrity(ctx, db) != nil {
-		return fail()
-	}
-	version, err := verifySchema(ctx, db, kind, migrations.For(kind))
-	if err != nil || version != manifest.SchemaVersion {
-		return fail()
-	}
-	var id string
-	if db.QueryRowContext(ctx, "SELECT database_id FROM database_meta WHERE singleton=1").Scan(&id) != nil || id != manifest.DatabaseID {
+	if verifyBackupDatabase(ctx, db, kind, manifest) != nil {
 		return fail()
 	}
 	return manifest, nil
+}
+
+func verifyBackupDatabase(ctx context.Context, db *sql.DB, kind repository.Kind, manifest BackupManifest) error {
+	if integrity(ctx, db) != nil {
+		return repository.ErrUnavailable
+	}
+	version, err := verifySchema(ctx, db, kind, migrations.For(kind))
+	if err != nil || version != manifest.SchemaVersion {
+		return repository.ErrUnavailable
+	}
+	var id string
+	if db.QueryRowContext(ctx, "SELECT database_id FROM database_meta WHERE singleton=1").Scan(&id) != nil || id != manifest.DatabaseID {
+		return repository.ErrUnavailable
+	}
+	return nil
 }

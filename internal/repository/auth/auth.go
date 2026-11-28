@@ -15,6 +15,7 @@ import (
 	"github.com/sampsonlor/ovs-webui/internal/authn"
 	"github.com/sampsonlor/ovs-webui/internal/inventory"
 	"github.com/sampsonlor/ovs-webui/internal/ipc"
+	"github.com/sampsonlor/ovs-webui/internal/lifecycle"
 	"github.com/sampsonlor/ovs-webui/internal/repository"
 	"github.com/sampsonlor/ovs-webui/internal/repository/evidence"
 	"github.com/sampsonlor/ovs-webui/internal/repository/executions"
@@ -27,6 +28,7 @@ import (
 type Repository struct {
 	openFlow           *openFlowViewer
 	accelerationHost   func() *inventory.HostAccelerationObservation
+	lifecycleView      *lifecycle.PreflightObserver
 	diagnosticsContext context.Context
 	supportHealth      func() ipc.Health
 	capture            *captureAuthority

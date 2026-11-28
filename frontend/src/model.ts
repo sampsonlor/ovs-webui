@@ -17,6 +17,7 @@ import type {
   PortsPage,
   ResourceRef,
   OpenFlowReadPage,
+  OVSLifecycleEvidence,
   RuntimeAccelerationEvidence,
   Session,
   SupportBundleMetadata,
@@ -32,6 +33,7 @@ import {
   vlanTransferQuery, vlanTransferRoute, vlanTransferURL,
 } from './vlan-transfer.ts';
 import { accelerationKind } from './acceleration.ts';
+import { ovsLifecycleEvidencePath, ovsLifecycleRoute } from './ovs-lifecycle.ts';
 import { openFlowBridgePage, openFlowLocation, openFlowRoute, openFlowSnapshotPath, validOpenFlowPage } from './openflow.ts';
 import { API, APIError } from './api.ts';
 import type { Pending } from './api';
@@ -134,6 +136,7 @@ export type Model = {
   captureTargets: Load<CaptureTargets>;
   captureArtifact: Load<CaptureArtifact>;
   acceleration: Load<RuntimeAccelerationEvidence>;
+  ovsLifecycle: Load<OVSLifecycleEvidence>;
   openFlowSnapshot: Load<OpenFlowReadPage>;
   vlanTransferPorts: Load<PortsPage>;
 };
@@ -165,6 +168,7 @@ function initial(path: string): Model {
     captureTargets: empty(),
     captureArtifact: empty(),
     acceleration: empty(),
+    ovsLifecycle: empty(),
     openFlowSnapshot: empty(),
     vlanTransferPorts: empty(),
   };
@@ -309,6 +313,7 @@ export class Controller {
       captureTargets: empty(),
       captureArtifact: empty(),
       acceleration: empty(),
+      ovsLifecycle: empty(),
       openFlowSnapshot: empty(),
       vlanTransferPorts: empty(),
       message: '',
@@ -482,6 +487,11 @@ export class Controller {
         const required = has(session, 'state.read') ? 'inventory.read' : 'state.read';
         tasks.push(read<RuntimeAccelerationEvidence>('/runtime/acceleration', required).then((acceleration) => {
           changes.acceleration = acceleration;
+        }));
+      } else if (path === ovsLifecycleRoute) {
+        const required = has(session, 'state.read') ? 'inventory.read' : 'state.read';
+        tasks.push(read<OVSLifecycleEvidence>(ovsLifecycleEvidencePath, required).then((evidence) => {
+          changes.ovsLifecycle = evidence;
         }));
       } else if (path === healthRoute) {
         resourceURL = '/health';
@@ -817,6 +827,7 @@ export class Controller {
           captureTargets: empty(),
           captureArtifact: empty(),
           acceleration: empty(),
+          ovsLifecycle: empty(),
           openFlowSnapshot: empty(),
           vlanTransferPorts: empty(),
         });

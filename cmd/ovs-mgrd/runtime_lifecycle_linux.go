@@ -1,0 +1,93 @@
+//go:build linux
+
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"sync/atomic"
+
+	"github.com/sampsonlor/ovs-webui/internal/inventory"
+	"github.com/sampsonlor/ovs-webui/internal/lifecycle"
+	"github.com/sampsonlor/ovs-webui/internal/lifecyclebackup"
+	"github.com/sampsonlor/ovs-webui/internal/runtimehost"
+)
+
+type lifecycleObservationOptions struct {
+	switchSocket, databaseExecutable, switchExecutable, manifest, manifestDigest string
+	review, reviewDigest                                                         string
+	backupRoot, backupUse, backupUseDigest                                       string
+}
+
+func lifecycleObservationFlags() *lifecycleObservationOptions {
+	options := new(lifecycleObservationOptions)
+	flag.StringVar(&options.switchSocket, "lifecycle-vswitchd-socket", "", "Reviewed local ovs-vswitchd control socket for lifecycle observation")
+	flag.StringVar(&options.databaseExecutable, "lifecycle-ovsdb-executable", "", "Expected installed ovsdb-server executable for lifecycle observation")
+	flag.StringVar(&options.switchExecutable, "lifecycle-vswitchd-executable", "", "Expected installed ovs-vswitchd executable for lifecycle observation")
+	flag.StringVar(&options.manifest, "lifecycle-source-manifest", "", "Reviewed OVS build source manifest for lifecycle observation")
+	flag.StringVar(&options.manifestDigest, "lifecycle-source-manifest-sha256", "", "Approved SHA-256 of the lifecycle source manifest")
+	flag.StringVar(&options.review, "lifecycle-reviewed-transition", "", "Root-reviewed exact OVS lifecycle transition declaration")
+	flag.StringVar(&options.reviewDigest, "lifecycle-reviewed-transition-sha256", "", "Independently approved SHA-256 of the lifecycle transition declaration")
+	flag.StringVar(&options.backupRoot, "lifecycle-backup-pair-root", "", "Private root containing the sealed lifecycle backup pair")
+	flag.StringVar(&options.backupUse, "lifecycle-backup-pair-use", "", "Root-reviewed use of the exact sealed lifecycle backup pair")
+	flag.StringVar(&options.backupUseDigest, "lifecycle-backup-pair-use-sha256", "", "Independently approved SHA-256 of the lifecycle backup pair use declaration")
+	return options
+}
+
+func (o lifecycleObservationOptions) nativeObserver(databaseSocket string, uid uint32) (*runtimehost.OVSLifecycleObserver, error) {
+	if (o.review == "") != (o.reviewDigest == "") {
+		return nil, errors.New("incomplete lifecycle transition review configuration")
+	}
+	if o.backupRoot != "" || o.backupUse != "" || o.backupUseDigest != "" {
+		if o.review == "" || o.backupRoot == "" || o.backupUse == "" || o.backupUseDigest == "" {
+			return nil, errors.New("incomplete lifecycle backup evidence configuration")
+		}
+	}
+	if o.switchSocket == "" && o.databaseExecutable == "" && o.switchExecutable == "" &&
+		o.manifest == "" && o.manifestDigest == "" {
+		if o.review != "" {
+			return nil, errors.New("lifecycle transition review requires daemon observation")
+		}
+		return nil, nil
+	}
+	return runtimehost.NewOVSLifecycleObserver(runtimehost.OVSLifecycleOptions{
+		Database: runtimehost.OVSDaemonEndpoint{Socket: databaseSocket, Executable: o.databaseExecutable, PeerUID: uid},
+		Switch:   runtimehost.OVSDaemonEndpoint{Socket: o.switchSocket, Executable: o.switchExecutable, PeerUID: uid},
+		Manifest: o.manifest, ManifestSHA256: o.manifestDigest,
+	})
+}
+
+func (o lifecycleObservationOptions) connect(ctx context.Context, native *runtimehost.OVSLifecycleObserver, observed *inventory.Service) *lifecycle.PreflightObserver {
+	if native == nil {
+		return nil
+	}
+	var recovery lifecycle.RecoveryEvidenceReader
+	if o.backupRoot != "" {
+		var verified atomic.Pointer[lifecycle.RecoveryEvidenceReader]
+		go func() {
+			reader, err := lifecyclebackup.Open(ctx, o.backupRoot, o.backupUse, o.backupUseDigest)
+			if err == nil && ctx.Err() == nil {
+				verified.Store(&reader)
+			}
+		}()
+		recovery = func(ctx context.Context, scope lifecycle.RecoveryEvidenceScope) lifecycle.RecoveryEvidence {
+			if reader := verified.Load(); reader != nil {
+				return (*reader)(ctx, scope)
+			}
+			return lifecycle.RecoveryEvidence{}
+		}
+	}
+	view := lifecycle.NewPreflightObserver(nil, native, observed, recovery)
+	if o.review != "" {
+		view.WithReviewedTransition(func(ctx context.Context) *lifecycle.ReviewedTransition {
+			raw, ok := runtimehost.ReadApprovedOVSLifecycleReview(ctx, o.review, o.reviewDigest)
+			if !ok {
+				return nil
+			}
+			review, _ := lifecycle.ParseReviewedTransition(raw, o.reviewDigest)
+			return review
+		})
+	}
+	return view
+}
