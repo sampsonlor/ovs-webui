@@ -397,18 +397,95 @@ func fixtureOVSPackage(t *testing.T, f *fixture, path, daemon, name string) (str
 	t.Helper()
 	resolved, err := filepath.EvalSymlinks(path)
 	must(t, err)
-	owner, ownedPath, found := strings.Cut(f.run("dpkg-query", "-S", resolved), ": ")
+	ownerOutput := fixtureOVSPackageOutput(t, f, "dpkg-query", "-S", resolved)
+	owner, ownedPath, found := strings.Cut(ownerOutput, ": ")
 	if !found || ownedPath != resolved || (owner != name && owner != name+":"+runtime.GOARCH) {
 		t.Fatalf("%s is not the installed executable from %s", daemon, name)
 	}
-	fields := strings.Fields(f.run("dpkg-query", "-W", "-f=${Package} ${Version} ${Architecture} ${db:Status-Status}", name))
-	head, _, _ := strings.Cut(f.run(path, "--version"), "\n")
-	version, ok := strings.CutPrefix(head, daemon+" (Open vSwitch) ")
-	if !ok || len(fields) != 4 || fields[0] != name || fields[2] != runtime.GOARCH || fields[3] != "installed" ||
-		!strings.HasPrefix(fields[1], version+"-") {
-		t.Fatalf("could not bind %s version to the installed distro release", daemon)
+	packageOutput := fixtureOVSPackageOutput(t, f, "dpkg-query", "-W", "-f=${Package} ${Version} ${Architecture} ${db:Status-Status}", name)
+	versionOutput := fixtureOVSPackageOutput(t, f, path, "--version")
+	version, release, err := fixtureOVSPackageRelease(packageOutput, versionOutput, daemon, name, runtime.GOARCH)
+	if err != nil {
+		t.Fatalf("could not bind %s version to the installed distro release: %v", daemon, err)
 	}
-	return version, fields[1]
+	return version, release
+}
+
+func fixtureOVSPackageOutput(t *testing.T, f *fixture, executable string, args ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.Env = append(cmd.Environ(), "LC_ALL=C", "OVS_RUNDIR="+f.root, "OVS_DBDIR="+f.root, "OVS_LOGDIR="+f.root)
+	// Successful commands may emit diagnostics on stderr. Only stdout carries
+	// the package and binary records that establish installed-build identity.
+	stdout, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("read package evidence using %s: %v", filepath.Base(executable), err)
+	}
+	return strings.TrimSpace(string(stdout))
+}
+
+func fixtureOVSPackageRelease(packageOutput, versionOutput, daemon, name, arch string) (string, string, error) {
+	fields := strings.Fields(packageOutput)
+	if len(fields) != 4 {
+		return "", "", fmt.Errorf("expected four package fields, received %d", len(fields))
+	}
+	if fields[0] != name || fields[2] != arch || fields[3] != "installed" {
+		return "", "", fmt.Errorf("package identity mismatch (name=%t, architecture=%t, installed=%t)",
+			fields[0] == name, fields[2] == arch, fields[3] == "installed")
+	}
+	head, _, _ := strings.Cut(versionOutput, "\n")
+	version, ok := strings.CutPrefix(head, daemon+" (Open vSwitch) ")
+	if !ok || version == "" || len(strings.Fields(version)) != 1 || strings.TrimSpace(version) != version {
+		return "", "", fmt.Errorf("unexpected executable version line")
+	}
+	release := fields[1]
+	revision := strings.LastIndexByte(release, '-')
+	if revision <= 0 || revision == len(release)-1 || release[:revision] != version {
+		return "", "", fmt.Errorf("package upstream version differs from executable version or revision is absent")
+	}
+	return version, release, nil
+}
+
+func TestLifecycleFixtureInstalledPackageRelease(t *testing.T) {
+	const (
+		name        = "openvswitch-common"
+		daemon      = "ovsdb-server"
+		version     = "3.3.9"
+		release     = version + "-0ubuntu0.24.04.1"
+		arch        = "amd64"
+		status      = "installed"
+		versionLine = daemon + " (Open vSwitch) " + version
+		packageLine = name + " " + release + " " + arch + " " + status
+	)
+	for _, tt := range []struct {
+		name, metadata, output, errorContains string
+	}{
+		{"exact installed build", packageLine, versionLine + "\nDB Schema 8.5.1", ""},
+		{"extra package fields", packageLine + " diagnostic", versionLine, "expected four package fields"},
+		{"foreign package", "openvswitch-switch" + packageLine[len(name):], versionLine, "name=false"},
+		{"wrong architecture", name + " " + release + " arm64 " + status, versionLine, "architecture=false"},
+		{"unpacked package", name + " " + release + " " + arch + " unpacked", versionLine, "installed=false"},
+		{"wrong binary name", packageLine, "ovs-vswitchd (Open vSwitch) " + version, "unexpected executable version line"},
+		{"mismatched executable version", packageLine, daemon + " (Open vSwitch) 3.3.8", "package upstream version differs"},
+		{"unreviewed version epoch", name + " 1:" + release + " " + arch + " " + status, versionLine, "package upstream version differs"},
+		{"extended upstream version", name + " " + version + "-custom-1 " + arch + " " + status, versionLine, "package upstream version differs"},
+		{"missing package revision", name + " " + version + "- " + arch + " " + status, versionLine, "revision is absent"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			gotVersion, gotRelease, err := fixtureOVSPackageRelease(tt.metadata, tt.output, daemon, name, arch)
+			if tt.errorContains == "" {
+				if err != nil || gotVersion != version || gotRelease != release {
+					t.Fatalf("unexpected package evidence version=%q release=%q error=%v", gotVersion, gotRelease, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.errorContains) || gotVersion != "" || gotRelease != "" {
+				t.Fatalf("expected %q without package evidence, got version=%q release=%q error=%v", tt.errorContains, gotVersion, gotRelease, err)
+			}
+		})
+	}
 }
 
 func nativeLifecycleConfiguration(f *fixture) string {
