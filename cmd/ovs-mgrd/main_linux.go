@@ -121,6 +121,7 @@ func run() int {
 	openFlowExecutable := flag.String("openflow-witness-executable", "", "Root-owned executable of the qualified installed Bridge witness")
 	openFlowManifest := flag.String("openflow-witness-manifest", "", "Root-owned manifest of the qualified installed Bridge witness")
 	openFlowDigest := flag.String("openflow-witness-manifest-sha256", "", "Reviewed SHA256 of the installed Bridge witness manifest")
+	lifecycleInput := lifecycleObservationFlags()
 	fdbBridges := flag.String("fdb-observe-bridges", "", "Opt-in native FDB observation for up to eight exact Bridge management IDs, separated by commas")
 	fdbControl := flag.String("fdb-witness-socket", "", "Explicit local ovs-vswitchd control socket for the bounded FDB witness")
 	fdbExecutable := flag.String("fdb-witness-executable", "", "Root-owned executable of the qualified optional FDB witness build")
@@ -888,6 +889,12 @@ func run() int {
 	}
 	if authentication != nil {
 		authentication.WithManagementDebug(managementDebug)
+		nativeLifecycle, lifecycleErr := lifecycleInput.nativeObserver(*ovsSocket, uint32(*ovsUID))
+		if lifecycleErr != nil {
+			logger.Error("invalid_process_configuration", "code", "LIFECYCLE_OBSERVATION_CONFIGURATION_INVALID")
+			return 2
+		}
+		authentication.WithLifecycleObservation(lifecycleInput.connect(ctx, nativeLifecycle, inventoryService))
 		var hostAcceleration atomic.Pointer[inventory.HostAccelerationObservation]
 		authentication.WithAccelerationHost(hostAcceleration.Load)
 		go observeHostAcceleration(ctx, &hostAcceleration)

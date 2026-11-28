@@ -3,7 +3,7 @@
   "jsonSchemaDialect": "https://spec.openapis.org/oas/3.1/dialect/base",
   "info": {
     "title": "OVS WebUI public API",
-    "version": "1.40.0",
+    "version": "1.42.0",
     "description": "Phase 1 typed VLAN, Bond/LACP and managed isolated Bridge creation/deletion through Candidate and durable Safe Apply. Deletion compensation uses fresh identities and shared evidence. Independent internal access Port creation and deletion on an explicitly authorized existing Bridge are also supported; deletion recovery preserves the parent and uses fresh child identities. QinQ and customer VLAN lists are supported on eligible existing single-interface system Ports with the native TPID preserved. Interface inventory exposes native field provenance, requested versus observed MTU and reported device status through list/detail pages. Explicit and proven automatic MTU transitions on authorized standalone non-local internal Interfaces use Candidate and Safe Apply with actual device MTU proof and sealed default dependencies. Interface detail adds bounded, independently sourced Linux device observations and exact sysfs hardware associations after matching the native name and ifindex. Interface configuration observes requested port allocation and four ingress policing parameters with explicit native units, unsupported schemas and configuration permissions; configuration does not prove runtime allocation or enforcement. Interface patch configuration resolves reciprocal peers within a fresh snapshot without inferring operational connectivity. Interface MTU lifecycle evidence carries bounded, server-derived immutable target references for shared object-scoped Events/Audit navigation; retained history is not complete history. Interface detail independently observes bounded Linux ingress tc police actions, with explicit kernel units, partial coverage and identity/configuration permission gates. Installed rules are not measured traffic effectiveness or installer ownership. Core system/internal graph creation, deletion, attachment, explicit Bond membership, ofport allocation and paired internal/patch transitions use independent topology authority and High-risk Safe Apply. Tunnel configuration, DPDK/offload activation and host network provisioning retain separate domain gates. Controlled ingress policing supports one bandwidth or packet rate, or disable, on independently authorized standalone internal Interfaces with native default bursts preserved. A root policy declares exclusive software ingress management. Dispatch, Applied and compensation require qualified kernel and guarded native configuration evidence; neither proves measured traffic effectiveness. Spanning-tree observation uses a coherent Bridge/Port snapshot, separates configured protocol and unset parameters from daemon-reported state/role, preserves withheld/unknown/stale/unsupported states, and exposes mutual-enable conflicts without resolving them. Native Bond/internal exclusions and unresolved mirror output/type participation remain explicit. Observation never grants write authority. A separate opt-in bridge.spanning-tree.configure intent requires explicit capability/root grants, a qualified native witness, whole-graph CAS and durable Safe Apply. Applied requires actual exclusive protocol/local installation, and compensation preserves raw/unset originals; network convergence is not inferred. Preparation stays non-executable. Native static VXLAN/Geneve/GRE Port lifecycle uses independent root object/name policy and capability, whole-graph CAS, explicit runtime type support and shared Safe Apply. Dynamic/controller-owned/advanced tunnels remain observable and read-only. No underlay or host network provisioning is performed. Native Mirror sessions retain source/destination direction, independent VLAN selection, a reserved output Port or RSPAN VLAN and optional snap length. Shared Safe Apply requires independent Mirror policy, exact native graph/reference checks and fresh deletion recovery identities. Statistics remain observations and private advanced filter expressions are not exposed or adopted. Endpoints combines the view of FDB, ARP/NDP and LLDP while preserving independent scope, provenance and coverage. Native FDB observation is opt-in with a qualified bounded OVS witness. Filters, paging and bounded export operate on cached observations."
   },
   "servers": [
@@ -24388,6 +24388,180 @@
         "description": "Composes manager-owned OVSDB configuration and reported runtime fields with independent Linux global HugeTLB and NUMA evidence. Inventory and runtime permissions are required; OVSDB configuration also requires configuration.read."
       }
     },
+    "/ovs-lifecycle/evidence": {
+      "get": {
+        "operationId": "readOVSLifecycleEvidence",
+        "summary": "readOVSLifecycleEvidence",
+        "x-capability": "state.read",
+        "x-service-issue": 49,
+        "x-service-state": "implemented",
+        "x-resource-kind": "",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Authoritative representation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OVSLifecycleEvidence"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Read-only current evidence for two local OVS daemon identities, a confirmed OVSDB binding and any verified package source. Requires inventory.read. If configured, includes the read-only assessment of one root-reviewed transition for an exact generation. The observation does not grant execution authority."
+      }
+    },
     "/openflow/bridges/{bridge_id}/snapshots": {
       "get": {
         "operationId": "observeOpenFlowSnapshot",
@@ -43368,6 +43542,335 @@
         },
         "required": [
           "ovs"
+        ],
+        "additionalProperties": false
+      },
+      "OVSLifecycleDaemonEvidence": {
+        "type": "object",
+        "properties": {
+          "identity_state": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "unknown",
+              "missing",
+              "contradicted"
+            ]
+          },
+          "version_state": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "unknown",
+              "missing",
+              "contradicted"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "observed_at": {
+            "$ref": "#/components/schemas/DateTime"
+          }
+        },
+        "required": [
+          "identity_state",
+          "version_state",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "OVSLifecycleBindingEvidence": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "unknown",
+              "missing",
+              "contradicted"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96
+          },
+          "instance_generation": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "schema_sha256": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "observed_at": {
+            "$ref": "#/components/schemas/DateTime"
+          }
+        },
+        "required": [
+          "state",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "OVSLifecyclePackageEvidence": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "unknown",
+              "missing",
+              "contradicted"
+            ]
+          },
+          "distribution": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "os_release": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "architecture": {
+            "type": "string",
+            "enum": [
+              "amd64",
+              "arm64"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "package_release": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "deb",
+              "rpm",
+              "custom"
+            ]
+          },
+          "observed_at": {
+            "$ref": "#/components/schemas/DateTime"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "additionalProperties": false
+      },
+      "OVSLifecycleRollbackAxis": {
+        "type": "object",
+        "properties": {
+          "declared": {
+            "type": "string",
+            "enum": [
+              "supported",
+              "partial",
+              "unsupported",
+              "unknown"
+            ]
+          },
+          "effective": {
+            "type": "string",
+            "enum": [
+              "supported",
+              "partial",
+              "unsupported",
+              "unknown"
+            ]
+          },
+          "evidence": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "unknown",
+              "missing",
+              "contradicted"
+            ]
+          }
+        },
+        "required": [
+          "declared",
+          "effective",
+          "evidence"
+        ],
+        "additionalProperties": false
+      },
+      "OVSLifecycleRollbackEvidence": {
+        "type": "object",
+        "properties": {
+          "declared": {
+            "type": "string",
+            "enum": [
+              "supported",
+              "partial",
+              "unsupported",
+              "unknown"
+            ]
+          },
+          "effective": {
+            "type": "string",
+            "enum": [
+              "supported",
+              "partial",
+              "unsupported",
+              "unknown"
+            ]
+          },
+          "packages": {
+            "$ref": "#/components/schemas/OVSLifecycleRollbackAxis"
+          },
+          "native_configuration": {
+            "$ref": "#/components/schemas/OVSLifecycleRollbackAxis"
+          },
+          "management_path": {
+            "$ref": "#/components/schemas/OVSLifecycleRollbackAxis"
+          }
+        },
+        "required": [
+          "declared",
+          "effective",
+          "packages",
+          "native_configuration",
+          "management_path"
+        ],
+        "additionalProperties": false
+      },
+      "OVSLifecyclePreflightCheck": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "ovsdb-server",
+              "ovs-vswitchd",
+              "native-schema",
+              "instance-generation",
+              "target-artifacts",
+              "live-management-path",
+              "management-backup-pair",
+              "package-recovery",
+              "native-configuration-recovery",
+              "management-path-recovery"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "unknown",
+              "missing",
+              "contradicted"
+            ]
+          }
+        },
+        "required": [
+          "key",
+          "state"
+        ],
+        "additionalProperties": false
+      },
+      "OVSLifecyclePreflightEvidence": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "unknown",
+              "evidence-current",
+              "missing-prerequisites",
+              "unsupported"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96
+          },
+          "source_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "target_version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "target_package_release": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 96
+          },
+          "expected_generation_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "observed_at": {
+            "$ref": "#/components/schemas/DateTime"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OVSLifecyclePreflightCheck"
+            },
+            "minItems": 0,
+            "maxItems": 10
+          },
+          "rollback": {
+            "$ref": "#/components/schemas/OVSLifecycleRollbackEvidence"
+          }
+        },
+        "required": [
+          "state",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
+      "OVSLifecycleEvidence": {
+        "type": "object",
+        "properties": {
+          "database": {
+            "$ref": "#/components/schemas/OVSLifecycleDaemonEvidence"
+          },
+          "switch_daemon": {
+            "$ref": "#/components/schemas/OVSLifecycleDaemonEvidence"
+          },
+          "binding": {
+            "$ref": "#/components/schemas/OVSLifecycleBindingEvidence"
+          },
+          "package": {
+            "$ref": "#/components/schemas/OVSLifecyclePackageEvidence"
+          },
+          "preflight": {
+            "$ref": "#/components/schemas/OVSLifecyclePreflightEvidence"
+          }
+        },
+        "required": [
+          "database",
+          "switch_daemon",
+          "binding",
+          "package"
         ],
         "additionalProperties": false
       },

@@ -43,6 +43,7 @@ def main():
     parser.add_argument('--bin-dir', required=True)
     parser.add_argument('--schema-version', default='3.3.9', choices=['3.3.9', '3.7.1', '4.0.0'])
     parser.add_argument('--safe-apply-network', action='store_true')
+    parser.add_argument('--vlan-checkpoint', action='store_true')
     parser.add_argument('--frontend-browser', action='store_true')
     parser.add_argument('--policing-only', action='store_true')
     parser.add_argument('--browser-node')
@@ -53,6 +54,12 @@ def main():
     args = parser.parse_args()
     assert not args.fdb_browser or (args.frontend_spanning_execution and args.witness_bin_dir)
     assert os.geteuid() == 0 and Path('/run/systemd/system').is_dir()
+    if args.vlan_checkpoint and (
+        not args.safe_apply_network or args.frontend_browser
+        or os.environ.get('GITHUB_ACTIONS') != 'true'
+        or os.environ.get('RUNNER_ENVIRONMENT') != 'github-hosted'
+    ):
+        parser.error('--vlan-checkpoint requires the disposable GitHub-hosted kernel Safe Apply fixture')
     repo = Path(__file__).resolve().parents[2]
     source = Path(args.bin_dir).resolve()
     schema = repo / f'internal/provider/ovsdb/testdata/vswitch-{args.schema_version}.ovsschema'
@@ -465,7 +472,8 @@ def main():
                         return verify_frontend(repo, fixture, args.browser_node, origin, password, call, get,
                                                vsctl, units, db_socket, ovs, conf, manager_db, credentials, network_metrics, eventually)
             result = verify_safe_apply(call, get, login, vsctl, units, manager_db, web_db,
-                                       eventually, fixture, config, cert, port, exercise=exercise)
+                                       eventually, fixture, config, cert, port, exercise=exercise,
+                                       checkpoint_binary=mgrd if args.vlan_checkpoint else None)
             result.update({'platform': os.uname().machine, 'schema_fixture': args.schema_version,
                            'ovsdb_binary': ovs_run('ovsdb-server', '--version').splitlines()[0],
                            'switch_binary': ovs_run('ovs-vswitchd', '--version').splitlines()[0]})

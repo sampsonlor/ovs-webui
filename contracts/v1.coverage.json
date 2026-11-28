@@ -1,5 +1,5 @@
 {
-  "contract_version": "1.40.0",
+  "contract_version": "1.42.0",
   "scope": [
     {
       "id": "P1-PLAT-01",
@@ -1372,10 +1372,12 @@
       "id": "AD-03",
       "name": "OVS Lifecycle",
       "paths": [
+        "/ovs-lifecycle/evidence",
         "/ovs-lifecycle",
         "/ovs-lifecycle/commands"
       ],
       "operations": [
+        "readOVSLifecycleEvidence",
         "readOVSLifecycle",
         "changeOVSLifecycle"
       ],

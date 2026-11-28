@@ -52,6 +52,7 @@ func treeDispatchReason(err error) string {
 				{"SPANNING_TREE_SOURCE_ROOT_UNPROVEN", "root"},
 				{"SPANNING_TREE_SOURCE_FILE_UNPROVEN", "file"},
 				{"SPANNING_TREE_SOURCE_PROCESS_FDS_UNPROVEN", "process-fds"},
+				{"SPANNING_TREE_SOURCE_PROCESS_FD_VANISHED", "process-fd-vanished"},
 				{"SPANNING_TREE_SOURCE_DIAG_UNPROVEN", "socket-diag"},
 				{"SPANNING_TREE_SOURCE_CONNECTION_UNPROVEN", "connection"},
 			} {

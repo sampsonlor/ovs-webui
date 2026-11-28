@@ -2468,6 +2468,64 @@ type RuntimeAccelerationEvidence struct {
 	Ovs  AccelerationOVSEvidence  `json:"ovs"`
 	Host AccelerationHostEvidence `json:"host,omitempty"`
 }
+type OVSLifecycleDaemonEvidence struct {
+	IdentityState string   `json:"identity_state"`
+	VersionState  string   `json:"version_state"`
+	Reason        string   `json:"reason"`
+	Version       string   `json:"version,omitempty"`
+	ObservedAt    DateTime `json:"observed_at,omitempty"`
+}
+type OVSLifecycleBindingEvidence struct {
+	State              string   `json:"state"`
+	Reason             string   `json:"reason"`
+	InstanceGeneration Id       `json:"instance_generation,omitempty"`
+	SchemaSha256       string   `json:"schema_sha256,omitempty"`
+	ObservedAt         DateTime `json:"observed_at,omitempty"`
+}
+type OVSLifecyclePackageEvidence struct {
+	State          string   `json:"state"`
+	Distribution   string   `json:"distribution,omitempty"`
+	OsRelease      string   `json:"os_release,omitempty"`
+	Architecture   string   `json:"architecture,omitempty"`
+	Version        string   `json:"version,omitempty"`
+	PackageRelease string   `json:"package_release,omitempty"`
+	Source         string   `json:"source,omitempty"`
+	ObservedAt     DateTime `json:"observed_at,omitempty"`
+}
+type OVSLifecycleRollbackAxis struct {
+	Declared  string `json:"declared"`
+	Effective string `json:"effective"`
+	Evidence  string `json:"evidence"`
+}
+type OVSLifecycleRollbackEvidence struct {
+	Declared            string                   `json:"declared"`
+	Effective           string                   `json:"effective"`
+	Packages            OVSLifecycleRollbackAxis `json:"packages"`
+	NativeConfiguration OVSLifecycleRollbackAxis `json:"native_configuration"`
+	ManagementPath      OVSLifecycleRollbackAxis `json:"management_path"`
+}
+type OVSLifecyclePreflightCheck struct {
+	Key   string `json:"key"`
+	State string `json:"state"`
+}
+type OVSLifecyclePreflightEvidence struct {
+	State                string                       `json:"state"`
+	Reason               string                       `json:"reason"`
+	SourceVersion        string                       `json:"source_version,omitempty"`
+	TargetVersion        string                       `json:"target_version,omitempty"`
+	TargetPackageRelease string                       `json:"target_package_release,omitempty"`
+	ExpectedGenerationId Id                           `json:"expected_generation_id,omitempty"`
+	ObservedAt           DateTime                     `json:"observed_at,omitempty"`
+	Checks               []OVSLifecyclePreflightCheck `json:"checks,omitempty"`
+	Rollback             OVSLifecycleRollbackEvidence `json:"rollback,omitempty"`
+}
+type OVSLifecycleEvidence struct {
+	Database     OVSLifecycleDaemonEvidence    `json:"database"`
+	SwitchDaemon OVSLifecycleDaemonEvidence    `json:"switch_daemon"`
+	Binding      OVSLifecycleBindingEvidence   `json:"binding"`
+	Package      OVSLifecyclePackageEvidence   `json:"package"`
+	Preflight    OVSLifecyclePreflightEvidence `json:"preflight,omitempty"`
+}
 type OpenFlowReadQuery struct {
 	Table               int64  `json:"table,omitempty"`
 	Cookie              string `json:"cookie,omitempty"`

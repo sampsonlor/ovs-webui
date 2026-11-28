@@ -17,6 +17,7 @@ type treeSourceScopeKey struct{}
 type treeSourceScope struct {
 	mu          sync.Mutex
 	closed      bool
+	fdResampled bool
 	connections []net.Conn
 }
 
@@ -40,6 +41,21 @@ func (s *treeSourceScope) close() {
 		_ = conn.Close()
 	}
 	s.connections = nil
+}
+
+// Nested witness reads share the same resample allowance and deadline.
+func claimTreeSourceFDResample(ctx context.Context) bool {
+	scope, ok := ctx.Value(treeSourceScopeKey{}).(*treeSourceScope)
+	if !ok {
+		return false
+	}
+	scope.mu.Lock()
+	defer scope.mu.Unlock()
+	if scope.closed || scope.fdResampled || ctx.Err() != nil {
+		return false
+	}
+	scope.fdResampled = true
+	return true
 }
 
 // A fixed per-attempt resource budget, independent of provider FD budgets.

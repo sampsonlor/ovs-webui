@@ -144,13 +144,16 @@ def static_tunnel_write(f, mode, report):
     writer_ns = 'ow-tn-'+uuid.uuid4().hex[:8]
     subprocess.run(['ip', 'netns', 'add', writer_ns], check=True, timeout=5)
     prefix = Path('test-results/ovs-witness/static-tunnel-execution-'+mode)
+    # Five sequential Safe Apply scenarios share this process deadline.
+    # The sanitizer build has a separate allowance.
+    suite_timeout = 360 if mode == "sanitized" else 150
     try:
         # Reuse the full field-execution package binary, selecting only the new
         # explicit kernel test. Both daemons come from these attested binaries.
         result = subprocess.run([str(out/'test2json'), '-t', '-p', 'witness/static-tunnel-execution',
                                  'ip', 'netns', 'exec', writer_ns, str(out/'multicast-execution.test'),
-                                 '-test.v=test2json', '-test.run=^TestNativeStaticTunnels$', '-test.timeout=150s'],
-                                env=env, capture_output=True, timeout=180)
+                                 '-test.v=test2json', '-test.run=^TestNativeStaticTunnels$', f'-test.timeout={suite_timeout}s'],
+                                env=env, capture_output=True, timeout=suite_timeout + 30)
     except subprocess.TimeoutExpired as failure:
         prefix.with_suffix('.json').write_bytes(failure.stdout or b'')
         prefix.with_suffix('.stderr').write_bytes(failure.stderr or b'')

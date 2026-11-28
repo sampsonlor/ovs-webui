@@ -3,6 +3,7 @@
 Called only by the ephemeral inventory fixture. All interfaces, namespaces,
 units, accounts, addresses and credentials are synthetic and removed afterward.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,9 +18,11 @@ from authentication import request_id, run
 
 
 def verify_safe_apply(call, get, login, vsctl, units, manager_db, web_db,
-                      eventually, fixture, runtime_config, cert, https_port, exercise=None):
+                      eventually, fixture, runtime_config, cert, https_port, exercise=None,
+                      checkpoint_binary=None):
     suffix = uuid.uuid4().hex[:7]
     bridge, port, peer, namespace = 'bs' + suffix, 'ps' + suffix, 'cs' + suffix, 'safe-' + suffix
+    checkpoint_port = 'cp' + suffix
     network = f'198.18.{20 + int(suffix[:2], 16) % 200}'
     host_ip, client_ip = network + '.1', network + '.2'
     notes, metrics = [], {}
@@ -84,6 +87,82 @@ def verify_safe_apply(call, get, login, vsctl, units, manager_db, web_db,
         assert code == expected, (code, result)
         return body
 
+    def confirmed_vlan_checkpoint(target):
+        assert target['kind'] == 'single' and not target['local_port']
+        ref, = target['interface_refs']
+        member = get('/interfaces/' + ref['id'])
+        generation = target['instance_generation']
+        assert member['name'] == checkpoint_port and member['instance_generation'] == generation
+        assert member['port_ref']['id'] == target['management_id']
+        assert member['ovs_uuid'] == vsctl('get', 'Interface', checkpoint_port, '_uuid').strip()
+        ifindex = Path('/sys/class/net') / checkpoint_port / 'ifindex'
+        eventually(lambda: int(ifindex.read_text()) > 0)
+        assert int(vsctl('get', 'Port', checkpoint_port, 'tag')) == 10
+        previous_next_cfg = int(vsctl('get', 'Open_vSwitch', '.', 'next_cfg'))
+
+        txn, _ = stage(checkpoint_port, 27)
+        assert awaiting(txn)['applied_outcome'] == 'applied'
+        decide(txn, 'confirm')
+        confirmed = get('/transactions/' + txn)
+        assert confirmed['safe_apply'] == 'confirmed' and confirmed['instance_generation'] == generation
+        assert int(vsctl('get', 'Port', checkpoint_port, 'tag')) == 27
+        eventually(client_connected)
+        native_before = vsctl('--format=json', '--columns=_uuid,interfaces,vlan_mode,tag,trunks,external_ids',
+                              'list', 'Port', checkpoint_port)
+        next_cfg_before = vsctl('get', 'Open_vSwitch', '.', 'next_cfg')
+        assert int(next_cfg_before) > previous_next_cfg
+
+        root = fixture / 'vlan-checkpoint'
+        root.mkdir(mode=0o700)
+        shared = ('--checkpoint-root', str(root), '--checkpoint-generation', generation)
+        publish = (checkpoint_binary, '--publish-vlan-checkpoint', txn, '--database', str(manager_db), *shared)
+        verify = (checkpoint_binary, '--verify-vlan-checkpoint', txn, *shared)
+        locked = run(*publish, check=False)
+        assert locked.returncode == 1 and 'CHECKPOINT_EVIDENCE_UNAVAILABLE' in locked.stderr
+        assert not list(root.iterdir()), 'publication changed the destination despite the Manager owner lock'
+
+        run('systemctl', 'stop', units['mgrd'])
+        assert run('systemctl', 'show', '--property=MainPID', '--value', units['mgrd']).stdout.strip() == '0'
+        for suffix in ('-wal', '-shm', '-journal'):
+            assert not Path(str(manager_db) + suffix).exists(), 'Manager did not close its SQLite image'
+        with manager_db.open('rb') as image:
+            database_sha256 = hashlib.file_digest(image, 'sha256').hexdigest()
+        published = json.loads(run(*publish).stdout)
+        manifest, recovery = published['manifest'], published['recovery']
+        assert manifest['transaction_id'] == txn and manifest['instance_generation'] == generation
+        assert manifest['evidence_scope'] == 'confirmed-manager-transaction' and manifest['confirmed_at']
+        assert re.fullmatch(r'[0-9a-f]{64}', published['sha256'])
+        assert recovery['format'] == 'ovs-webui.port-vlan.v1' and recovery['instance_generation'] == generation
+        keys = ('management_id', 'ovs_uuid', 'instance_generation')
+        assert recovery['ports'] == [{
+            'binding': {**{key: target[key] for key in keys}, 'table': 'Port'},
+            'member': {**{key: member[key] for key in keys}, 'table': 'Interface'},
+            'shape': 'standalone-internal', 'vlan': {'vlan_mode': 'access', 'tag': [27], 'trunks': []},
+        }]
+
+        hidden = manager_db.with_name('hidden-confirmed-source.db')
+        assert not hidden.exists()
+        manager_db.rename(hidden)
+        try:
+            assert not manager_db.exists()
+            assert json.loads(run(*verify).stdout) == published
+            wrong = run(checkpoint_binary, '--verify-vlan-checkpoint', str(uuid.uuid4()), *shared, check=False)
+            assert wrong.returncode == 1 and 'CHECKPOINT_EVIDENCE_UNAVAILABLE' in wrong.stderr
+        finally:
+            hidden.rename(manager_db)
+        with manager_db.open('rb') as image:
+            assert hashlib.file_digest(image, 'sha256').hexdigest() == database_sha256
+        assert vsctl('--format=json', '--columns=_uuid,interfaces,vlan_mode,tag,trunks,external_ids',
+                     'list', 'Port', checkpoint_port) == native_before
+        assert vsctl('get', 'Open_vSwitch', '.', 'next_cfg') == next_cfg_before
+        run('systemctl', 'start', units['mgrd'])
+        eventually(ready)
+        assert get('/transactions/' + txn)['safe_apply'] == 'confirmed'
+        eventually(client_connected)
+        return {'transaction_id': txn, 'generation': generation, 'port_id': target['management_id'],
+                'interface_id': member['management_id'], 'sha256': published['sha256'],
+                'manager_lock_rejected': True, 'verified_without_source': True, 'native_tag': 27}
+
     try:
         # Failure is a failed VM acceptance, not a skip or a dummy fallback.
         run('modprobe', 'openvswitch')
@@ -109,6 +188,13 @@ def verify_safe_apply(call, get, login, vsctl, units, manager_db, web_db,
         by_name = {p['name']: p for p in page['items']}
         original = next(p for p in get('/ports?filter=inv-p1')['items'] if p['name'] == 'inv-p1')
         ids = ','.join((original['management_id'], by_name[port]['management_id']))
+        if checkpoint_binary is not None:
+            vsctl('add-port', bridge, checkpoint_port, '--', 'set', 'Interface', checkpoint_port, 'type=internal',
+                  '--', 'set', 'Port', checkpoint_port, 'vlan_mode=access', 'tag=10',
+                  'external_ids:checkpoint-sentinel=preserve')
+            checkpoint_target = eventually(lambda: next(
+                (p for p in get('/ports?filter=' + checkpoint_port)['items'] if p['name'] == checkpoint_port), None))
+            ids += ',' + checkpoint_target['management_id']
         unit_path = Path('/etc/systemd/system') / units['mgrd']
         text = re.sub(r'--local-vlan-ports=\S+', '--local-vlan-ports=' + ids, original_unit)
         text = text.replace('--database=${MANAGER_DATABASE}', '--database=${MANAGER_DATABASE}' +
@@ -146,6 +232,10 @@ def verify_safe_apply(call, get, login, vsctl, units, manager_db, web_db,
 
         if exercise is not None:
             return exercise(metrics)
+
+        if checkpoint_binary is not None:
+            metrics['native_vlan_checkpoint'] = confirmed_vlan_checkpoint(checkpoint_target)
+            notes.append('kernel OVS access VLAN confirmed through Safe Apply, owner-locked checkpoint published offline and verified without the Manager database')
 
         normal, original_request = stage('inv-p1', 40)
         current = awaiting(normal)

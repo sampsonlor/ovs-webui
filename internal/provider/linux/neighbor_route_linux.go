@@ -35,6 +35,10 @@ func (s *neighborRoute) dump(ctx context.Context, operation uint16, family byte,
 		expected, headerSize = unix.RTM_NEWLINK, unix.SizeofIfInfomsg
 	case operation == unix.RTM_GETNEIGH && (family == unix.AF_INET || family == unix.AF_INET6):
 		expected, headerSize = unix.RTM_NEWNEIGH, unix.SizeofNdMsg
+	case operation == unix.RTM_GETADDR && (family == unix.AF_INET || family == unix.AF_INET6):
+		expected, headerSize = unix.RTM_NEWADDR, unix.SizeofIfAddrmsg
+	case operation == unix.RTM_GETROUTE && (family == unix.AF_INET || family == unix.AF_INET6):
+		expected, headerSize = unix.RTM_NEWROUTE, unix.SizeofRtMsg
 	default:
 		return apitypes.Fail(503, "NEIGHBORS_DUMP_UNPROVEN")
 	}

@@ -377,7 +377,7 @@ func TestSpanningTreeBoundSourceRequiresAdmissionBeforeAnyProviderAccess(t *test
 	if _, err := ReadBoundSpanningTreeRuntime(context.Background(), SpanningTreeControl{}, Options{}, inventory.Evidence{}, "", "stp", "br-tree", nil); err == nil {
 		t.Fatal("missing authorizer accepted")
 	}
-	if _, err := processSocketInodes(-1); err == nil {
+	if _, err := processSocketInodes(context.Background(), -1); err == nil {
 		t.Fatal("unknown process accepted")
 	}
 	// Source verification after the native reply must never refresh its age.

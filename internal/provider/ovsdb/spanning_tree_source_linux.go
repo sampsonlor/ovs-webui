@@ -23,6 +23,8 @@ import (
 )
 
 var sourceUnproven = errors.New("SPANNING_TREE_SOURCE_UNPROVEN")
+var sourceProcessFDsUnproven = errors.New("SPANNING_TREE_SOURCE_PROCESS_FDS_UNPROVEN")
+var sourceProcessFDVanished = errors.New("SPANNING_TREE_SOURCE_PROCESS_FD_VANISHED")
 
 type sourceDiagFailure string
 
@@ -121,11 +123,7 @@ func spanningTreeSource(ctx context.Context, control net.Conn, uid uint32, datab
 	if !w.Available || !w.ServerHasFile || w.ServerBinding != "observed-file-handle" || !expected.File.Available || !w.PriorMatches || w.Device != expected.File.Device || w.Inode != expected.File.Inode {
 		return "", errors.New("SPANNING_TREE_SOURCE_FILE_UNPROVEN")
 	}
-	a, err := processSocketInodes(pid)
-	if err != nil {
-		return "", err
-	}
-	b, err := processSocketInodes(dbPID)
+	a, b, err := sourceSocketOwners(ctx, pid, dbPID, processSocketInodes)
 	if err != nil {
 		return "", err
 	}
@@ -216,23 +214,62 @@ func spanningTreeRoot(conn net.Conn, r *bufio.Reader, expected string) error {
 	return sourceUnproven
 }
 
-func processSocketInodes(pid int) (map[uint32]bool, error) {
+// An interrupted FD enumeration contributes no evidence. If a listed entry
+// disappeared, a source attempt may discard both owner sets and sample them
+// once more. SOCK_DIAG runs only after both new enumerations complete.
+func sourceSocketOwners(ctx context.Context, switchPID, dbPID int, scan func(context.Context, int) (map[uint32]bool, error)) (map[uint32]bool, map[uint32]bool, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		switchFDs, err := scan(ctx, switchPID)
+		if canceled := ctx.Err(); canceled != nil {
+			return nil, nil, canceled
+		}
+		if err == nil {
+			var dbFDs map[uint32]bool
+			dbFDs, err = scan(ctx, dbPID)
+			if canceled := ctx.Err(); canceled != nil {
+				return nil, nil, canceled
+			}
+			if err == nil {
+				return switchFDs, dbFDs, nil
+			}
+		}
+		if !errors.Is(err, sourceProcessFDVanished) || !claimTreeSourceFDResample(ctx) {
+			return nil, nil, err
+		}
+	}
+}
+
+func processSocketInodes(ctx context.Context, pid int) (map[uint32]bool, error) {
 	base := fmt.Sprintf("/proc/%d/fd", pid)
 	directory, err := os.Open(base)
 	if err != nil {
-		return nil, errors.New("SPANNING_TREE_SOURCE_PROCESS_FDS_UNPROVEN")
+		return nil, sourceProcessFDsUnproven
 	}
 	defer directory.Close()
 	entries, err := directory.ReadDir(1025)
 	if err != nil || len(entries) > 1024 {
-		return nil, errors.New("SPANNING_TREE_SOURCE_PROCESS_FDS_UNPROVEN")
+		return nil, sourceProcessFDsUnproven
 	}
+	return listedProcessSocketInodes(ctx, entries, func(name string) (string, error) {
+		return os.Readlink(filepath.Join(base, name))
+	})
+}
+
+func listedProcessSocketInodes(ctx context.Context, entries []os.DirEntry, readLink func(string) (string, error)) (map[uint32]bool, error) {
 	out := map[uint32]bool{}
 	for _, entry := range entries {
-		target, err := os.Readlink(filepath.Join(base, entry.Name()))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		target, err := readLink(entry.Name())
+		if errors.Is(err, unix.ENOENT) {
+			return nil, sourceProcessFDVanished
+		}
 		if err != nil {
-			// A concurrent close makes the collected view unproven.
-			return nil, errors.New("SPANNING_TREE_SOURCE_PROCESS_FDS_UNPROVEN")
+			return nil, sourceProcessFDsUnproven
 		}
 		if !strings.HasPrefix(target, "socket:[") || !strings.HasSuffix(target, "]") {
 			continue
@@ -250,6 +287,9 @@ func processSocketInodes(pid int) (map[uint32]bool, error) {
 // process UIDs do not supply this relation. Fail closed when proc/diag access is
 // restricted; no capability escalation or weaker fallback is attempted.
 func unixSocketPeers(ctx context.Context) (map[uint32]uint32, error) {
+	if ctx.Err() != nil {
+		return nil, sourceDiagFailure("SPANNING_TREE_SOURCE_DIAG_CONTEXT_EXPIRED")
+	}
 	fd, err := unix.Socket(unix.AF_NETLINK, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.NETLINK_SOCK_DIAG)
 	if err != nil {
 		return nil, sourceDiagFailure("SPANNING_TREE_SOURCE_DIAG_SOCKET")

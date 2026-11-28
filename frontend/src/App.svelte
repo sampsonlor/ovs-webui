@@ -27,6 +27,7 @@
   import { accelerationKind, canReadAcceleration, dpdkRoute, offloadRoute } from './acceleration';
   import { canReadOpenFlow, openFlowRoute } from './openflow';
   import { canUseVlanTransfer, vlanTransferRoute } from './vlan-transfer';
+  import { canReadOVSLifecycle, ovsLifecycleRoute } from './ovs-lifecycle';
   import {
     statisticDetailID,
     watchStatisticNotifications,
@@ -297,10 +298,15 @@
           {/if}
         </nav>
       {/if}
-      {#if $model.sessionReady && canUseVlanTransfer($model.session)}
+      {#if $model.sessionReady && (canUseVlanTransfer($model.session) || canReadOVSLifecycle($model.session))}
         <nav class="nav-section" aria-label="Administration views">
           <p class="eyebrow">Administration</p>
-          <Link href={vlanTransferRoute} current={path === vlanTransferRoute}>Configuration Transfer</Link>
+          {#if canUseVlanTransfer($model.session)}
+            <Link href={vlanTransferRoute} current={path === vlanTransferRoute}>Configuration Transfer</Link>
+          {/if}
+          {#if canReadOVSLifecycle($model.session)}
+            <Link href={ovsLifecycleRoute} current={path === ovsLifecycleRoute}>OVS Lifecycle</Link>
+          {/if}
         </nav>
       {/if}
       <nav aria-label="Change Control" class="nav-section">
@@ -813,6 +819,14 @@
               <Link href="/changes/candidate">Open Candidate →</Link>
             </section>
           </div>
+        {:else if path === ovsLifecycleRoute}
+          {#await import('./OVSLifecycle.svelte')}
+            <p class="notice" role="status">Loading OVS Lifecycle…</p>
+          {:then { default: OVSLifecycle }}
+            <OVSLifecycle load={$model.ovsLifecycle} {expert} refresh={() => controller.refresh()} />
+          {:catch}
+            <p class="notice warning" role="alert">The OVS Lifecycle page could not load.</p>
+          {/await}
         {:else if path === vlanTransferRoute}
           {#await import('./VlanTransfer.svelte')}
             <p class="notice" role="status">Loading configuration transfer…</p>
