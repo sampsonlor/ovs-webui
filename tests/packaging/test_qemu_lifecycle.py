@@ -103,6 +103,8 @@ class QEMULifecycleTests(unittest.TestCase):
                 args = runner.qemu_arguments(arch, 35487, firmware)
                 self.assertEqual(args[0], binary)
                 self.assertIn("user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:35487-:22", args)
+                self.assertIn("virtio-net-pci,netdev=ssh,romfile=", args)
+                self.assertIn("virtio-blk-pci,drive=disk,bootindex=1", args)
                 self.assertIn("if=none,id=disk,file=overlay.qcow2,format=qcow2", args)
                 self.assertIn("if=none,id=seed,file=seed.iso,format=raw,readonly=on", args)
                 self.assertNotIn("base.raw", " ".join(args))
