@@ -161,8 +161,14 @@ func configureWriter(ctx context.Context, db *sql.DB) error {
 	if mode != "wal" {
 		return errors.New("WAL required")
 	}
-	_, err := db.ExecContext(ctx, "PRAGMA wal_autocheckpoint=1000")
-	return err
+	if _, err := db.ExecContext(ctx, "PRAGMA wal_autocheckpoint=1000"); err != nil {
+		return err
+	}
+	// Attach the writable pager to the WAL before any read-only pool does.
+	// Otherwise an owner that exits without a write can leave sidecars on a
+	// restored image even when every connection has been closed.
+	var schemaVersion int
+	return db.QueryRowContext(ctx, "PRAGMA schema_version").Scan(&schemaVersion)
 }
 
 func Open(ctx context.Context, o Options) (*Store, error) {

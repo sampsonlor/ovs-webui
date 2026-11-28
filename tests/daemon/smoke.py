@@ -4,6 +4,7 @@ Never invoked by a production binary, installer or normal local pnpm command.
 Every unit, socket and database created here has a unique fixture identity.
 """
 import argparse
+from contextlib import closing
 from datetime import datetime, timezone
 import fcntl
 import grp
@@ -345,16 +346,29 @@ def canonical_restore_stage(binary_dir, fixture, destination, pair, manager_db, 
             os.chown(image, owner.pw_uid, owner.pw_gid)
         work[kind] = image
 
+    def closed_image(image):
+        sidecars = [image.with_name(image.name + suffix) for suffix in ('-wal', '-shm', '-journal')]
+        present = {path.suffix: path.lstat().st_size for path in sidecars if os.path.lexists(path)}
+        assert not present, ('owner command left SQLite sidecars on the working copy', present)
+        return closing(sqlite3.connect(image.as_uri() + '?mode=ro&immutable=1', uri=True))
+
     def rows(image, query):
-        assert not Path(str(image) + '-wal').exists(), 'owner command did not close and checkpoint the working database'
-        with sqlite3.connect(image.as_uri() + '?mode=ro&immutable=1', uri=True) as db:
+        with closed_image(image) as db:
             return db.execute(query).fetchone()
+
+    def logical_digest(image):
+        digest = hashlib.sha256()
+        with closed_image(image) as db:
+            for statement in db.iterdump():
+                digest.update(statement.encode('utf-8') + b'\n')
+        return digest.hexdigest()
 
     def epochs(image, kind):
         api = rows(image, 'SELECT epoch FROM api_authority')
         return (*api, *rows(image, 'SELECT epoch FROM auth_state')) if kind == 'manager' else api
 
     original = {kind: epochs(image, kind) for kind, image in work.items()}
+    original_digests = {kind: logical_digest(image) for kind, image in work.items()}
     assert rows(work['manager'], 'SELECT count(*) FROM grants WHERE revoked_at IS NULL')[0] > 0
     sessions_before = rows(work['web'], 'SELECT count(*) FROM browser_sessions')
     tls_before = rows(work['web'], 'SELECT envelope FROM tls_local_state')
@@ -369,6 +383,7 @@ def canonical_restore_stage(binary_dir, fixture, destination, pair, manager_db, 
         result = subprocess.run(action, capture_output=True, text=True, check=False, timeout=25)
         assert result.returncode != 0, 'restore owner accepted invalid or absent key material'
         assert epochs(work[kind], kind) == original[kind], 'rejected key changed security epochs'
+        assert logical_digest(work[kind]) == original_digests[kind], 'rejected key changed durable database content'
         if kind == 'web':
             assert rows(work[kind], 'SELECT count(*) FROM browser_sessions') == sessions_before
             assert rows(work[kind], 'SELECT envelope FROM tls_local_state') == tls_before
