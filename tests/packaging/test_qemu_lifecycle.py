@@ -132,8 +132,8 @@ class QEMULifecycleTests(unittest.TestCase):
             with self.subTest(arch=arch):
                 args = runner.qemu_arguments(arch, 35487, firmware)
                 self.assertEqual(args[0], binary)
-                self.assertIn("user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:35487-:22", args)
-                self.assertIn("virtio-net-pci,netdev=ssh,romfile=", args)
+                self.assertIn("user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:35487-10.0.2.15:22", args)
+                self.assertIn("virtio-net-pci,netdev=ssh,romfile=,mac=52:54:00:12:34:56", args)
                 self.assertIn("virtio-blk-pci,drive=disk,bootindex=1", args)
                 self.assertIn("if=none,id=disk,file=overlay.qcow2,format=qcow2", args)
                 self.assertIn("if=none,id=seed,file=seed.iso,format=raw,readonly=on", args)
@@ -167,6 +167,16 @@ class QEMULifecycleTests(unittest.TestCase):
             self.assertNotIn("client-key-private", json.dumps(payload))
             self.assertEqual((work / "known-hosts").read_text(), "[127.0.0.1]:35487 ssh-ed25519 guest-key-public\n")
             self.assertEqual(calls[-1], ["cloud-localds", "--filesystem", "iso9660", "seed.iso", "user-data", "meta-data"])
+            self.assertFalse((work / "network-config").exists())
+            with patch.object(runner, "command", side_effect=fake_command):
+                runner.make_seed(work, "a" * 32, 35487, package_network=True)
+            self.assertEqual(calls[-1], ["cloud-localds", "--filesystem", "iso9660", "--network-config=network-config",
+                                         "seed.iso", "user-data", "meta-data"])
+            network = json.loads((work / "network-config").read_text())
+            self.assertEqual(network, {"version": 1, "config": [{
+                "type": "physical", "name": "pkgci0", "mac_address": "52:54:00:12:34:56",
+                "subnets": [{"type": "static", "address": "10.0.2.15", "netmask": "255.255.255.0"}],
+            }]})
             options = runner.ssh_arguments(35487)
             for option in ("StrictHostKeyChecking=yes", "IdentityAgent=none", "ProxyCommand=none", "ForwardAgent=no"):
                 self.assertIn(option, options)

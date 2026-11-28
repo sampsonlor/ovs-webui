@@ -82,6 +82,8 @@ def unit_journal_evidence(raw):
             category = message[len(CATEGORY_PREFIX):]
         elif known := loader_category(message):
             category = known
+        elif "ovsdb-server: failed to create temporary file" in message:
+            category = category or "fixture-ovsdb-temporary-storage"
         elif "status=203/EXEC" in message or "Failed at step EXEC" in message:
             category = category or "fixture-unit-exec"
         elif any(token in message for token in ("status=225/NETWORK", "status=226/NAMESPACE",
@@ -189,6 +191,8 @@ Environment=OVS_WEBUI_PACKAGE_VM=1
 UMask=0077
 PrivateNetwork=yes
 NoNewPrivileges=yes
+# ovsdb-server uses libc tmpfile() for its startup configuration.
+PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=strict
 ReadWritePaths={DATABASE.parent}

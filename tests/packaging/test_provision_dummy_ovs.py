@@ -25,6 +25,9 @@ class DummyOVSFixtureTests(unittest.TestCase):
         unit = fixture.unit_text("/usr/bin/python3.11", "a" * 32)
         self.assertIn("ConditionVirtualization=vm", unit)
         self.assertIn("PrivateNetwork=yes", unit)
+        self.assertIn("NoNewPrivileges=yes\n", unit)
+        self.assertIn("ProtectSystem=strict\n", unit)
+        self.assertIn("PrivateTmp=yes\n", unit)
         self.assertIn("RuntimeDirectoryMode=0700", unit)
         self.assertIn(f"ReadWritePaths={fixture.DATABASE.parent}", unit)
         self.assertIn("Before=ovs-mgrd.service ovs-webd.service", unit)
@@ -80,6 +83,10 @@ class DummyOVSFixtureTests(unittest.TestCase):
             with redirect_stderr(captured):
                 fixture.diagnose_unit_start("fixture-unit-failed")
         self.assertEqual(captured.getvalue(), fixture.CATEGORY_PREFIX + "fixture-unit-timeout\n")
+
+    def test_ovsdb_temporary_storage_failure_has_a_fixed_category(self):
+        log = json.dumps({"MESSAGE": "ovsdb-server: failed to create temporary file (Read-only file system)"}).encode()
+        self.assertEqual(fixture.unit_journal_evidence(log), (None, "fixture-ovsdb-temporary-storage"))
 
     def test_command_categorizes_loader_errors_from_checked_fixture_tools_only(self):
         error = b"/private/bin/tool: /private/lib/libc.so.6: version `GLIBC_2.41' not found (required by /private/bin/tool)"

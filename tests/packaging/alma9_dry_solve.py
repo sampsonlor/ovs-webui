@@ -29,7 +29,7 @@ GUEST_PYTHON = "/usr/bin/python3"
 GUEST_ACCOUNT = "nobody"
 MAX_DIAGNOSTIC_TAIL = 16 << 10
 SOLVER_STAGES = ("guest-privilege", "code-bootstrap", "native-environment", "stock-evidence", "metadata-evidence",
-                 "native-bindings", "rpmdb-path", "rpmdb-replay", "dnf-configuration", "dnf-repository-load",
+                 "native-bindings", "rpmdb-path", "rpmdb-replay", *rpmdb.REPLAY_STAGES, "dnf-configuration", "dnf-repository-load",
                  "dnf-system-sack", "dnf-reviewed-targets", "dnf-resolve", "dnf-selection", "native-receipt")
 SOLVER_MARKERS = {f"alma dry solve stage: {stage}".encode("ascii"): f"native-solver-{stage}-unavailable"
                   for stage in SOLVER_STAGES}
@@ -339,7 +339,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="alma-dry-solve-") as folder:
         work = Path(folder).resolve()
         replayed = work / "replayed"
-        replay = rpmdb.replay(headers, rows["nevra"], replayed, private_native_rpm)
+        replay = rpmdb.replay(headers, rows["nevra"], replayed, private_native_rpm, report_stage=report_stage)
         install_root = work / "stock-root"
         installed_db = install_root / dbpath.lstrip("/")
         installed_db.parent.mkdir(parents=True, mode=0o700, exist_ok=True)

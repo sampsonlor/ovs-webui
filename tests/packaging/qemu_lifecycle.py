@@ -36,6 +36,8 @@ MAX_DISK = 32 << 30
 MAX_PACKAGE = 256 << 20
 MAX_FIRMWARE = 128 << 20
 QEMU_LOG_TAIL = 16 << 10
+GUEST_SSH_IP = "10.0.2.15"
+GUEST_NETWORK_MAC = "52:54:00:12:34:56"
 QEMU_ERROR_PREFIXES = (b"qemu-system-x86_64:", b"qemu-system-aarch64:", b"qemu:")
 QEMU_STARTUP_ERRORS = (
     ("seccomp-initialization", (b"seccomp support is disabled", b"failed to initialize seccomp",
@@ -64,6 +66,10 @@ GUEST_FIXTURE_STAGES = (
 GUEST_EXERCISE_STAGES = (
     "exercise-started", "exercise-guard-verified", "clean-guest-verified", "prior-artifact-verified",
     "candidate-artifact-verified", "ovs-configuration-verified", "ovs-processes-verified",
+    "exercise-root-opt-in-verified", "exercise-marker-verified", "exercise-vm-isolation-verified",
+    "exercise-platform-verified", "exercise-state-directory-verified", "exercise-artifact-directory-verified",
+    "exercise-runtime-directory-verified", "exercise-db-socket-verified", "exercise-control-socket-verified",
+    "exercise-management-socket-verified", "exercise-database-file-verified",
 )
 GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
                        for stage in (*GUEST_FIXTURE_STAGES, *GUEST_EXERCISE_STAGES,
@@ -71,7 +77,7 @@ GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
                                      "reboot-identity-verified", "boot-forwarding-verified")}
 GUEST_OVS_FAILURE_MARKERS = {f"package fixture category: {category}".encode("ascii"): category for category in (
     "fixture-tool-loader-missing-library", "fixture-tool-loader-abi", "fixture-unit-exec",
-    "fixture-unit-namespace", "fixture-unit-timeout", "fixture-unit-failed",
+    "fixture-unit-namespace", "fixture-unit-timeout", "fixture-unit-failed", "fixture-ovsdb-temporary-storage",
 )}
 READINESS_MARKERS = {f"package fixture readiness: {stage}".encode("ascii"): stage for stage in (
     "root-user", "seeded-hostname", "systemd-pid1", "vm-detection", "container-exclusion", "reboot-fixture",
@@ -226,8 +232,8 @@ def qemu_arguments(arch, port, firmware):
     args = [binary, "-machine", machine, "-accel", "tcg,thread=multi", "-cpu", "max", "-smp", "2", "-m", "3072",
             "-nodefaults", "-no-user-config", "-display", "none", "-monitor", "none", "-serial", "file:serial.log",
             "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
-            "-netdev", f"user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:{port}-:22",
-            "-device", "virtio-net-pci,netdev=ssh,romfile=",
+            "-netdev", f"user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:{port}-{GUEST_SSH_IP}:22",
+            "-device", f"virtio-net-pci,netdev=ssh,romfile=,mac={GUEST_NETWORK_MAC}",
             "-drive", "if=none,id=disk,file=overlay.qcow2,format=qcow2",
             "-device", "virtio-blk-pci,drive=disk,bootindex=1",
             "-drive", "if=none,id=seed,file=seed.iso,format=raw,readonly=on",
@@ -238,7 +244,7 @@ def qemu_arguments(arch, port, firmware):
     return args
 
 
-def make_seed(work, nonce, port):
+def make_seed(work, nonce, port, *, package_network=False):
     for name in ("client-key", "guest-key"):
         command(["ssh-keygen", "-q", "-t", "ed25519", "-C", "ovs-package-fixture", "-N", "", "-f", name], work)
     guest_public = (work / "guest-key.pub").read_text().strip()
@@ -253,7 +259,17 @@ def make_seed(work, nonce, port):
     (work / "known-hosts").write_text(f"[127.0.0.1]:{port} {guest_public}\n")
     (work / "user-data").write_text("#cloud-config\n" + json.dumps(user_data) + "\n")
     (work / "meta-data").write_text(f"instance-id: ovs-package-{nonce}\nlocal-hostname: {user_data['hostname']}\n")
-    command(["cloud-localds", "--filesystem", "iso9660", "seed.iso", "user-data", "meta-data"], work)
+    seed = ["cloud-localds", "--filesystem", "iso9660"]
+    if package_network:
+        # Give the one isolated NIC a route to the SLIRP SSH peer without
+        # depending on image-specific DHCP or adding a default gateway.
+        network = {"version": 1, "config": [{
+            "type": "physical", "name": "pkgci0", "mac_address": GUEST_NETWORK_MAC,
+            "subnets": [{"type": "static", "address": GUEST_SSH_IP, "netmask": "255.255.255.0"}],
+        }]}
+        (work / "network-config").write_text(json.dumps(network) + "\n", encoding="ascii")
+        seed.append("--network-config=network-config")
+    command(seed + ["seed.iso", "user-data", "meta-data"], work)
 
 
 def ssh_arguments(port):
@@ -524,7 +540,7 @@ def qualification(args):
             copy_verified(args.firmware_code, work / "firmware-code.fd", args.firmware_code_sha256, MAX_FIRMWARE)
             copy_verified(args.firmware_vars, work / "firmware-vars.fd", args.firmware_vars_sha256, MAX_FIRMWARE)
         command(["qemu-img", "create", "-f", "qcow2", "-F", "raw", "-b", "base.raw", "overlay.qcow2"], work)
-        make_seed(work, nonce, port)
+        make_seed(work, nonce, port, package_network=True)
         with launched(qemu_arguments(args.arch, port, bool(args.firmware_code)), work) as vm:
             before = wait_guest(vm, work, port, args, nonce)
             prefix = exercise(work, port, args, nonce, before, offline_ovs)

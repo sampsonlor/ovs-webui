@@ -1,6 +1,7 @@
 """Capture and replay an exact stock RPM header list without a package transaction."""
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -24,6 +25,11 @@ RECEIPT = "rpmdb-evidence.json"
 HEADERS = "rpmdb.headers"
 MAX_EXPORT = 128 << 20
 MAX_HEADERS = 4112
+MAX_REPLAY_DB = MAX_EXPORT + (32 << 20)
+SQLITE_MAGIC = b"SQLite format 3\0"
+SQLITE_SIDECARS = ("-wal", "-shm", "-journal")
+REPLAY_STAGES = ("rpmdb-native-import", "rpmdb-sqlite-standalone", "rpmdb-native-export", "rpmdb-verify-nevra",
+                 "rpmdb-verify-headers", "rpmdb-publish")
 FIELDS = ("name", "epoch", "version", "release", "arch")
 UNAVAILABLE = frozenset({"stock-nevra-unavailable", "rpmdb-unavailable", "export-failed", "export-size-limit",
                          "export-nevra-unproven", "stock-nevra-changed", "stock-nevra-reread-unavailable"})
@@ -153,7 +159,35 @@ def verify(directory, report, raw_report, run_id, run_attempt):
     return data
 
 
-def replay(headers, expected_nevra, destination, run):
+def make_replay_standalone(db):
+    import sqlite3
+
+    with assets.open_asset(db, MAX_REPLAY_DB) as database:
+        stat_info = os.fstat(database.fileno())
+        assets.require(stat_info.st_nlink == 1 and database.read(16) == SQLITE_MAGIC, "replay did not produce a private SQLite RPMDB")
+    for suffix in SQLITE_SIDECARS:
+        sidecar = db.with_name(db.name + suffix)
+        if os.path.lexists(sidecar):
+            info = sidecar.lstat()
+            assets.require(suffix != "-journal" and stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and
+                           info.st_uid == stat_info.st_uid and info.st_size <= MAX_REPLAY_DB,
+                           "unexpected private RPMDB sidecar")
+    # RPM 4.16 uses persistent WAL even after a successful native close.
+    # SQLite incorporates committed frames and removes its own sidecars here.
+    try:
+        with closing(sqlite3.connect(db.as_uri() + "?mode=rw", uri=True, timeout=3)) as connection:
+            mode = connection.execute("PRAGMA journal_mode").fetchone()
+            assets.require(mode in (("delete",), ("wal",)), "unexpected private RPMDB journal mode")
+            if mode == ("wal",):
+                assets.require(connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone() == (0, 0, 0),
+                               "private RPMDB WAL checkpoint could not complete")
+                assets.require(connection.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",),
+                               "private RPMDB journal was not closed")
+    except sqlite3.Error:
+        raise ValueError("could not checkpoint the private RPMDB SQLite database") from None
+
+
+def replay(headers, expected_nevra, destination, run, *, report_stage=lambda _stage: None):
     assets.require(not re.search(r"[%\x00-\x1f]", str(destination)) and not os.path.lexists(destination) and
                    destination.parent.resolve(strict=True) == destination.parent,
                    "use a new replay directory in a canonical private parent")
@@ -162,20 +196,30 @@ def replay(headers, expected_nevra, destination, run):
         database.mkdir(mode=0o700)
         prefix = ["--noplugins", "--define", "_db_backend sqlite", "--define", "_rpmlock_path %{_dbpath}/.rpm.lock",
                   "--dbpath", str(database)]
+        report_stage("rpmdb-native-import")
         run(["/usr/bin/rpmdb", *prefix, "--importdb"], input=headers, timeout=180)
-        # Check the complete headers because NEVRA alone cannot prove dependency metadata survived import.
+        db = database / "rpmdb.sqlite"
+        report_stage("rpmdb-sqlite-standalone")
+        make_replay_standalone(db)
+        assets.require(not any(os.path.lexists(db.with_name(db.name + suffix)) for suffix in SQLITE_SIDECARS),
+                       "checkpointed replay database is not standalone")
+        # Re-export the closed standalone bytes through RPM so the complete
+        # header authority also covers SQLite checkpointing before handoff.
+        report_stage("rpmdb-native-export")
         check = run(["/usr/bin/rpmdb", *prefix, "--exportdb"], timeout=70)
+        report_stage("rpmdb-verify-nevra")
         assets.require(exported_nevra(check.stdout) == expected_nevra, "replayed native RPMDB NEVRA differs from the stock guest")
         def record_hashes(blob):
             view = memoryview(blob)
             return sorted(sha256(view[start:end]) for _, start, end in header_records(blob))
 
+        report_stage("rpmdb-verify-headers")
         assets.require(record_hashes(check.stdout) == record_hashes(headers), "native replay changed exported RPM header bytes")
-        db = database / "rpmdb.sqlite"
-        assets.require(not any(os.path.lexists(db.with_name(db.name + suffix)) for suffix in ("-wal", "-shm", "-journal")),
+        report_stage("rpmdb-publish")
+        assets.require(not any(os.path.lexists(db.with_name(db.name + suffix)) for suffix in SQLITE_SIDECARS),
                        "replay database is not closed")
-        payload = assets.read_asset(db, MAX_EXPORT + (32 << 20))
-        assets.require(payload.startswith(b"SQLite format 3\0"), "replay did not produce a SQLite RPMDB")
+        payload = assets.read_asset(db, MAX_REPLAY_DB)
+        assets.require(payload.startswith(SQLITE_MAGIC), "replay did not produce a SQLite RPMDB")
         destination.mkdir(mode=0o700)
         db.rename(destination / db.name)
     return {"scope": "stock-rpmdb-replay-only", "source_headers_sha256": sha256(headers), "replay_rpmdb_sha256": sha256(payload),

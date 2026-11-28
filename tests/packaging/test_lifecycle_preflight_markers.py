@@ -2,9 +2,11 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 from pathlib import Path
+import stat
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -61,3 +63,55 @@ class LifecyclePreflightMarkers(unittest.TestCase):
         with redirect_stderr(stderr), self.assertRaisesRegex(RuntimeError, "invalid package preflight stage"):
             lifecycle.exercise_stage("untrusted guest text\npackage fixture stage: exercise-started")
         self.assertEqual(stderr.getvalue(), "")
+
+    def test_guard_reports_only_verified_boundaries_before_a_wrong_socket(self):
+        stderr, stdout = io.StringIO(), io.StringIO()
+        nonce, machine = "4" * 32, "5" * 32
+        marker = {"nonce": nonce, "machine_id": machine, "purpose": "ovs-webui-package-lifecycle"}
+        text_files = {Path("/etc/machine-id"): machine, Path("/proc/1/comm"): "systemd"}
+        directories = {lifecycle.ROOT, lifecycle.ROOT / "artifacts", lifecycle.OVS_RUN}
+        sockets = {lifecycle.OVS_RUN / name for name in ("db.sock", "switch.ctl", "ci-pkg.mgmt")}
+        invalid = lifecycle.OVS_RUN / "switch.ctl"
+
+        def test_stat(path):
+            if path in directories:
+                return SimpleNamespace(st_mode=stat.S_IFDIR | 0o700, st_uid=0)
+            self.assertIn(path, sockets)
+            kind = stat.S_IFREG if path == invalid else stat.S_IFSOCK
+            return SimpleNamespace(st_mode=kind | 0o600, st_uid=0)
+
+        with redirect_stderr(stderr), redirect_stdout(stdout), \
+                patch.object(sys, "platform", "linux"), \
+                patch.object(lifecycle.os, "geteuid", return_value=0, create=True), \
+                patch.dict(lifecycle.os.environ, {"OVS_WEBUI_PACKAGE_VM": "1"}), \
+                patch.object(lifecycle, "private_file", return_value=True), \
+                patch.object(Path, "read_bytes", return_value=json.dumps(marker).encode()), \
+                patch.object(Path, "read_text", autospec=True, side_effect=lambda path: text_files[path]), \
+                patch.object(Path, "lstat", autospec=True, side_effect=test_stat), \
+                patch.object(Path, "resolve", autospec=True, side_effect=lambda path: path), \
+                patch.object(lifecycle.platform, "node", return_value="ovs-webui-package-ci-" + nonce[:8]), \
+                patch.object(lifecycle.platform, "machine", return_value="x86_64"), \
+                patch.object(lifecycle.platform, "release", return_value="fixture-kernel"), \
+                patch.object(lifecycle, "read_guest_os_release", return_value={"ID": "ubuntu", "VERSION_ID": "24.04"}), \
+                patch.object(lifecycle, "run", side_effect=lambda *args, **_kwargs: SimpleNamespace(returncode=int(args[-1] == "--container"))), \
+                patch.object(lifecycle, "file_identity", return_value=[0, 0, 0o600, "ignored"]) as database:
+            with self.assertRaisesRegex(RuntimeError, "private dummy OVS socket missing"):
+                lifecycle.guard(nonce, progress=lifecycle.exercise_stage)
+            database.assert_not_called()
+            invalid = None
+            self.assertEqual(lifecycle.guard(nonce), (
+                "deb", "amd64", {"distribution": "ubuntu", "release": "24.04", "kernel": "fixture-kernel", "arch": "amd64"},
+            ))
+            database.assert_called_once_with(lifecycle.OVS_DB)
+
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue().splitlines(), [
+            "package fixture stage: exercise-root-opt-in-verified",
+            "package fixture stage: exercise-marker-verified",
+            "package fixture stage: exercise-vm-isolation-verified",
+            "package fixture stage: exercise-platform-verified",
+            "package fixture stage: exercise-state-directory-verified",
+            "package fixture stage: exercise-artifact-directory-verified",
+            "package fixture stage: exercise-runtime-directory-verified",
+            "package fixture stage: exercise-db-socket-verified",
+        ])

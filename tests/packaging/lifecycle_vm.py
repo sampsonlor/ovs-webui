@@ -55,6 +55,12 @@ EXERCISE_PREFLIGHT_STAGES = frozenset({
     "exercise-started", "exercise-guard-verified", "clean-guest-verified",
     "prior-artifact-verified", "candidate-artifact-verified",
     "ovs-configuration-verified", "ovs-processes-verified",
+    "exercise-root-opt-in-verified", "exercise-marker-verified",
+    "exercise-vm-isolation-verified", "exercise-platform-verified",
+    "exercise-state-directory-verified", "exercise-artifact-directory-verified",
+    "exercise-runtime-directory-verified", "exercise-db-socket-verified",
+    "exercise-control-socket-verified", "exercise-management-socket-verified",
+    "exercise-database-file-verified",
 })
 
 
@@ -170,17 +176,21 @@ def private_file(path):
     return file_identity(path)[:3] == [0, 0, 0o600]
 
 
-def guard(nonce):
+def guard(nonce, *, progress=None):
+    progress = progress or (lambda _stage: None)
     require(sys.platform == "linux" and os.geteuid() == 0, "requires root on the disposable Linux VM")
     require(os.environ.get("OVS_WEBUI_PACKAGE_VM") == "1" and re.fullmatch(r"[a-f0-9]{32}", nonce), "explicit VM opt-in required")
+    progress("exercise-root-opt-in-verified")
     require(private_file(MARKER), "fixture marker must be root-owned mode 0600")
     marker = json.loads(MARKER.read_bytes())
     machine = Path("/etc/machine-id").read_text().strip()
     require(marker == {"nonce": nonce, "machine_id": machine, "purpose": "ovs-webui-package-lifecycle"}, "fixture marker/machine mismatch")
     require(re.fullmatch(r"ovs-webui-package-ci-[a-f0-9]{8}", platform.node()), "dedicated VM hostname required")
+    progress("exercise-marker-verified")
     require(run("systemd-detect-virt", "--vm", check=False).returncode == 0 and
             run("systemd-detect-virt", "--container", check=False).returncode != 0 and
             Path("/proc/1/comm").read_text().strip() == "systemd", "requires a real systemd VM")
+    progress("exercise-vm-isolation-verified")
     distro = read_guest_os_release()
     family, release = distro["ID"], distro["VERSION_ID"]
     native = {("ubuntu", "24.04"): "deb", ("debian", "13"): "deb"}.get((family, release))
@@ -188,14 +198,22 @@ def guard(nonce):
         native = "rpm"
     arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
     require(native and arch, "unsupported OS/architecture for lifecycle")
-    for directory in (ROOT, ROOT / "artifacts", OVS_RUN):
+    progress("exercise-platform-verified")
+    for directory, stage in ((ROOT, "exercise-state-directory-verified"),
+                             (ROOT / "artifacts", "exercise-artifact-directory-verified"),
+                             (OVS_RUN, "exercise-runtime-directory-verified")):
         info = directory.lstat()
         require(directory.resolve() == directory and stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and info.st_mode & 0o022 == 0,
                 f"untrusted VM fixture directory {directory}")
-    for name in ("db.sock", "switch.ctl", "ci-pkg.mgmt"):
+        progress(stage)
+    for name, stage in (("db.sock", "exercise-db-socket-verified"),
+                        ("switch.ctl", "exercise-control-socket-verified"),
+                        ("ci-pkg.mgmt", "exercise-management-socket-verified")):
         info = (OVS_RUN / name).lstat()
         require(stat.S_ISSOCK(info.st_mode) and info.st_uid == 0, "private dummy OVS socket missing")
+        progress(stage)
     require(OVS_DB.resolve() == OVS_DB and file_identity(OVS_DB)[0] == 0, "private OVSDB file missing")
+    progress("exercise-database-file-verified")
     return native, arch, {"distribution": family, "release": release, "kernel": platform.release(), "arch": arch}
 
 
@@ -768,7 +786,7 @@ def main():
     else:
         if args.mode == "exercise":
             exercise_stage("exercise-started")
-        native, arch, host = guard(args.nonce)
+        native, arch, host = guard(args.nonce, progress=exercise_stage if args.mode == "exercise" else None)
         if args.mode == "exercise":
             exercise_stage("exercise-guard-verified")
             require(args.format in (native, "tar"), "format is outside this VM's acceptance cell")

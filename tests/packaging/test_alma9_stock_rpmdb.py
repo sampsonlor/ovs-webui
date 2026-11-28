@@ -1,5 +1,7 @@
+from contextlib import closing
 import json
 from pathlib import Path
+import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -130,23 +132,51 @@ class AlmaRPMDBEvidenceTests(unittest.TestCase):
                     self.assertTrue(private.is_relative_to(parent))
                     if argv[-1] == "--importdb":
                         self.assertEqual(options["input"], STOCK_HEADERS)
-                        (private / "rpmdb.sqlite").write_bytes(b"SQLite format 3\0fixture")
+                        source = private / "writer.sqlite"
+                        with closing(sqlite3.connect(source)) as writer:
+                            self.assertEqual(writer.execute("PRAGMA journal_mode=WAL").fetchone(), ("wal",))
+                            writer.execute("CREATE TABLE headers (body BLOB)")
+                            writer.execute("INSERT INTO headers VALUES (?)", (reexport,))
+                            writer.commit()
+                            # Simulate RPM leaving the committed frames in the
+                            # database and its persistent WAL at native close.
+                            for suffix in ("", "-wal", "-shm"):
+                                (private / ("rpmdb.sqlite" + suffix)).write_bytes(
+                                    source.with_name(source.name + suffix).read_bytes())
                         return result()
                     self.assertEqual(argv[-1], "--exportdb")
-                    return result(0, reexport)
+                    self.assertFalse(any((private / ("rpmdb.sqlite" + suffix)).exists() for suffix in evidence.SQLITE_SIDECARS))
+                    with closing(sqlite3.connect((private / "rpmdb.sqlite").as_uri() + "?mode=ro", uri=True)) as standalone:
+                        self.assertEqual(standalone.execute("PRAGMA journal_mode").fetchone(), ("delete",))
+                        return result(0, standalone.execute("SELECT body FROM headers").fetchone()[0])
                 return execute
 
             reordered = header(ROWS[0]) + header(ROWS[1]) + header({"name": "gpg-pubkey"})
             target = parent / "proof"
-            summary = evidence.replay(STOCK_HEADERS, ROWS, target, runner(reordered))
+            stages = []
+            summary = evidence.replay(STOCK_HEADERS, ROWS, target, runner(reordered), report_stage=stages.append)
             self.assertEqual(summary["scope"], "stock-rpmdb-replay-only")
             self.assertEqual(summary["source_headers_sha256"], evidence.sha256(STOCK_HEADERS))
             self.assertTrue((target / "rpmdb.sqlite").is_file())
+            self.assertCountEqual(list(target.iterdir()), [target / "rpmdb.sqlite"])
+            self.assertEqual(stages, list(evidence.REPLAY_STAGES))
             modified = header(ROWS[0], b"other-provide\0") + header(ROWS[1]) + header({"name": "gpg-pubkey"})
             target = parent / "rejected"
             with self.assertRaisesRegex(ValueError, "changed exported RPM header bytes"):
                 evidence.replay(STOCK_HEADERS, ROWS, target, runner(modified))
             self.assertFalse(target.exists())
+
+    def test_private_checkpoint_rejects_an_unexpected_rollback_journal(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            database = root / "rpmdb.sqlite"
+            with closing(sqlite3.connect(database)) as initial:
+                initial.execute("CREATE TABLE packages (data BLOB)")
+            journal = root / "rpmdb.sqlite-journal"
+            journal.write_bytes(b"unexpected private sidecar")
+            with self.assertRaisesRegex(ValueError, "unexpected private RPMDB sidecar"):
+                evidence.make_replay_standalone(database)
+            self.assertTrue(journal.exists())
 
 
 if __name__ == "__main__":
