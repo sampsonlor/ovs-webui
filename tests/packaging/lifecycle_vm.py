@@ -51,11 +51,21 @@ ORIGIN = "https://127.0.0.1:18443"
 OVERRIDE = Path("/etc/systemd/system/ovs-mgrd.service.d/95-package-ci.conf")
 MAX_ARCHIVE = 256 << 20
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+EXERCISE_PREFLIGHT_STAGES = frozenset({
+    "exercise-started", "exercise-guard-verified", "clean-guest-verified",
+    "prior-artifact-verified", "candidate-artifact-verified",
+    "ovs-configuration-verified", "ovs-processes-verified",
+})
 
 
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def exercise_stage(stage):
+    require(stage in EXERCISE_PREFLIGHT_STAGES, "invalid package preflight stage")
+    print(f"package fixture stage: {stage}", file=sys.stderr, flush=True)
 
 
 def run(*args, check=True, input_data=None, stdin=None, timeout=30):
@@ -592,12 +602,18 @@ def exercise(args, arch, host):
 
     state = ROOT / args.nonce
     require_clean_application(state)
+    exercise_stage("clean-guest-verified")
     kind = args.format
     prior = inspect_package(kind, approved_package(args.prior), args.prior_sha256, arch)
+    exercise_stage("prior-artifact-verified")
     candidate = inspect_package(kind, approved_package(args.candidate), args.candidate_sha256, arch)
     require(prior["version"] != candidate["version"] and prior["sha256"] != candidate["sha256"],
             "two distinct supported release versions are needed")
-    config, processes = ovs_config(), ovs_identity()
+    exercise_stage("candidate-artifact-verified")
+    config = ovs_config()
+    exercise_stage("ovs-configuration-verified")
+    processes = ovs_identity()
+    exercise_stage("ovs-processes-verified")
     forwarding()
     print("package fixture stage: ovs-baseline-verified", file=sys.stderr, flush=True)
     report = {"host": host, "format": kind, "prior": package_summary(prior), "candidate": package_summary(candidate),
@@ -750,8 +766,11 @@ def main():
         package = inspect_package(args.format, args.package, args.sha256, args.arch)
         print(json.dumps({**package_summary(package), "files": sorted(package["files"])}, indent=2))
     else:
+        if args.mode == "exercise":
+            exercise_stage("exercise-started")
         native, arch, host = guard(args.nonce)
         if args.mode == "exercise":
+            exercise_stage("exercise-guard-verified")
             require(args.format in (native, "tar"), "format is outside this VM's acceptance cell")
             require(not args.verify_post_upgrade_recovery or args.format == "deb", "post-upgrade recovery currently requires a native Deb cell")
             exercise(args, arch, host)

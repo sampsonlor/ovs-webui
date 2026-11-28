@@ -27,6 +27,16 @@ MAX_PACKAGE = 256 << 20
 MAX_SELECTION = 512 << 20
 GUEST_PYTHON = "/usr/bin/python3"
 GUEST_ACCOUNT = "nobody"
+MAX_DIAGNOSTIC_TAIL = 16 << 10
+SOLVER_STAGES = ("guest-privilege", "code-bootstrap", "native-environment", "stock-evidence", "metadata-evidence",
+                 "native-bindings", "rpmdb-path", "rpmdb-replay", "dnf-configuration", "dnf-repository-load",
+                 "dnf-system-sack", "dnf-reviewed-targets", "dnf-resolve", "dnf-selection", "native-receipt")
+SOLVER_MARKERS = {f"alma dry solve stage: {stage}".encode("ascii"): f"native-solver-{stage}-unavailable"
+                  for stage in SOLVER_STAGES}
+SOLVER_DECISIONS = {
+    "solution would remove or replace stock packages and requires review": "stock-package-replacement-requires-review",
+    "native DNF could not resolve the exact local inputs": "locked-dnf-closure-unavailable",
+}
 SOLVER_FILES = ("alma9_dry_solve.py", "alma9_solver_metadata.py", "alma9_asset_verify.py", "alma9_stock_preflight.py",
                 "alma9_stock_rpmdb.py", "guest_os_release.py", "qemu_lifecycle.py", "ubuntu_qemu_pilot.py", "ubuntu_ovs_debs.py")
 GUEST_STAGE = r"""
@@ -67,11 +77,37 @@ else:
 """
 GUEST_SOLVE = r"""
 import os, pathlib, runpy, sys
+print("alma dry solve stage: guest-privilege", file=sys.stderr, flush=True)
 assert os.geteuid() == os.getegid() == 65534 and set(os.getgroups()) <= {65534}
+print("alma dry solve stage: code-bootstrap", file=sys.stderr, flush=True)
 file = pathlib.Path(sys.argv.pop(1))
 sys.path.insert(0, str(file.parent))
 runpy.run_path(str(file), run_name="__main__")
 """
+
+
+def report_stage(stage):
+    print(f"alma dry solve stage: {stage}", file=sys.stderr, flush=True)
+
+
+def guest_solver_failure(result):
+    if result.stdout and len(result.stdout) <= 4096:
+        try:
+            verdict = json.loads(result.stdout)
+        except (UnicodeError, ValueError):
+            verdict = None
+        if (isinstance(verdict, dict) and set(verdict) == {"state", "scope", "reason"} and
+                verdict["state"] == "unavailable" and verdict["scope"] == SCOPE and
+                verdict["reason"] in SOLVER_DECISIONS.values()):
+            return verdict["reason"]
+    stderr = result.stderr or b""
+    tail = stderr[-MAX_DIAGNOSTIC_TAIL:]
+    if len(tail) < len(stderr):
+        tail = tail.partition(b"\n")[2]
+    for line in reversed(tail.splitlines()):
+        if line in SOLVER_MARKERS:
+            return SOLVER_MARKERS[line]
+    return "native-solver-ssh-unavailable" if result.returncode == 255 else "native-solver-launch-unavailable"
 
 
 def guest_report_identity(report, raw, run_id, attempt, repo_digest):
@@ -171,12 +207,7 @@ def observe_in_guest(work, port, nonce, observed, report, raw, run_id, attempt, 
                    "--metadata", inputs + "/metadata", "--metadata-sha256", repo_digest]
         result = stock.vm.guest(work, port, command, timeout=260, check=False)
         if result.returncode != 0:
-            detail = json.loads(result.stdout).get("reason", "") if result.stdout else ""
-            diagnostic = {
-                "solution would remove or replace stock packages and requires review": "stock-package-replacement-requires-review",
-                "native DNF could not resolve the exact local inputs": "locked-dnf-closure-unavailable",
-            }.get(detail, "native-solver-unavailable")
-            return {**unavailable, "reason": diagnostic}
+            return {**unavailable, "reason": guest_solver_failure(result)}
         return verify_guest_solution(json.loads(result.stdout), identity, hashlib.sha256(headers).hexdigest())
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         return {**unavailable, "reason": "solver-input-or-evidence-unavailable"}
@@ -215,6 +246,7 @@ def selection_row(pkg, arch, root, checksum_id):
 
 
 def resolve_only(base, arch, work, install_root, repository_root, installed_keys, checksum_id):
+    report_stage("dnf-configuration")
     conf = base.conf
     conf.installroot = str(install_root)
     conf.cachedir, conf.persistdir, conf.logdir = (str(work / name) for name in ("cache", "persist", "logs"))
@@ -231,10 +263,13 @@ def resolve_only(base, arch, work, install_root, repository_root, installed_keys
         # rechecks its exact bytes before DNF reads the private local tree.
         base.repos.add_new_repo(name, conf, baseurl=[(repository_root / name).as_uri() + "/"],
                                 skip_if_unavailable=False, deltarpm=False)
+    report_stage("dnf-repository-load")
     base.fill_sack(load_system_repo=True, load_available_repos=True)
+    report_stage("dnf-system-sack")
     actual = sorted(native_key(pkg) for pkg in base.sack.query().installed() if pkg.name != "gpg-pubkey")
     assets.require(actual == installed_keys, "native DNF system sack differs from observed stock packages")
     expected = reviewed_roots(arch)
+    report_stage("dnf-reviewed-targets")
     available = base.sack.query().available().filter(reponame="nfv")
     for key in sorted(expected):
         name, epoch, version, release, package_arch = key
@@ -242,8 +277,10 @@ def resolve_only(base, arch, work, install_root, repository_root, installed_keys
         assets.require(len(selected) == 1 and selection_row(selected[0], arch, repository_root, checksum_id)["sha256"] == expected[key],
                        "exact reviewed NFV target identity unavailable")
         base.package_install(selected[0], strict=True)
+    report_stage("dnf-resolve")
     assets.require(base.resolve(allow_erasing=False) and base.transaction is not None, "locked inputs did not resolve")
     assets.require(not base.transaction.remove_set, "solution would remove or replace stock packages and requires review")
+    report_stage("dnf-selection")
     installs = list(base.transaction.install_set)
     identities = {native_key(pkg) for pkg in installs}
     assets.require(2 <= len(installs) <= MAX_PACKAGES and len(identities) == len(installs) and
@@ -271,10 +308,12 @@ def main():
     parser.add_argument("--metadata", type=Path, required=True)
     parser.add_argument("--metadata-sha256", required=True)
     args = parser.parse_args()
+    report_stage("native-environment")
     assets.require(sys.platform == "linux" and os.geteuid() != 0 and platform.machine() == assets.NATIVE_ARCH[args.arch] and
                    read_guest_os_release() == {"ID": "almalinux", "VERSION_ID": stock.RELEASE},
                    "use a disposable unprivileged native AlmaLinux 9.9 solver")
     assets.require(re.fullmatch(r"[a-f0-9]{40}", args.commit), "exact stock workflow source revision required")
+    report_stage("stock-evidence")
     raw = assets.read_asset(args.stock_report.absolute(), stock.MAX_REPORT)
     assets.require(hashlib.sha256(raw).hexdigest() == args.stock_sha256, "stock report SHA-256 differs")
     report = json.loads(raw)
@@ -283,16 +322,20 @@ def main():
     assets.require(rows["state"] == "observed", "exact stock RPM inventory unavailable")
     headers = rpmdb.verify(args.rpmdb_evidence.absolute(), report, raw, args.run_id, args.run_attempt)
     assets.require(headers is not None, "portable stock RPM database unavailable")
+    report_stage("metadata-evidence")
     repository_root = args.metadata.absolute()
     metadata.verify_materialized(repository_root, args.arch, args.metadata_sha256)
     os.umask(0o077)
+    report_stage("native-bindings")
     import dnf
     import dnf.exceptions
     import hawkey
     import rpm
 
+    report_stage("rpmdb-path")
     dbpath = rpm.expandMacro("%{_dbpath}")
     assets.require(dbpath in RPMDB_PATHS, "unsupported native RPM database path")
+    report_stage("rpmdb-replay")
     with tempfile.TemporaryDirectory(prefix="alma-dry-solve-") as folder:
         work = Path(folder).resolve()
         replayed = work / "replayed"
@@ -305,8 +348,11 @@ def main():
         try:
             with dnf.Base() as base:
                 selection = resolve_only(base, args.arch, work, install_root, repository_root, installed, hawkey.CHKSUM_SHA256)
-        except dnf.exceptions.Error as error:
+        except dnf.exceptions.DepsolveError as error:
             raise ValueError("native DNF could not resolve the exact local inputs") from error
+        except dnf.exceptions.Error as error:
+            raise ValueError("native DNF operation failed") from error
+    report_stage("native-receipt")
     candidate = {"format": "ovs-webui.alma-offline-rpm-selection.v1", "architecture": args.arch, "ovs_release": "3.3.4-107.el9",
                  "image_sha256": report["image"]["sha256"], "rpmdb_sha256": replay["replay_rpmdb_sha256"],
                  "packages": [{key: row[key] for key in (*stock.NEVRA_FIELDS, "sha256")} for row in selection]}
@@ -321,5 +367,6 @@ if __name__ == "__main__":
     try:
         main()
     except (OSError, ImportError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as error:
-        print(json.dumps({"state": "unavailable", "scope": SCOPE, "reason": str(error)}))
+        reason = SOLVER_DECISIONS.get(str(error), "native-solver-unavailable")
+        print(json.dumps({"state": "unavailable", "scope": SCOPE, "reason": reason}))
         sys.exit(1)

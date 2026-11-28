@@ -119,6 +119,28 @@ class AlmaDrySolveTests(unittest.TestCase):
         self.base.resolve.return_value = True
         self.base.transaction = SimpleNamespace(install_set=self.selected, remove_set=())
 
+    def test_native_solver_failure_retains_only_latest_fixed_stage_or_decision(self):
+        denied = b"alma dry solve stage: guest-privilege\npermission denied /run/private-input\n"
+        replay = denied + b"alma dry solve stage: rpmdb-replay\nunknown input /run/private-db\n"
+        accepted = json.dumps({"state": "unavailable", "scope": solve.SCOPE,
+                               "reason": "stock-package-replacement-requires-review"}).encode("ascii")
+        cases = (
+            (1, b"", b"runuser: /run/private-path", "native-solver-launch-unavailable"),
+            (255, b"", b"unreviewed remote stderr", "native-solver-ssh-unavailable"),
+            (1, b"", denied, "native-solver-guest-privilege-unavailable"),
+            (1, b"tool output instead of JSON", replay, "native-solver-rpmdb-replay-unavailable"),
+            (1, accepted, replay, "stock-package-replacement-requires-review"),
+            (1, accepted.replace(b"unavailable", b"observed"), replay, "native-solver-rpmdb-replay-unavailable"),
+            (1, accepted.replace(b"stock-package-replacement-requires-review", b"unreviewed"), replay,
+             "native-solver-rpmdb-replay-unavailable"),
+            (1, b"", denied + b"x" * solve.MAX_DIAGNOSTIC_TAIL, "native-solver-launch-unavailable"),
+            (1, b"", b"unrelated " + denied, "native-solver-launch-unavailable"),
+        )
+        for code, stdout, stderr, reason in cases:
+            with self.subTest(reason=reason, stdout=stdout):
+                result = subprocess.CompletedProcess([], code, stdout, stderr)
+                self.assertEqual(solve.guest_solver_failure(result), reason)
+
     def resolve(self):
         return solve.resolve_only(self.base, "amd64", self.root / "work", self.root / "copied-stock", self.root, self.stock, 3)
 

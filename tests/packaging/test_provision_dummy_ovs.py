@@ -1,3 +1,6 @@
+from contextlib import redirect_stderr
+import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -45,6 +48,50 @@ class DummyOVSFixtureTests(unittest.TestCase):
         self.assertIn("ofport_request=1", fixture.TOPOLOGY)
         self.assertIn("ofport_request=2", fixture.TOPOLOGY)
         self.assertNotIn("/run/openvswitch", " ".join(database + switch))
+
+    def test_guest_fixture_relays_only_classified_unit_diagnostic(self):
+        messages = (
+            fixture.STAGE_PREFIX + "ovs-fixture-database-prepared",
+            fixture.STAGE_PREFIX + "ovs-fixture-db-listening",
+            fixture.STAGE_PREFIX + "ovs-fixture-db-listening /sensitive/private/path",
+            "/sensitive/private/tool: error while loading shared libraries: libtest.so: cannot open shared object file",
+            "main process exited, code=exited, status=203/EXEC",
+        )
+        raw = "\n".join(json.dumps({"MESSAGE": message}) for message in messages).encode()
+        with patch.object(fixture, "command", return_value=Mock(stdout=raw, returncode=0)) as command:
+            captured = io.StringIO()
+            with redirect_stderr(captured):
+                fixture.diagnose_unit_start("fixture-unit-failed")
+            command.assert_called_once_with("journalctl", "--boot=0", f"--unit={fixture.UNIT}", "--lines=40",
+                                            "--no-pager", "--output=json", "--output-fields=MESSAGE",
+                                            check=False, timeout=5)
+        self.assertEqual(captured.getvalue().splitlines(), [
+            fixture.STAGE_PREFIX + "ovs-fixture-db-listening",
+            fixture.CATEGORY_PREFIX + "fixture-tool-loader-missing-library",
+        ])
+
+    def test_unit_result_timeout_and_over_bound_journal(self):
+        for raw in (b"x" * (fixture.MAX_JOURNAL_BYTES + 1), b"{}\n" * (fixture.MAX_JOURNAL_LINES + 1)):
+            self.assertEqual(fixture.unit_journal_evidence(raw), (None, None))
+        with patch.object(fixture, "command", side_effect=[
+            Mock(stdout=b"invalid JSON", returncode=0), Mock(stdout=b"timeout\n", returncode=0),
+        ]):
+            captured = io.StringIO()
+            with redirect_stderr(captured):
+                fixture.diagnose_unit_start("fixture-unit-failed")
+        self.assertEqual(captured.getvalue(), fixture.CATEGORY_PREFIX + "fixture-unit-timeout\n")
+
+    def test_command_categorizes_loader_errors_from_checked_fixture_tools_only(self):
+        error = b"/private/bin/tool: /private/lib/libc.so.6: version `GLIBC_2.41' not found (required by /private/bin/tool)"
+        with patch.object(fixture, "runtime_command", side_effect=lambda args: (args, {})), patch.object(
+            fixture.subprocess, "run", return_value=Mock(stdout=b"", stderr=error, returncode=1)
+        ):
+            captured = io.StringIO()
+            with redirect_stderr(captured):
+                with self.assertRaisesRegex(RuntimeError, "ovsdb-tool failed with status 1"):
+                    fixture.command("ovsdb-tool", "create")
+                fixture.command("systemctl", "show", check=False)
+        self.assertEqual(captured.getvalue(), fixture.CATEGORY_PREFIX + "fixture-tool-loader-abi\n")
 
     def test_same_namespace_cannot_start_any_ovs_command(self):
         with patch.object(fixture.os.path, "samefile", return_value=True), patch.object(fixture, "command") as command:

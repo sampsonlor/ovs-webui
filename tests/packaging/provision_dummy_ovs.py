@@ -32,6 +32,83 @@ OVS_ENV = {"PATH": PATH, "LC_ALL": "C", "OVS_RUNDIR": str(RUN),
 TOPOLOGY = ("add-br", "ci-pkg", "--", "set", "Bridge", "ci-pkg", "datapath_type=dummy",
             "--", "add-port", "ci-pkg", "ci-pkg-in", "--", "set", "Interface", "ci-pkg-in", "type=dummy", "ofport_request=1",
             "--", "add-port", "ci-pkg", "ci-pkg-out", "--", "set", "Interface", "ci-pkg-out", "type=dummy", "ofport_request=2")
+STAGE_PREFIX = "package fixture stage: "
+CATEGORY_PREFIX = "package fixture category: "
+SERVICE_STAGES = frozenset({
+    "ovs-fixture-service-guard-verified", "ovs-fixture-service-paths-verified", "ovs-fixture-database-prepared",
+    "ovs-fixture-db-listening", "ovs-fixture-switch-launched", "ovs-fixture-mgmt-listening",
+    "ovs-fixture-flow-installed", "ovs-fixture-config-verified", "ovs-fixture-processes-verified",
+    "ovs-fixture-forwarding-verified", "ovs-fixture-ready-published",
+})
+LOADER_CATEGORIES = frozenset({"fixture-tool-loader-missing-library", "fixture-tool-loader-abi"})
+MAX_JOURNAL_LINES = 40
+MAX_JOURNAL_BYTES = 256 << 10
+
+
+def stage(token):
+    print(STAGE_PREFIX + token, file=sys.stderr, flush=True)
+
+
+def report_category(token):
+    print(CATEGORY_PREFIX + token, file=sys.stderr, flush=True)
+
+
+def loader_category(message):
+    if re.search(r"error while loading shared libraries: [\w.+-]+: cannot open shared object file", message):
+        return "fixture-tool-loader-missing-library"
+    if "symbol lookup error:" in message or re.search(r"version [`'][\w.+-]+['`] not found \(required by ", message):
+        return "fixture-tool-loader-abi"
+    return None
+
+
+def unit_journal_evidence(raw):
+    if len(raw) > MAX_JOURNAL_BYTES:
+        return None, None
+    lines = raw.splitlines()
+    if len(lines) > MAX_JOURNAL_LINES:
+        return None, None
+    last_stage, category = None, None
+    for line in lines:
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        message = record.get("MESSAGE") if isinstance(record, dict) else None
+        if not isinstance(message, str) or len(message) > 4096:
+            continue
+        if message.startswith(STAGE_PREFIX) and message[len(STAGE_PREFIX):] in SERVICE_STAGES:
+            last_stage = message[len(STAGE_PREFIX):]
+        if message.startswith(CATEGORY_PREFIX) and message[len(CATEGORY_PREFIX):] in LOADER_CATEGORIES:
+            category = message[len(CATEGORY_PREFIX):]
+        elif known := loader_category(message):
+            category = known
+        elif "status=203/EXEC" in message or "Failed at step EXEC" in message:
+            category = category or "fixture-unit-exec"
+        elif any(token in message for token in ("status=225/NETWORK", "status=226/NAMESPACE",
+                                                 "Failed at step NETWORK", "Failed at step NAMESPACE")):
+            category = category or "fixture-unit-namespace"
+    return last_stage, category
+
+
+def diagnose_unit_start(fallback):
+    # JSON without --all omits oversized fields. The fixed unit, boot, record
+    # count, field list and command deadline bound reads of the local journal.
+    try:
+        journal = command("journalctl", "--boot=0", f"--unit={UNIT}", f"--lines={MAX_JOURNAL_LINES}",
+                          "--no-pager", "--output=json", "--output-fields=MESSAGE", check=False, timeout=5)
+        last_stage, cause = unit_journal_evidence(journal.stdout) if journal.returncode == 0 else (None, None)
+    except (OSError, subprocess.TimeoutExpired):
+        last_stage, cause = None, None
+    if last_stage:
+        stage(last_stage)
+    if cause is None:
+        try:
+            result = command("systemctl", "show", "--property=Result", "--value", UNIT, check=False, timeout=3)
+            if result.returncode == 0 and result.stdout.strip() == b"timeout":
+                fallback = "fixture-unit-timeout"
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    report_category(cause or fallback)
 
 
 def require(condition, message):
@@ -51,9 +128,13 @@ def private_dir(path):
 
 
 def command(*args, check=True, timeout=20):
+    tool = args[0]
     args, env = runtime_command(args)
     result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=timeout)
     if check:
+        if result.returncode and tool.startswith("ovs"):
+            if cause := loader_category(result.stderr[:4096].decode("utf-8", errors="replace")):
+                report_category(cause)
         require(result.returncode == 0, f"{args[0]} failed with status {result.returncode}")
     return result
 
@@ -130,6 +211,7 @@ def install(nonce):
     require(regular(interpreter) and regular(schema()), "use an installed root-owned Python and reviewed distro OVS schema")
     require(command("systemctl", "show", "-p", "LoadState", "--value", UNIT, check=False).stdout.strip() == b"not-found" and
             not os.path.lexists(RUN.parent), "fixture unit or runtime already exists")
+    stage("ovs-fixture-inputs-verified")
     os.umask(0o077)
     DATABASE.parent.mkdir(mode=0o700)
     fd = os.open(UNIT_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -138,8 +220,18 @@ def install(nonce):
         file.flush()
         os.fchmod(file.fileno(), 0o644)
         os.fsync(file.fileno())
+    stage("ovs-fixture-unit-prepared")
     command("systemctl", "daemon-reload")
-    command("systemctl", "enable", "--now", UNIT, timeout=75)
+    stage("ovs-fixture-unit-starting")
+    try:
+        startup = command("systemctl", "enable", "--now", UNIT, check=False, timeout=75)
+    except subprocess.TimeoutExpired:
+        diagnose_unit_start("fixture-unit-timeout")
+        raise
+    if startup.returncode:
+        diagnose_unit_start("fixture-unit-failed")
+        raise RuntimeError("private OVS unit did not start")
+    stage("ovs-fixture-unit-ready")
 
 
 def daemon_commands():
@@ -179,12 +271,14 @@ def serve(nonce):
     require(not os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net"), "a separate fixture network namespace is required")
     schema_path = schema()
     require(private_dir(RUN.parent) and private_dir(DATABASE.parent) and regular(schema_path), "untrusted OVS fixture paths")
+    stage("ovs-fixture-service-paths-verified")
     os.umask(0o077)
     RUN.mkdir(mode=0o700)
     new_database = not os.path.lexists(DATABASE)
     if new_database:
         command("ovsdb-tool", "create", str(DATABASE), str(schema_path))
     require(regular(DATABASE, 0o600), "untrusted private OVSDB")
+    stage("ovs-fixture-database-prepared")
     db_args, switch_args = daemon_commands()
     children = []
 
@@ -200,24 +294,32 @@ def serve(nonce):
     try:
         start(db_args)
         wait_for(lambda: socket_ready(RUN / "db.sock"), "private OVSDB did not start")
+        stage("ovs-fixture-db-listening")
         start(switch_args)
+        stage("ovs-fixture-switch-launched")
         if new_database:
             vsctl(*TOPOLOGY)
         mgmt = RUN / "ci-pkg.mgmt"
         wait_for(lambda: socket_ready(mgmt), "dummy switch management socket is unavailable")
+        stage("ovs-fixture-mgmt-listening")
         for interface, port in (("ci-pkg-in", b"1"), ("ci-pkg-out", b"2")):
             require(vsctl("get", "Interface", interface, "ofport").stdout.strip() == port, "wrong dummy port number")
         command("ovs-ofctl", "add-flow", f"unix:{mgmt}", "priority=100,in_port=1,actions=output:2")
+        stage("ovs-fixture-flow-installed")
         sys.path.insert(0, str(SCRIPT.parent))
         import lifecycle_vm as harness
 
         harness.ovs_config()
+        stage("ovs-fixture-config-verified")
         harness.ovs_identity()
+        stage("ovs-fixture-processes-verified")
         harness.forwarding()
+        stage("ovs-fixture-forwarding-verified")
         evidence = RUN / ".ready.tmp"
         with evidence.open("x") as file:
             json.dump(boot_witness(nonce), file)
         evidence.rename(RUN / "ready.json")
+        stage("ovs-fixture-ready-published")
         while all(child.poll() is None for child in children):
             time.sleep(0.5)
         raise RuntimeError("private OVS child exited")
@@ -238,6 +340,10 @@ def main():
     parser.add_argument("--nonce", required=True)
     args = parser.parse_args()
     guard(args.nonce)
+    if args.action == "install":
+        stage("ovs-fixture-guard-verified")
+    elif args.action == "serve":
+        stage("ovs-fixture-service-guard-verified")
     if os.path.lexists(OFFLINE_OVS):
         sys.path.insert(0, str(SCRIPT.parent))
     {"install": install, "serve": serve, "ready": ready}[args.action](args.nonce)
@@ -246,5 +352,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (KeyError, OSError, RuntimeError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
-        raise SystemExit(f"private OVS fixture failed: {error}") from None
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError, subprocess.TimeoutExpired):
+        raise SystemExit("private OVS fixture failed") from None

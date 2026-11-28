@@ -53,29 +53,79 @@ LIFECYCLE_STAGES = ("prior-installed", "operator-bootstrap-verified", "pre-upgra
 POST_UPGRADE_RECOVERY = "worker-terminated-after-deb-commit"
 GUEST_ACTIONS = frozenset({"prepare", "upload-input", "stage-offline-ovs", "start-ovs-fixture",
                            "exercise", "reboot", "verify-reboot"})
+GUEST_FIXTURE_STAGES = (
+    "ovs-fixture-guard-verified", "ovs-fixture-inputs-verified", "ovs-fixture-unit-prepared",
+    "ovs-fixture-unit-starting", "ovs-fixture-service-guard-verified", "ovs-fixture-service-paths-verified",
+    "ovs-fixture-database-prepared", "ovs-fixture-db-listening", "ovs-fixture-switch-launched",
+    "ovs-fixture-mgmt-listening", "ovs-fixture-flow-installed", "ovs-fixture-config-verified",
+    "ovs-fixture-processes-verified", "ovs-fixture-forwarding-verified", "ovs-fixture-ready-published",
+    "ovs-fixture-unit-ready",
+)
+GUEST_EXERCISE_STAGES = (
+    "exercise-started", "exercise-guard-verified", "clean-guest-verified", "prior-artifact-verified",
+    "candidate-artifact-verified", "ovs-configuration-verified", "ovs-processes-verified",
+)
 GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
-                       for stage in (*LIFECYCLE_STAGES, "ovs-baseline-verified",
+                       for stage in (*GUEST_FIXTURE_STAGES, *GUEST_EXERCISE_STAGES,
+                                     *LIFECYCLE_STAGES, "ovs-baseline-verified",
                                      "reboot-identity-verified", "boot-forwarding-verified")}
+GUEST_OVS_FAILURE_MARKERS = {f"package fixture category: {category}".encode("ascii"): category for category in (
+    "fixture-tool-loader-missing-library", "fixture-tool-loader-abi", "fixture-unit-exec",
+    "fixture-unit-namespace", "fixture-unit-timeout", "fixture-unit-failed",
+)}
+READINESS_MARKERS = {f"package fixture readiness: {stage}".encode("ascii"): stage for stage in (
+    "root-user", "seeded-hostname", "systemd-pid1", "vm-detection", "container-exclusion", "reboot-fixture",
+    "guest-os-release", "machine-identity", "guest-identity-report")}
+SSH_READINESS_ERRORS = (
+    ("ssh-host-key", (b"host key verification failed", b"remote host identification has changed", b"no matching host key type")),
+    ("ssh-public-key-authentication", (b"permission denied (publickey",)),
+    ("ssh-connection-refused", (b"connection refused",)),
+    ("ssh-transport-closed", (b"connection reset", b"connection closed", b"kex_exchange_identification")),
+    ("ssh-transport-timeout", (b"connection timed out", b"operation timed out")),
+)
+SERIAL_READINESS_MARKERS = (
+    ("kernel-panic", (b"kernel panic - not syncing",)),
+    ("firmware-no-bootable-device", (b"no bootable device", b"no bootable medium", b"not a bootable disk")),
+    ("ssh-service", (b"started ssh.service", b"started openssh server daemon", b"started openssh server")),
+    ("cloud-init-nocloud", (b"datasource datasourcenocloud", b"using datasource: datasourcenocloud")),
+    ("cloud-init", (b"cloud-init v.",)),
+    ("systemd", (b"systemd[1]:", b"welcome to debian", b"welcome to ubuntu")),
+    ("linux-kernel", (b"linux version ",)),
+)
 
 # Run only over the pinned, fresh guest SSH connection. Before producing an
 # identity or allowing the marker, require the same isolation as the harness.
 GUEST_PROBE = inspect.getsource(read_guest_os_release) + r"""
 import json, os, platform, re, subprocess, sys
 from pathlib import Path
+
+def stage(name):
+    print('package fixture readiness: ' + name, file=sys.stderr, flush=True)
+
 nonce = sys.argv[1]
 hostname = 'ovs-webui-package-ci-' + nonce[:8]
-assert os.geteuid() == 0 and platform.node() == hostname
+stage('root-user')
+assert os.geteuid() == 0
+stage('seeded-hostname')
+assert platform.node() == hostname
+stage('systemd-pid1')
 assert Path('/proc/1/comm').read_text().strip() == 'systemd'
+stage('vm-detection')
 assert subprocess.run(['systemd-detect-virt', '--vm'], capture_output=True).stdout.strip() in (b'qemu', b'kvm')
+stage('container-exclusion')
 assert subprocess.run(['systemd-detect-virt', '--container'], capture_output=True).returncode != 0
 if sys.argv[2] == 'with-fixture':
+    stage('reboot-fixture')
     run = Path('/run/ovs-webui-package-ci/ovs')
     assert all((run / name).is_socket() for name in ('db.sock', 'switch.ctl', 'ci-pkg.mgmt'))
     witness = json.loads((run / 'ready.json').read_bytes())
     assert witness == dict(nonce=nonce, boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+stage('guest-os-release')
 distro = read_guest_os_release()
+stage('machine-identity')
 machine = Path('/etc/machine-id').read_text().strip()
 assert re.fullmatch('[0-9a-f]{32}', machine) and machine != '0' * 32
+stage('guest-identity-report')
 print(json.dumps(dict(machine_id=machine, boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
     hostname=hostname, distribution=distro['ID'], release=distro['VERSION_ID'],
     arch={'x86_64':'amd64','aarch64':'arm64'}[platform.machine()])))
@@ -220,10 +270,14 @@ def guest_failure(action, stderr):
     tail = stderr[-(16 << 10):]
     if len(tail) < len(stderr):
         tail = tail.partition(b"\n")[2]
-    for line in reversed(tail.split(b"\n")):
-        if line in GUEST_STAGE_MARKERS:
-            return f"guest action {action} failed (last stage: {GUEST_STAGE_MARKERS[line]})"
-    return f"guest action {action} failed (last stage: unreported)"
+    lines = list(reversed(tail.split(b"\n")))
+    stage = next((GUEST_STAGE_MARKERS[line] for line in lines if line in GUEST_STAGE_MARKERS), "unreported")
+    detail = f"last stage: {stage}"
+    if action == "start-ovs-fixture":
+        category = next((GUEST_OVS_FAILURE_MARKERS[line] for line in lines if line in GUEST_OVS_FAILURE_MARKERS), None)
+        if category is not None:
+            detail += f", category: {category}"
+    return f"guest action {action} failed ({detail})"
 
 
 def guest(work, port, args, *, action=None, timeout=30, stdin=None, check=True):
@@ -253,33 +307,73 @@ def check_guest(info, nonce, arch, distribution, release, previous):
 
 def wait_guest(vm, work, port, args, nonce, previous=None):
     deadline = time.monotonic() + args.boot_timeout
+    observed = set()
     while time.monotonic() < deadline:
         require_qemu_running(vm, work, "guest readiness")
         try:
             mode = "with-fixture" if previous else "fresh-guest"
             result = guest(work, port, [args.guest_python, "-I", "-B", "-c", GUEST_PROBE, nonce, mode], timeout=10, check=False)
-        except subprocess.TimeoutExpired:
-            result = None
-        if result is not None and result.returncode == 0:
-            info = json.loads(result.stdout)
-            if check_guest(info, nonce, args.arch, args.distribution, args.release, previous):
-                return info
+        except subprocess.TimeoutExpired as error:
+            observed.add(readiness_category(error.stderr, "ssh-or-probe-timeout"))
+        else:
+            if result.returncode == 0:
+                info = json.loads(result.stdout)
+                if check_guest(info, nonce, args.arch, args.distribution, args.release, previous):
+                    return info
+                observed.add("previous-boot-still-active")
+            else:
+                fallback = "ssh-unclassified" if result.returncode == 255 else "probe-before-marker"
+                observed.add(readiness_category(result.stderr, fallback))
         time.sleep(2)
+    require_qemu_running(vm, work, "guest readiness")
     which = "a new boot" if previous else "a pinned guest SSH and systemd identity"
-    raise RuntimeError(f"did not observe {which} within the boot budget")
+    categories = ",".join(sorted(observed)) or "no-attempt"
+    raise RuntimeError(f"did not observe {which} within the boot budget (readiness={categories}, serial={serial_readiness(work)})")
 
 
-def qemu_startup_category(work):
+def readiness_category(stderr, fallback):
+    stderr = stderr or b""
+    tail = stderr[-QEMU_LOG_TAIL:]
+    if len(tail) != len(stderr):
+        tail = tail.partition(b"\n")[2]
+    for line in reversed(tail.splitlines()):
+        if line in READINESS_MARKERS:
+            return READINESS_MARKERS[line]
+    tail = tail.lower()
+    return next((category for category, markers in SSH_READINESS_ERRORS if any(marker in tail for marker in markers)), fallback)
+
+
+def serial_readiness(work):
+    tail = bounded_log_tail(work / "serial.log")
+    if not tail:
+        return "missing-or-empty"
+    tail = tail.lower()
+    offset, latest = -1, "unclassified"
+    for category, markers in SERIAL_READINESS_MARKERS:
+        position = max(tail.rfind(marker) for marker in markers)
+        if position > offset:
+            offset, latest = position, category
+    return latest
+
+
+def bounded_log_tail(path):
     try:
-        with (work / "qemu.log").open("rb") as log:
+        with path.open("rb") as log:
             offset = max(0, log.seek(0, os.SEEK_END) - QEMU_LOG_TAIL)
             log.seek(offset)
             tail = log.read(QEMU_LOG_TAIL)
     except OSError:
-        return "diagnostic-unavailable"
+        return None
     if offset:
         # Discard any partial first line so embedded text cannot become a prefix.
         tail = tail.partition(b"\n")[2]
+    return tail
+
+
+def qemu_startup_category(work):
+    tail = bounded_log_tail(work / "qemu.log")
+    if tail is None:
+        return "diagnostic-unavailable"
     for line in reversed(tail.lower().splitlines()):
         if line.startswith(QEMU_ERROR_PREFIXES):
             for category, markers in QEMU_STARTUP_ERRORS:

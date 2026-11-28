@@ -13,6 +13,36 @@ import qemu_lifecycle as runner
 
 
 class QEMULifecycleTests(unittest.TestCase):
+    def test_guest_readiness_timeout_distinguishes_pinned_ssh_and_authenticated_probe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / "serial.log").write_bytes(b"cloud-init v. 25.1 using datasource: DataSourceNoCloud /private/log\n")
+            vm = SimpleNamespace(poll=lambda: None)
+            private = b"/private/host-key"
+            attempts = [subprocess.CompletedProcess([], 255, b"", b"Host key verification failed. " + private),
+                        subprocess.CompletedProcess([], 1, b"", b"package fixture readiness: root-user\n"
+                                                    b"package fixture readiness: seeded-hostname\n" + private)]
+            with patch.object(runner, "guest", side_effect=attempts), patch.object(runner.time, "sleep"), \
+                    patch.object(runner.time, "monotonic", side_effect=[0, 1, 2, 3]), self.assertRaises(RuntimeError) as error:
+                runner.wait_guest(vm, work, 35487, SimpleNamespace(boot_timeout=3, guest_python="/usr/bin/python3"), "ignored")
+            self.assertEqual(str(error.exception), "did not observe a pinned guest SSH and systemd identity within the boot budget "
+                             "(readiness=seeded-hostname,ssh-host-key, serial=cloud-init-nocloud)")
+
+    def test_readiness_categories_only_report_complete_allowlisted_information(self):
+        prefix = b"package fixture readiness: root-user\n"
+        later = b"package fixture readiness: guest-os-release\n"
+        self.assertEqual(runner.readiness_category(prefix + later + b"Connection closed\n", "unknown"), "guest-os-release")
+        self.assertEqual(runner.readiness_category(b"Permission denied (publickey).\n", "unknown"), "ssh-public-key-authentication")
+        self.assertEqual(runner.readiness_category(b"prefixed " + prefix, "unknown"), "unknown")
+        self.assertEqual(runner.readiness_category(prefix + bytes(runner.QEMU_LOG_TAIL), "unknown"), "unknown")
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            self.assertEqual(runner.serial_readiness(work), "missing-or-empty")
+            (work / "serial.log").write_bytes(b"No bootable device\nLinux version 6.12\n")
+            self.assertEqual(runner.serial_readiness(work), "linux-kernel")
+            (work / "serial.log").write_bytes(b"Linux version 6.12\n" + b"x" * runner.QEMU_LOG_TAIL + b"\nKernel panic - not syncing\n")
+            self.assertEqual(runner.serial_readiness(work), "kernel-panic")
+
     def test_qemu_early_exit_uses_only_allowlisted_stderr_and_status(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -206,6 +236,18 @@ class QEMULifecycleTests(unittest.TestCase):
             self.assertEqual(str(error.exception), "guest action verify-reboot failed (last stage: reboot-identity-verified)")
         self.assertEqual(runner.guest_failure("exercise", b"private stderr"),
                          "guest action exercise failed (last stage: unreported)")
+
+    def test_failed_fixture_classification_retains_only_known_stage_and_category(self):
+        log = (b"package fixture stage: ovs-fixture-inputs-verified\n"
+               b"package fixture stage: ovs-fixture-db-listening\n"
+               b"package fixture category: fixture-tool-loader-abi\n"
+               b"package fixture category: /private/unknown\n"
+               b"package fixture stage: /private/unknown\n")
+        self.assertEqual(runner.guest_failure("start-ovs-fixture", log),
+                         "guest action start-ovs-fixture failed "
+                         "(last stage: ovs-fixture-db-listening, category: fixture-tool-loader-abi)")
+        self.assertEqual(runner.guest_failure("exercise", b"package fixture stage: prior-artifact-verified\n"),
+                         "guest action exercise failed (last stage: prior-artifact-verified)")
 
     def test_exercise_transfers_exact_inputs_and_reboots_only_after_guest_evidence(self):
         args = SimpleNamespace(format="rpm", guest_python="python3.11", prior_sha256="prior-digest", candidate_sha256="candidate-digest",
