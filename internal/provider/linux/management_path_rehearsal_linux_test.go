@@ -112,7 +112,9 @@ func TestNativeLinuxManagementPathRecoveryRehearsal(t *testing.T) {
 			rehearsalMust(t, err)
 			requireRehearsalTCP(t, ctx, probe, peer.endpoint, source, link, true)
 			step := rehearsalStep{Before: before, Intermediate: intermediate}
-			options := sqlite.Options{Path: filepath.Join(t.TempDir(), "manager.db"), Kind: repository.Manager, SoftwareVersion: "native-path-rehearsal"}
+			databaseDir := t.TempDir()
+			rehearsalMust(t, os.Chmod(databaseDir, 0700))
+			options := sqlite.Options{Path: filepath.Join(databaseDir, "manager.db"), Kind: repository.Manager, SoftwareVersion: "native-path-rehearsal"}
 			rehearsalMust(t, sqlite.Initialize(ctx, options))
 			store := openRehearsalStore(t, ctx, options)
 			rehearsalMust(t, store.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -477,7 +479,9 @@ func readRehearsalPath(t *testing.T, ctx context.Context) (path rehearsalPath) {
 		}
 		routes := byName[name]
 		if len(routes) != len(snapshot.Addresses) || snapshot.RoutesComplete != (len(routes) == 0) {
-			t.Fatalf("fixture has unaccounted IPv4 address or route dependencies on %s", name)
+			ipv6Routes, err := exec.CommandContext(ctx, "ip", "-j", "-6", "route", "show", "table", "all", "dev", name).Output()
+			t.Fatalf("unexpected fixture route/address evidence on %s: IPv4 local routes=%d addresses=%d static routes=%d routes complete=%t IPv6 routes=%q (read error: %v)",
+				name, len(routes), len(snapshot.Addresses), len(snapshot.Routes), snapshot.RoutesComplete, ipv6Routes[:min(len(ipv6Routes), 1024)], err)
 		}
 		slices.SortFunc(routes, func(a, b map[string]any) int {
 			return strings.Compare(a["dst"].(string), b["dst"].(string))

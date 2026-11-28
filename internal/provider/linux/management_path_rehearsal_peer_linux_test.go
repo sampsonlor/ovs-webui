@@ -12,7 +12,9 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -121,7 +123,31 @@ func (p *rehearsalPeer) verify(t *testing.T, want int) {
 
 func bringUpRehearsalLink(t *testing.T, ctx context.Context, name string) {
 	t.Helper()
-	nativeProbeIP(t, ctx, "link", "set", "dev", name, "addrgenmode", "none")
+	switch name {
+	case nativeL3Source, nativeL3Target, nativeL3SourceEnd, nativeL3TargetEnd:
+	default:
+		t.Fatalf("unexpected private rehearsal link %q", name)
+	}
+	rehearsalMust(t, ctx.Err())
+	link, err := net.InterfaceByName(name)
+	rehearsalMust(t, err)
+	if link.Flags&net.FlagUp != 0 {
+		t.Fatalf("private rehearsal link %s is already up", name)
+	}
+	// This IPv4 fixture owns four veths inside its verified namespaces.
+	// addrgenmode none still permits the kernel's IPv6 multicast route.
+	knob := filepath.Join("/proc/sys/net/ipv6/conf", name, "disable_ipv6")
+	setting, err := os.OpenFile(knob, os.O_WRONLY, 0)
+	rehearsalMust(t, err)
+	_, writeErr := setting.WriteString("1\n")
+	closeErr := setting.Close()
+	rehearsalMust(t, writeErr)
+	rehearsalMust(t, closeErr)
+	value, err := os.ReadFile(knob)
+	rehearsalMust(t, err)
+	if strings.TrimSpace(string(value)) != "1" {
+		t.Fatalf("IPv6 is still enabled on private rehearsal link %s", name)
+	}
 	nativeProbeIP(t, ctx, "link", "set", "dev", name, "up")
 }
 

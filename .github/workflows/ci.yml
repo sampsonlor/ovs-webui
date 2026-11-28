@@ -213,6 +213,28 @@ jobs:
             -test.run '^Test(FreshRestoreWorkspacePreservesStageAndRefusesReplacement|ReadPublishedRestoreManifestRequiresExactRootOwnedReport)$' \
             -test.v=test2json -test.timeout=60s \
             | go tool test2json -t -p native-backup-owner-guards | tee test-results/go-offline-backup-owner-guards.json
+      - name: Native OVS lifecycle and management-path observations
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -o pipefail
+          sudo -- env OVS_EXECUTION_NATIVE_TEST=1 OVS_LIFECYCLE_NATIVE_TEST=1 \
+            OVS_EXECUTION_SCHEMA="$PWD/internal/provider/ovsdb/testdata/vswitch-3.3.9.ovsschema" \
+            unshare --net -- "$PWD/outputs/runtime/execution.test" \
+            -test.run '^TestNativeLifecyclePreflight$' -test.v -test.timeout=90s \
+            | go tool test2json -t -p native-lifecycle-preflight | tee test-results/go-lifecycle-preflight.json
+          go test -c -o outputs/runtime/management-path.test ./internal/provider/linux
+          sudo -- env OVS_LIFECYCLE_NETLINK_NATIVE_TEST=1 unshare --net -- \
+            "$PWD/outputs/runtime/management-path.test" -test.run '^TestNativeLinuxManagementPathRead$' \
+            -test.v -test.timeout=15s | go tool test2json -t -p native-linux-management-path \
+            | tee test-results/go-management-path-native.json
+          sudo -- env OVS_LIFECYCLE_TCP_NATIVE_TEST=1 unshare --net -- \
+            "$PWD/outputs/runtime/management-path.test" -test.run '^TestNativeLinuxManagementPathProbe$' \
+            -test.v -test.timeout=25s | go tool test2json -t -p native-linux-management-probe \
+            | tee test-results/go-management-probe-native.json
+          sudo -- env OVS_NATIVE_L3_REHEARSAL=1 unshare --net -- \
+            "$PWD/outputs/runtime/management-path.test" -test.run '^TestNativeLinuxManagementPathRecoveryRehearsal$' \
+            -test.v=test2json -test.timeout=45s | go tool test2json -t -p native-linux-management-path-rehearsal \
+            | tee test-results/go-management-path-rehearsal-native.json
       - name: Bounded Ethernet-header capture on a disposable Linux network
         if: runner.environment == 'github-hosted'
         run: |
@@ -341,28 +363,6 @@ jobs:
           sudo -- env OVS_EXECUTION_NATIVE_TEST=1 OVS_EXECUTION_SCHEMA="$PWD/internal/provider/ovsdb/testdata/vswitch-3.3.9.ovsschema" \
             outputs/runtime/execution.test -test.run '^TestNativeNeighborEventCache$' -test.v -test.timeout=90s \
             | go tool test2json -p native-neighbor-events | tee test-results/go-neighbor-events.json
-      - name: Native OVS lifecycle and management-path observations
-        if: runner.environment == 'github-hosted'
-        run: |
-          set -o pipefail
-          sudo -- env OVS_EXECUTION_NATIVE_TEST=1 OVS_LIFECYCLE_NATIVE_TEST=1 \
-            OVS_EXECUTION_SCHEMA="$PWD/internal/provider/ovsdb/testdata/vswitch-3.3.9.ovsschema" \
-            unshare --net -- "$PWD/outputs/runtime/execution.test" \
-            -test.run '^TestNativeLifecyclePreflight$' -test.v -test.timeout=90s \
-            | go tool test2json -t -p native-lifecycle-preflight | tee test-results/go-lifecycle-preflight.json
-          go test -c -o outputs/runtime/management-path.test ./internal/provider/linux
-          sudo -- env OVS_LIFECYCLE_NETLINK_NATIVE_TEST=1 unshare --net -- \
-            "$PWD/outputs/runtime/management-path.test" -test.run '^TestNativeLinuxManagementPathRead$' \
-            -test.v -test.timeout=15s | go tool test2json -t -p native-linux-management-path \
-            | tee test-results/go-management-path-native.json
-          sudo -- env OVS_LIFECYCLE_TCP_NATIVE_TEST=1 unshare --net -- \
-            "$PWD/outputs/runtime/management-path.test" -test.run '^TestNativeLinuxManagementPathProbe$' \
-            -test.v -test.timeout=25s | go tool test2json -t -p native-linux-management-probe \
-            | tee test-results/go-management-probe-native.json
-          sudo -- env OVS_NATIVE_L3_REHEARSAL=1 unshare --net -- \
-            "$PWD/outputs/runtime/management-path.test" -test.run '^TestNativeLinuxManagementPathRecoveryRehearsal$' \
-            -test.v=test2json -test.timeout=45s | go tool test2json -t -p native-linux-management-path-rehearsal \
-            | tee test-results/go-management-path-rehearsal-native.json
       - name: Typed product-only systemd restart with live OVS forwarding
         if: runner.environment == 'github-hosted'
         run: |
