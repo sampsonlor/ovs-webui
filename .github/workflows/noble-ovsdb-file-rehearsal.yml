@@ -87,12 +87,18 @@ jobs:
             .converted_database_sha256 != .candidate_four_prefix_database_sha256 and
             (.row_identities_verified | keys) == ["Bridge", "Flow_Table", "Open_vSwitch"]
           ' "$report/file-rehearsal.json" >/dev/null
+          echo "Signed inputs and offline OVSDB recovery verified"
           python3 -B tests/packaging/noble_ovs_daemon_rehearsal.py prepare-libraries --arch "$FIXTURE_ARCH" \
             --output "$work/libraries"
-          sudo -- unshare --net --setgid "$(id -g)" --setuid "$(id -u)" -- \
+          echo "Reviewed daemon libraries staged"
+          # The runner UID cannot dereference the namespace link of root-owned PID 1.
+          sudo -- /bin/bash -euc '
+            exec 3</proc/1/ns/net
+            exec /usr/bin/unshare --net --setgid "$1" --setuid "$2" -- "${@:3}"
+          ' noble-ovs "$(id -g)" "$(id -u)" \
             /usr/bin/python3 -B "$PWD/tests/packaging/noble_ovs_daemon_rehearsal.py" run \
             --arch "$FIXTURE_ARCH" --inputs "$work/signed" --libraries "$work/libraries" \
-            --manifest-sha256 "$input_sha" > "$report/process-handoff.json"
+            --manifest-sha256 "$input_sha" --pid1-netns-fd 3 > "$report/process-handoff.json"
           jq -e --arg input_sha "$input_sha" --arg arch "$FIXTURE_ARCH" '
             .scope == "isolated-native-ovs-process-restart-handoff" and
             .input_manifest_sha256 == $input_sha and .architecture == $arch and
@@ -103,6 +109,7 @@ jobs:
             all(.phases[]; .forwarding.after > .forwarding.before) and
             ([.phases[].processes[] | [.pid, .start_ticks]] | unique | length) == 6
           ' "$report/process-handoff.json" >/dev/null
+          echo "Unprivileged OVS daemon handoff verified"
           python3 -B tests/packaging/noble_ovs_boot_rehearsal.py run --arch "$FIXTURE_ARCH" \
             --inputs "$work/signed" --libraries "$work/libraries" --manifest-sha256 "$input_sha" \
             > "$report/two-boot-rollback.json"

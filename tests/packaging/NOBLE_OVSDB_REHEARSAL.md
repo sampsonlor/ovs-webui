@@ -42,14 +42,20 @@ local files and never opens an OVS socket or starts a service.
 The private process-handoff fixture can run before VM reboot qualification.
 It uses the same signed-input output and independently pinned native runtime
 libraries. Prepare the libraries before entering the empty network namespace.
+The launcher opens the PID 1 network namespace handle while privileged. The
+driver checks it against its own network namespace and closes the handle
+before starting the daemons as the ordinary test user.
 
 ```sh
 python3 -B tests/packaging/noble_ovs_daemon_rehearsal.py prepare-libraries \
   --arch "$arch" --output "$work/libraries"
-sudo -- unshare --net --setuid "$(id -u)" --setgid "$(id -g)" -- \
+sudo -- /bin/bash -euc '
+  exec 3</proc/1/ns/net
+  exec /usr/bin/unshare --net --setgid "$1" --setuid "$2" -- "${@:3}"
+' noble-ovs "$(id -g)" "$(id -u)" \
   /usr/bin/python3 -B "$PWD/tests/packaging/noble_ovs_daemon_rehearsal.py" run \
   --arch "$arch" --inputs "$work/signed" --libraries "$work/libraries" \
-  --manifest-sha256 "$input_sha"
+  --manifest-sha256 "$input_sha" --pid1-netns-fd 3
 ```
 
 The fixture launches the old database and switch daemons as foreground

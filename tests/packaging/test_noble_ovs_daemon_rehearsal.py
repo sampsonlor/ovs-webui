@@ -11,6 +11,30 @@ from unittest.mock import Mock, call, patch
 import noble_ovs_daemon_rehearsal as rehearsal
 
 
+class NetworkNamespaceProofTests(unittest.TestCase):
+    def test_inherited_handle_must_identify_a_different_network_namespace(self):
+        initial = SimpleNamespace(st_dev=4, st_ino=10)
+        private = SimpleNamespace(st_dev=4, st_ino=11)
+        cases = (
+            (private, "net:[10]", None),
+            (private, "mnt:[10]", "invalid PID 1 network namespace handle"),
+            (initial, "net:[10]", "private network namespace distinct from PID 1"),
+        )
+        for current, target, error in cases:
+            fake_os = Mock(wraps=rehearsal.os)
+            fake_os.fstat.return_value = initial
+            fake_os.stat.return_value = current
+            fake_os.readlink.return_value = target
+            fake_os.close.return_value = None
+            with self.subTest(target=target, network=current.st_ino), patch.object(rehearsal, "os", fake_os):
+                if error is None:
+                    rehearsal.verify_private_network_namespace(3)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, error):
+                        rehearsal.verify_private_network_namespace(3)
+            fake_os.close.assert_called_once_with(3)
+
+
 class OVSProcessHandoffTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

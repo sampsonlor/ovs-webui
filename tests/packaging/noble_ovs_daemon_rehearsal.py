@@ -43,6 +43,18 @@ def environment(root, run):
             "LD_LIBRARY_PATH": str(root / "lib"), "OVS_RUNDIR": str(run), "OVS_LOGDIR": str(run), "OVS_DBDIR": str(root)}
 
 
+def verify_private_network_namespace(pid1_fd):
+    require(pid1_fd >= 3, "fixture requires an inherited PID 1 network namespace handle")
+    try:
+        initial = os.fstat(pid1_fd)
+        current = os.stat("/proc/self/ns/net")
+        require(initial.st_dev == current.st_dev and os.readlink(f"/proc/self/fd/{pid1_fd}") == f"net:[{initial.st_ino}]",
+                "fixture received an invalid PID 1 network namespace handle")
+        require(not os.path.samestat(initial, current), "fixture requires a private network namespace distinct from PID 1")
+    finally:
+        os.close(pid1_fd)
+
+
 def native_command(root, run, runtime, name, *args):
     executable = runtime[name]["path"]
     result = subprocess.run([str(executable), *map(str, args)], cwd=root, env=environment(root, run), stdin=subprocess.DEVNULL,
@@ -337,6 +349,7 @@ def main():
     run.add_argument("--inputs", type=Path, required=True)
     run.add_argument("--libraries", type=Path, required=True)
     run.add_argument("--manifest-sha256", required=True)
+    run.add_argument("--pid1-netns-fd", type=int, required=True, help="inherited handle opened before dropping privileges")
     args = parser.parse_args()
     require_native_host(args.arch)
     os.umask(0o077)
@@ -348,7 +361,7 @@ def main():
         destination.mkdir(mode=0o700)
         fetch_tool_libraries(destination, args.arch, tool_libraries(args.arch, True))
         return
-    require(not os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net"), "fixture requires a private network namespace distinct from PID 1")
+    verify_private_network_namespace(args.pid1_netns_fd)
     require(re.fullmatch(r"[a-f0-9]{64}", args.manifest_sha256), "exact signed-input manifest digest required")
     with tempfile.TemporaryDirectory(prefix="noble-ovs-", dir="/tmp") as directory:
         root = Path(directory)
