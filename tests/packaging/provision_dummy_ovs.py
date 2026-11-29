@@ -44,8 +44,16 @@ SERVICE_STAGES = frozenset({
     "ovs-fixture-forwarding-verified", "ovs-fixture-ready-published",
 })
 LOADER_CATEGORIES = frozenset({"fixture-tool-loader-missing-library", "fixture-tool-loader-abi"})
-CONFINEMENT_CATEGORIES = frozenset({"fixture-selinux-enforcing-unverified", "fixture-selinux-file-label",
-                                    "fixture-selinux-process-domain", "fixture-selinux-daemon-exec-denied"})
+CONFINEMENT_DOMAINS = {b"init_t": "init", b"initrc_t": "initrc",
+                       b"unconfined_t": "unconfined", b"unconfined_service_t": "unconfined-service",
+                       b"openvswitch_t": "ovs"}
+CONFINEMENT_DOMAIN_NAMES = {*CONFINEMENT_DOMAINS.values(), "other", "unavailable"}
+CONFINEMENT_CATEGORIES = frozenset({
+    "fixture-selinux-enforcing-unverified", "fixture-selinux-file-label", "fixture-selinux-daemon-exec-denied",
+    "fixture-selinux-child-exited", "fixture-selinux-child-identity", "fixture-selinux-child-domain-unavailable",
+    *(f"fixture-selinux-domain-{parent}-to-{child}"
+      for parent in CONFINEMENT_DOMAIN_NAMES for child in CONFINEMENT_DOMAIN_NAMES - {"ovs", "unavailable"}),
+})
 SERVICE_CATEGORIES = LOADER_CATEGORIES | CONFINEMENT_CATEGORIES
 MAX_JOURNAL_LINES = 40
 MAX_JOURNAL_BYTES = 256 << 10
@@ -187,18 +195,43 @@ def label_new_alma_fixture_inode(path):
         raise
 
 
+def require_alma_child_live(child):
+    if child.poll() is not None:
+        report_category("fixture-selinux-child-exited")
+        raise RuntimeError("native OVS child exited")
+
+
+def alma_process_domain(proc):
+    with (Path(proc) / "attr/current").open("rb") as security:
+        return selinux_context_fields(security.read(256))[2]
+
+
 def require_alma_child(child, executable):
+    require_alma_child_live(child)
     try:
-        require(child.poll() is None and child.pid > 1, "native OVS child exited")
+        require(type(child.pid) is int and child.pid > 1, "invalid native OVS child PID")
         proc = Path(f"/proc/{child.pid}")
         require(os.path.samefile(proc / "exe", executable) and os.path.samefile(proc / "ns/net", "/proc/self/ns/net"),
                 "native OVS child executable or private namespace differs")
-        with (proc / "attr/current").open("rb") as security:
-            require(selinux_context_fields(security.read(256))[2] == b"openvswitch_t", "native OVS did not enter its SELinux domain")
-        require(child.poll() is None, "native OVS child changed during the label check")
     except (OSError, RuntimeError):
-        report_category("fixture-selinux-process-domain")
+        require_alma_child_live(child)
+        report_category("fixture-selinux-child-identity")
         raise
+    try:
+        actual = alma_process_domain(proc)
+    except (OSError, RuntimeError):
+        require_alma_child_live(child)
+        report_category("fixture-selinux-child-domain-unavailable")
+        raise
+    require_alma_child_live(child)
+    if actual != b"openvswitch_t":
+        try:
+            parent = CONFINEMENT_DOMAINS.get(alma_process_domain("/proc/self"), "other")
+        except (OSError, RuntimeError):
+            parent = "unavailable"
+        observed = CONFINEMENT_DOMAINS.get(actual, "other")
+        report_category(f"fixture-selinux-domain-{parent}-to-{observed}")
+        raise RuntimeError("native OVS did not enter its SELinux domain")
 
 
 def command(*args, check=True, timeout=20):
@@ -248,9 +281,13 @@ def guard(nonce):
     require(private_dir(STATE) and Path(__file__).resolve() == SCRIPT and regular(SCRIPT, 0o600), "untrusted fixture paths")
 
 
-def unit_text(interpreter, nonce):
+def unit_text(interpreter, nonce, *, confined_alma=False):
     require(PYTHON.fullmatch(interpreter) and NONCE.fullmatch(nonce), "invalid installed runtime or fixture nonce")
     prefix = f"{interpreter} -I -B {SCRIPT}"
+    # The stock NFV services enter openvswitch_t through the labeled native
+    # binaries without NNP. Keep that transition available only in this
+    # disposable Alma unit and independently require the actual child domain.
+    no_new_privileges = "no" if confined_alma else "yes"
     return f"""[Unit]
 Description=Isolated OVS dummy fixture for package qualification
 ConditionVirtualization=vm
@@ -262,7 +299,7 @@ Type=simple
 Environment=OVS_WEBUI_PACKAGE_VM=1
 UMask=0077
 PrivateNetwork=yes
-NoNewPrivileges=yes
+NoNewPrivileges={no_new_privileges}
 # ovsdb-server uses libc tmpfile() for its startup configuration.
 PrivateTmp=yes
 ProtectHome=yes
@@ -283,7 +320,7 @@ WantedBy=multi-user.target
 
 def install(nonce, *, confined_alma=False):
     interpreter = Path(sys.executable).resolve()
-    unit = unit_text(str(interpreter), nonce)
+    unit = unit_text(str(interpreter), nonce, confined_alma=confined_alma)
     require(regular(interpreter) and regular(schema()), "use an installed root-owned Python and reviewed distro OVS schema")
     require(command("systemctl", "show", "-p", "LoadState", "--value", UNIT, check=False).stdout.strip() == b"not-found" and
             not os.path.lexists(RUN.parent), "fixture unit or runtime already exists")

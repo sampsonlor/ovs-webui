@@ -35,6 +35,8 @@ class DummyOVSFixtureTests(unittest.TestCase):
         self.assertIn("Before=ovs-mgrd.service ovs-webd.service", unit)
         self.assertIn(f"ExecStart=/usr/bin/python3.11 -I -B {fixture.SCRIPT} serve --nonce ", unit)
         self.assertIn(f"ExecStartPost=/usr/bin/python3.11 -I -B {fixture.SCRIPT} ready --nonce ", unit)
+        alma_unit = fixture.unit_text("/usr/bin/python3.11", "a" * 32, confined_alma=True)
+        self.assertEqual(alma_unit, unit.replace("NoNewPrivileges=yes\n", "NoNewPrivileges=no\n"))
         for bad in ("/tmp/python3", "/usr/bin/python3 --unsafe", "python3"):
             with self.assertRaises(RuntimeError):
                 fixture.unit_text(bad, "a" * 32)
@@ -116,7 +118,7 @@ class DummyOVSFixtureTests(unittest.TestCase):
         for expected, context in ((True, b"system_u:system_r:openvswitch_t:s0\n"),
                                   (False, b"system_u:system_r:init_t:s0\n")):
             captured = io.StringIO()
-            with redirect_stderr(captured), patch.object(Path, "open", return_value=io.BytesIO(context)), \
+            with redirect_stderr(captured), patch.object(Path, "open", side_effect=lambda *_: io.BytesIO(context)), \
                     patch.object(fixture.os.path, "samefile", return_value=True) as matches:
                 if expected:
                     fixture.require_alma_child(child, executable)
@@ -125,10 +127,22 @@ class DummyOVSFixtureTests(unittest.TestCase):
                         fixture.require_alma_child(child, executable)
             self.assertEqual(matches.call_args_list[0].args, (Path("/proc/24/exe"), executable))
             self.assertEqual(matches.call_args_list[1].args, (Path("/proc/24/ns/net"), "/proc/self/ns/net"))
-            diagnostic = "" if expected else fixture.CATEGORY_PREFIX + "fixture-selinux-process-domain\n"
+            diagnostic = "" if expected else fixture.CATEGORY_PREFIX + "fixture-selinux-domain-init-to-init\n"
             self.assertEqual(captured.getvalue(), diagnostic)
-        journal = json.dumps({"MESSAGE": fixture.CATEGORY_PREFIX + "fixture-selinux-process-domain"}).encode()
-        self.assertEqual(fixture.unit_journal_evidence(journal), (None, "fixture-selinux-process-domain"))
+        journal = json.dumps({"MESSAGE": fixture.CATEGORY_PREFIX + "fixture-selinux-domain-initrc-to-init"}).encode()
+        self.assertEqual(fixture.unit_journal_evidence(journal), (None, "fixture-selinux-domain-initrc-to-init"))
+
+    def test_alma_child_failures_distinguish_exit_identity_and_domain_reads(self):
+        executable = Path("/usr/sbin/ovs-vswitchd")
+        for status, matches, category in ((9, True, "fixture-selinux-child-exited"),
+                                          (None, False, "fixture-selinux-child-identity"),
+                                          (None, True, "fixture-selinux-child-domain-unavailable")):
+            captured = io.StringIO()
+            with redirect_stderr(captured), patch.object(fixture.os.path, "samefile", return_value=matches), \
+                    patch.object(fixture, "alma_process_domain", side_effect=PermissionError("/private/proc")):
+                with self.assertRaises((OSError, RuntimeError)):
+                    fixture.require_alma_child(Mock(pid=24, poll=Mock(return_value=status)), executable)
+            self.assertEqual(captured.getvalue(), fixture.CATEGORY_PREFIX + category + "\n")
 
     def test_command_categorizes_loader_errors_from_checked_fixture_tools_only(self):
         error = b"/private/bin/tool: /private/lib/libc.so.6: version `GLIBC_2.41' not found (required by /private/bin/tool)"

@@ -63,9 +63,12 @@ policy behavior still require qualification with the exact image.
    that the database has `openvswitch_rw_t` and that the private socket paths
    have `openvswitch_var_run_t`. Check the applicable audit records for
    denials and verify the daemons stay confined while the fixture runs in
-   its private network namespace. Check the service's existing
-   `NoNewPrivileges` behavior under these labels. Apply targeted label or
-   packaging corrections before giving a failed case another run.
+   its private network namespace. The disposable native Alma OVS fixture uses
+   `NoNewPrivileges=no` for the stock SELinux exec transition. Its unit retains
+   `PrivateNetwork=yes`, `PrivateTmp=yes` and `ProtectSystem=strict`. The
+   collector still requires both observed daemon domains to be
+   `openvswitch_t` before accepting the boot. This unit setting applies only
+   to the native Alma fixture.
    [OVS SELinux confinement](https://docs.openvswitch.org/en/stable/howto/selinux/)
 5. Use a fresh VM for each architecture. Feed the exact same-run prior and
    candidate application RPMs from their verified package pair. Require the

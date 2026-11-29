@@ -17,7 +17,8 @@ from guest_os_release import read_guest_os_release
 
 MAX_EXECUTABLE = 32 << 20
 MAX_MOUNTINFO = 256 << 10
-UNIT_PROPERTIES = {"ActiveState": "active", "SubState": "running", "PrivateNetwork": "yes", "NoNewPrivileges": "yes",
+UNIT_PROPERTIES = {"ActiveState": "active", "SubState": "running", "PrivateNetwork": "yes", "NoNewPrivileges": "no",
+                   "PrivateTmp": "yes", "ProtectSystem": "strict", "ProtectHome": "yes",
                    "FragmentPath": str(fixture.UNIT_PATH), "DropInPaths": "", "ControlGroup": "/system.slice/" + fixture.UNIT}
 PID_FILES = {"ovsdb-server": "db.pid", "ovs-vswitchd": "switch.pid"}
 KIND_MATCHES = {"directory": stat.S_ISDIR, "file": stat.S_ISREG, "socket": stat.S_ISSOCK}
@@ -102,7 +103,7 @@ def service_identity(nonce):
         interpreter = args[0].decode("ascii")
         expected = (interpreter, "-I", "-B", str(fixture.SCRIPT), "serve", "--nonce", nonce)
         require(parent == 1 and args == tuple(part.encode("ascii") for part in expected) and
-                read_bytes(fixture.UNIT_PATH, 8192) == fixture.unit_text(interpreter, nonce).encode("ascii"),
+                read_bytes(fixture.UNIT_PATH, 8192) == fixture.unit_text(interpreter, nonce, confined_alma=True).encode("ascii"),
                 "active unit command or root-owned service file differs")
         namespace = identity(os.stat("ns/net", dir_fd=descriptor))
     return pid, ticks, values["InvocationID"], namespace

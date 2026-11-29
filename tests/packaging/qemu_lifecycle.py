@@ -21,6 +21,7 @@ import tempfile
 import time
 
 from guest_os_release import read_guest_os_release
+from provision_dummy_ovs import CONFINEMENT_CATEGORIES
 from ubuntu_ovs_debs import MAX_DEB, MAX_MANIFEST, RELEASES, reviewed_manifest
 
 
@@ -40,6 +41,7 @@ QEMU_LOG_TAIL = 16 << 10
 GUEST_SSH_IP = "10.0.2.15"
 NOBLE_ARM64_SSH_PORT = 22022
 NOBLE_ARM64_KEX = "curve25519-sha256"
+NOBLE_ARM64_CONNECTED_PROBE_SECONDS = 65
 NOBLE_ARM64_VIRTIO_DISABLED_OFFLOADS = (
     ",csum=off,guest_csum=off,gso=off,guest_tso4=off,guest_tso6=off,guest_ecn=off,guest_ufo=off,"
     "host_tso4=off,host_tso6=off,host_ecn=off,host_ufo=off,guest_uso4=off,guest_uso6=off,host_uso=off"
@@ -105,8 +107,7 @@ GUEST_STAGE_MARKERS.update({f"alma native RPM stage: {stage}".encode("ascii"): s
 GUEST_OVS_FAILURE_MARKERS = {f"package fixture category: {category}".encode("ascii"): category for category in (
     "fixture-tool-loader-missing-library", "fixture-tool-loader-abi", "fixture-unit-exec",
     "fixture-unit-namespace", "fixture-unit-timeout", "fixture-unit-failed", "fixture-ovsdb-temporary-storage",
-    "fixture-selinux-enforcing-unverified", "fixture-selinux-file-label", "fixture-selinux-process-domain",
-    "fixture-selinux-daemon-exec-denied",
+    *CONFINEMENT_CATEGORIES,
 )}
 READINESS_MARKERS = {f"package fixture readiness: {stage}".encode("ascii"): stage for stage in (
     "root-user", "seeded-hostname", "systemd-pid1", "vm-detection", "container-exclusion", "reboot-fixture",
@@ -148,7 +149,8 @@ BOOT_CONSOLE_MARKERS = {
                   "port22-unknown", "ed25519-key-present", "ed25519-key-absent", "ed25519-key-unknown",
                   "private-sshd-keys-unavailable", "private-sshd-config-invalid", "private-sshd-exec-failed",
                   "private-sshd-config-verified", "private-sshd-start-failed", "private-sshd-listening", "private-ssh-banner-present",
-                  "private-ssh-banner-unavailable")
+                  "private-ssh-banner-unavailable", "private-sshd-pam-profile-invalid", "private-sshd-pam-mount-failed",
+                  "private-sshd-pam-isolated")
 }
 GUEST_CONSOLE_WRITER = r"""
 import os, stat
@@ -248,6 +250,35 @@ NOBLE_ARM64_SSH_RUNTIME = "/run/ovs-webui-package-ssh"
 NOBLE_ARM64_SSH_CONFIG_PATH = NOBLE_ARM64_SSH_RUNTIME + "/sshd_config"
 NOBLE_ARM64_HOST_KEY = "/etc/ssh/ssh_host_ed25519_key"
 NOBLE_ARM64_AUTHORIZED_KEYS = "/root/.ssh/authorized_keys"
+NOBLE_ARM64_PAM_FILES = ("sshd", "common-session")
+GUEST_NOBLE_ARM64_PAM_EXEC = GUEST_CONSOLE_WRITER + f"""
+import subprocess, sys
+
+def run_bound_sshd():
+    try:
+        if os.geteuid() != 0 or os.path.samefile("/proc/self/ns/mnt", "/proc/1/ns/mnt"):
+            raise RuntimeError("requires the private SSH mount namespace")
+        for name in {NOBLE_ARM64_PAM_FILES!r}:
+            staged = {NOBLE_ARM64_SSH_RUNTIME!r} + "/pam-" + name
+            stock = "/etc/pam.d/" + name
+            subprocess.run(["/usr/bin/mount", "--bind", "--", staged, stock], capture_output=True, check=True, timeout=5)
+            subprocess.run(["/usr/bin/mount", "-o", "remount,bind,ro", "--", stock], capture_output=True, check=True, timeout=5)
+            if not os.path.samefile(staged, stock) or not os.statvfs(stock).f_flag & os.ST_RDONLY:
+                raise RuntimeError("private PAM profile was not mounted read-only")
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-pam-mount-failed")
+        return 1
+    emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-pam-isolated")
+    executable = "/usr/sbin/sshd"
+    try:
+        os.execv(executable, [executable, "-D", "-e", "-f", {NOBLE_ARM64_SSH_CONFIG_PATH!r}])
+    except OSError:
+        emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-exec-failed")
+        return 1
+
+if __name__ == "__main__":
+    sys.exit(run_bound_sshd())
+"""
 NOBLE_ARM64_SSH_CONFIG = f"""AddressFamily inet
 Port {NOBLE_ARM64_SSH_PORT}
 ListenAddress {GUEST_SSH_IP}:{NOBLE_ARM64_SSH_PORT}
@@ -332,6 +363,45 @@ def private_config():
     trusted(path, stat.S_ISREG, private=True)
     return path
 
+def private_pam_profile(name, data):
+    # Preserve the complete PAM stack apart from three stock optional session callbacks.
+    optional = {{
+        "sshd": ((b"pam_motd.so", b"motd=/run/motd.dynamic"), (b"pam_motd.so", b"noupdate")),
+        "common-session": ((b"pam_systemd.so",),),
+    }}[name]
+    if not 0 < len(data) <= 4096 or any(byte not in (9, 10) and not 32 <= byte <= 126 for byte in data):
+        raise RuntimeError("invalid stock PAM profile")
+    lines = data.splitlines(keepends=True)
+    rules = [tuple(line.split()) for line in lines]
+    if name == "sshd" and not {{(b"@include", item) for item in (b"common-auth", b"common-account", b"common-session")}} <= set(rules):
+        raise RuntimeError("required stock PAM includes differ")
+    removed = [index for index, row in enumerate(rules)
+               if row[:2] in ((b"session", b"optional"), (b"-session", b"optional")) and row[2:] in optional]
+    if sorted(rules[index][2:] for index in removed) != sorted(optional):
+        raise RuntimeError("optional stock PAM session callbacks differ")
+    return b"".join(line for index, line in enumerate(lines) if index not in removed)
+
+
+def prepare_private_pam():
+    trusted("/etc/pam.d", stat.S_ISDIR)
+    profiles = {{}}
+    for name in {NOBLE_ARM64_PAM_FILES!r}:
+        path = "/etc/pam.d/" + name
+        trusted(path, stat.S_ISREG)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as profile:
+            info = os.fstat(profile.fileno())
+            if info.st_uid != 0 or info.st_gid != 0 or not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022 or info.st_nlink != 1:
+                raise RuntimeError("untrusted stock PAM inode")
+            profiles[name] = private_pam_profile(name, profile.read(4097))
+    for name, data in profiles.items():
+        target = {NOBLE_ARM64_SSH_RUNTIME!r} + "/pam-" + name
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        with os.fdopen(fd, "wb") as output:
+            output.write(data)
+        trusted(target, stat.S_ISREG, private=True)
+
+
 def inspect_local_banner():
     try:
         deadline = time.monotonic() + 3
@@ -379,7 +449,14 @@ def start_private_sshd(expected_key):
         return
     emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-config-verified")
     try:
-        daemon = subprocess.Popen([executable, "-D", "-e", "-f", path], start_new_session=True, close_fds=True,
+        prepare_private_pam()
+    except (OSError, RuntimeError):
+        emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-pam-profile-invalid")
+        return
+    try:
+        daemon = subprocess.Popen(["/usr/bin/unshare", "--mount", "--propagation", "private", "--", "/usr/bin/python3",
+                                   "-I", "-B", "-c", {GUEST_NOBLE_ARM64_PAM_EXEC!r}],
+                                  start_new_session=True, close_fds=True,
                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment)
     except OSError:
         emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-exec-failed")
@@ -709,7 +786,7 @@ def wait_guest(vm, work, port, args, nonce, previous=None):
             probe = [args.guest_python, "-I", "-B", "-c", GUEST_PROBE, nonce, mode]
             if narrow_noble_arm64_ssh(args):
                 probe.append("private-ssh-socket")
-            attempt = min(20, deadline - time.monotonic()) if private else 10
+            attempt = min(NOBLE_ARM64_CONNECTED_PROBE_SECONDS, deadline - time.monotonic()) if private else 10
             if attempt <= 0:
                 break
             result = guest(work, port, probe, timeout=attempt, check=False, readiness=private)

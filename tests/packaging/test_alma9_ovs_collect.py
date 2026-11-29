@@ -12,6 +12,26 @@ import test_alma9_ovs_witness as samples
 
 
 class AlmaOVSCollectorTests(unittest.TestCase):
+    def test_service_identity_accepts_only_the_exact_private_alma_unit(self):
+        props = {**collect.UNIT_PROPERTIES, "MainPID": "24", "InvocationID": "a" * 32}
+        nonce = "b" * 32
+        interpreter = "/usr/bin/python3.9"
+        unit = collect.fixture.unit_text(interpreter, nonce, confined_alma=True).encode("ascii")
+        argv = tuple(arg.encode("ascii") for arg in (interpreter, "-I", "-B", str(collect.fixture.SCRIPT), "serve", "--nonce", nonce))
+        result = SimpleNamespace(stdout="".join(f"{key}={value}\n" for key, value in props.items()).encode("ascii"))
+        with (patch.object(collect.lifecycle, "run", return_value=result), patch.object(collect.fixture, "regular", return_value=True),
+              patch.object(collect, "proc_dir", return_value=nullcontext(7)), patch.object(collect, "proc_cgroup"),
+              patch.object(collect, "proc_stat", return_value=(1, 45)), patch.object(collect, "proc_argv", return_value=argv),
+              patch.object(collect.os, "stat", return_value=SimpleNamespace(st_dev=1, st_ino=101)),
+              patch.object(collect, "read_bytes", return_value=unit) as read):
+            self.assertEqual(collect.service_identity(nonce), (24, 45, "a" * 32, (1, 101)))
+            read.return_value = unit.replace(b"NoNewPrivileges=no\n", b"NoNewPrivileges=yes\n")
+            with self.assertRaisesRegex(ValueError, "root-owned service file differs"):
+                collect.service_identity(nonce)
+            result.stdout = result.stdout.replace(b"ProtectSystem=strict\n", b"ProtectSystem=no\n")
+            with self.assertRaisesRegex(ValueError, "unverified active private OVS unit"):
+                collect.service_identity(nonce)
+
     def test_mountinfo_requires_the_effective_runtime_tmpfs(self):
         info = b"1 0 8:1 / / rw - ext4 /dev/root rw\n2 1 0:21 / /run rw - tmpfs tmpfs rw\n"
         target = "/run/ovs-webui-package-ci/ovs"

@@ -50,11 +50,11 @@ class QEMULifecycleTests(unittest.TestCase):
                                                                        b"Authenticated to partial using \"publickey\".")
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(runner, "guest", side_effect=[result, timed_out]) as guest, patch.object(runner.time, "sleep"), \
-                patch.object(runner.time, "monotonic", side_effect=[0, 1, 2, 22, 23, 24, 25, 25]), \
+                patch.object(runner.time, "monotonic", side_effect=[0, 1, 2, 67, 68, 69, 70, 70]), \
                 self.assertRaises(RuntimeError) as error:
-            args = SimpleNamespace(distribution="ubuntu", release="24.04", arch="arm64", boot_timeout=25, guest_python="python3")
+            args = SimpleNamespace(distribution="ubuntu", release="24.04", arch="arm64", boot_timeout=70, guest_python="python3")
             runner.wait_guest(SimpleNamespace(poll=lambda: None), Path(directory), private, args, "ignored")
-        self.assertEqual([call.kwargs["timeout"] for call in guest.call_args_list], [20, 1])
+        self.assertEqual([call.kwargs["timeout"] for call in guest.call_args_list], [65, 1])
         self.assertTrue(all(call.kwargs["readiness"] for call in guest.call_args_list))
         self.assertTrue(all(call.args[2][-1] == "private-ssh-socket" for call in guest.call_args_list))
         self.assertIn("ssh-progress=newkeys-received", str(error.exception))
@@ -440,6 +440,7 @@ class QEMULifecycleTests(unittest.TestCase):
                 self_banner = Mock(return_value=banner)
                 with (patch.dict(probe, {"time": clock, "signal": SimpleNamespace(alarm=Mock()), "emit_console": messages.append,
                                          "require_seed_keys": Mock(side_effect=key_error), "private_config": Mock(return_value=expected_path),
+                                         "prepare_private_pam": Mock(),
                                          "private_ssh_listening": Mock(return_value=listener), "inspect_local_banner": self_banner}),
                       patch.object(subprocess, "Popen", launcher),
                       patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=config_status)) as validate):
@@ -448,10 +449,55 @@ class QEMULifecycleTests(unittest.TestCase):
                 if not key_error:
                     self.assertEqual(validate.call_args.args[0], ["/usr/sbin/sshd", "-t", "-f", expected_path])
                 if b"private-sshd-listening" in expected:
-                    self.assertEqual(launcher.call_args.args[0], ["/usr/sbin/sshd", "-D", "-e", "-f", expected_path])
+                    self.assertEqual(launcher.call_args.args[0], ["/usr/bin/unshare", "--mount", "--propagation", "private", "--",
+                                                                  "/usr/bin/python3", "-I", "-B", "-c", runner.GUEST_NOBLE_ARM64_PAM_EXEC])
                     self.assertEqual(self_banner.call_count, 1 if banner else 3)
                 else:
                     self_banner.assert_not_called()
+
+    def test_noble_private_pam_retains_auth_account_and_required_session_lines(self):
+        probe = {"__name__": "test_probe"}
+        exec(runner.GUEST_NOBLE_ARM64_SSH_FIXTURE, probe)
+        prune = probe["private_pam_profile"]
+        required = (b"# unchanged comments\n@include common-auth\n@include common-account\n@include common-session\n"
+                    b"account required pam_nologin.so\nsession required pam_loginuid.so\nsession required pam_limits.so\n")
+        first = b"session    optional pam_motd.so motd=/run/motd.dynamic\n"
+        second = b"session\toptional\tpam_motd.so noupdate\n"
+        self.assertEqual(prune("sshd", required + first + second), required)
+        with self.assertRaisesRegex(RuntimeError, "callbacks differ"):
+            prune("sshd", required + first.replace(b"optional", b"required") + second)
+        with self.assertRaisesRegex(RuntimeError, "includes differ"):
+            prune("sshd", required.replace(b"@include common-auth\n", b"") + first + second)
+        session = b"session [default=1] pam_permit.so\nsession requisite pam_deny.so\nsession required pam_unix.so\n"
+        self.assertEqual(prune("common-session", session + b"session optional pam_systemd.so\n"), session)
+        with self.assertRaisesRegex(RuntimeError, "callbacks differ"):
+            prune("common-session", session + b"session optional pam_systemd.so debug\n")
+
+    def test_private_pam_copy_cannot_mount_in_default_namespace_or_start_writable(self):
+        probe = {"__name__": "test_probe"}
+        exec(runner.GUEST_NOBLE_ARM64_PAM_EXEC, probe)
+        for shared, read_only in ((True, True), (False, False), (False, True)):
+            messages = []
+            def same_file(first, _second):
+                return shared if first == "/proc/self/ns/mnt" else True
+            os_api = SimpleNamespace(geteuid=lambda: 0, path=SimpleNamespace(samefile=same_file), ST_RDONLY=1,
+                                     statvfs=lambda _path: SimpleNamespace(f_flag=int(read_only)), execv=Mock())
+            with patch.dict(probe, {"os": os_api, "emit_console": messages.append}), patch.object(subprocess, "run") as mount:
+                status = probe["run_bound_sshd"]()
+            if shared or not read_only:
+                self.assertEqual(status, 1)
+                self.assertEqual(messages, [runner.BOOT_CONSOLE_PREFIX + b"private-sshd-pam-mount-failed"])
+                os_api.execv.assert_not_called()
+                self.assertEqual(mount.call_count, 0 if shared else 2)
+            else:
+                self.assertEqual(mount.call_count, 4)
+                self.assertEqual(messages, [runner.BOOT_CONSOLE_PREFIX + b"private-sshd-pam-isolated"])
+                self.assertEqual(mount.call_args_list[0].args[0], ["/usr/bin/mount", "--bind", "--",
+                                                                runner.NOBLE_ARM64_SSH_RUNTIME + "/pam-sshd", "/etc/pam.d/sshd"])
+                self.assertEqual(mount.call_args.args[0], ["/usr/bin/mount", "-o", "remount,bind,ro", "--",
+                                                           "/etc/pam.d/common-session"])
+                os_api.execv.assert_called_once_with("/usr/sbin/sshd", ["/usr/sbin/sshd", "-D", "-e", "-f",
+                                                                       runner.NOBLE_ARM64_SSH_CONFIG_PATH])
 
     def test_private_ssh_listener_requires_active_exact_ipv4_and_excludes_other_binds(self):
         namespace = {}
@@ -538,6 +584,10 @@ class QEMULifecycleTests(unittest.TestCase):
         self.assertEqual(runner.guest_failure("start-ovs-fixture", log),
                          "guest action start-ovs-fixture failed "
                          "(last stage: ovs-fixture-db-listening, category: fixture-tool-loader-abi)")
+        domains = (b"package fixture category: fixture-selinux-domain-init-to-init\n"
+                   b"package fixture category: fixture-selinux-domain-private-to-init\n")
+        self.assertEqual(runner.guest_failure("start-ovs-fixture", domains), "guest action start-ovs-fixture failed "
+                         "(last stage: unreported, category: fixture-selinux-domain-init-to-init)")
         self.assertEqual(runner.guest_failure("exercise", b"package fixture stage: prior-artifact-verified\n"),
                          "guest action exercise failed (last stage: prior-artifact-verified)")
         apt_log = (b"package fixture stage: prior-install-started\n"
