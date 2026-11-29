@@ -29,6 +29,7 @@ DISTRO = {"ubuntu": ("24.04", "deb"), "debian": ("13", "deb"), "rocky": ("9", "r
 REPO = Path(__file__).resolve().parents[2]
 GUEST_ROOT = "/var/lib/ovs-webui-package-ci"
 GUEST_HARNESS = GUEST_ROOT + "/launcher/tests/packaging/lifecycle_vm.py"
+GUEST_SCHEMA_CHECKER = GUEST_ROOT + "/artifacts/sqlite-snapshot-check"
 GUEST_OVS = GUEST_ROOT + "/launcher/tests/packaging/provision_dummy_ovs.py"
 GUEST_OFFLINE_OVS = GUEST_ROOT + "/launcher/tests/packaging/ubuntu_ovs_debs.py"
 HASH = re.compile(r"[a-f0-9]{64}")
@@ -79,6 +80,7 @@ GUEST_EXERCISE_STAGES = (
     "prior-apt-removal-disabled", "prior-apt-lock-unavailable", "prior-apt-dependency-error",
     "prior-apt-local-access-error", "prior-apt-dpkg-error", "prior-apt-archives-unavailable",
     "prior-apt-timeout", "prior-apt-exec-error", "prior-apt-failed",
+    "schema-checker-verified", "pre-upgrade-services-stopped", "pre-upgrade-pair-snapshotted",
     "schema-services-stopping", "schema-services-stop-timeout", "schema-services-stopped",
     "schema-manager-source-verified", "schema-manager-sidecars-clear", "schema-manager-snapshot-verified",
     "schema-manager-read-verified", "schema-prior-probe-ready", "schema-prior-probe-version-verified",
@@ -365,11 +367,18 @@ def command(args, work, *, timeout=30, stdin=None, check=True):
 def qemu_arguments(arch, port, firmware, *, distribution=None):
     require(1024 <= port <= 65535 and (arch != "arm64" or firmware), "invalid QEMU port or missing arm64 firmware")
     binary, machine = ARCH[arch]
-    args = [binary, "-machine", machine, "-accel", "tcg,thread=multi", "-cpu", "max", "-smp", "2", "-m", "3072",
+    if (distribution, arch) == ("ubuntu", "arm64"):
+        # Use the ARM virt machine's MMIO NIC and a single emulated CPU for this guest.
+        accelerator, cpu_count = "tcg,thread=single", "1"
+        nic = f"virtio-net-device,netdev=ssh,mac={GUEST_NETWORK_MAC}"
+    else:
+        accelerator, cpu_count = "tcg,thread=multi", "2"
+        nic = f"virtio-net-pci,netdev=ssh,romfile=,mac={GUEST_NETWORK_MAC}"
+    args = [binary, "-machine", machine, "-accel", accelerator, "-cpu", "max", "-smp", cpu_count, "-m", "3072",
             "-nodefaults", "-no-user-config", "-display", "none", "-monitor", "none", "-serial", "file:serial.log",
             "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
             "-netdev", f"user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:{port}-{GUEST_SSH_IP}:22",
-            "-device", f"virtio-net-pci,netdev=ssh,romfile=,mac={GUEST_NETWORK_MAC}",
+            "-device", nic,
             "-drive", "if=none,id=disk,file=overlay.qcow2,format=qcow2",
             "-device", "virtio-blk-pci,drive=disk,bootindex=1",
             "-drive", "if=none,id=seed,file=seed.iso,format=raw,readonly=on",
@@ -701,7 +710,7 @@ def start_package_fixture(work, port, interpreter, nonce):
           action="start-ovs-fixture", timeout=110)
 
 
-def exercise_installed_packages(work, port, args, nonce, before):
+def exercise_installed_packages(work, port, args, nonce, before, *, schema_checker_sha256=None):
     interpreter = args.guest_python
     prior = GUEST_ROOT + "/artifacts/prior." + args.format
     candidate = GUEST_ROOT + "/artifacts/candidate." + args.format
@@ -712,6 +721,9 @@ def exercise_installed_packages(work, port, args, nonce, before):
                           "--prior-sha256", args.prior_sha256, "--candidate", candidate, "--candidate-sha256", args.candidate_sha256]
     if args.verify_post_upgrade_recovery:
         operation.append("--verify-post-upgrade-recovery")
+    if schema_checker_sha256 is not None:
+        require(args.distribution == "almalinux" and HASH.fullmatch(schema_checker_sha256), "unreviewed guest SQLite checker")
+        operation.extend(("--sqlite-checker-sha256", schema_checker_sha256))
     report = json.loads(guest(work, port, operation, action="exercise", timeout=900).stdout)
     require(report.get("boot_id_before") == before["boot_id"], "exercise boot evidence differs")
     verify_upgrade_recovery_report(args, report)

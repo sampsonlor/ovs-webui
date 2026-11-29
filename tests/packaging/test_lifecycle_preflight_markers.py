@@ -38,7 +38,7 @@ class LifecyclePreflightMarkers(unittest.TestCase):
         packages = ({"version": "0.1.0", "sha256": "1" * 64}, {"version": "0.1.1", "sha256": "2" * 64})
         with patch.object(sys, "argv", self.argv), redirect_stderr(stderr), redirect_stdout(stdout), \
                 patch.dict(sys.modules, {"pwd": ModuleType("pwd")}), \
-                patch.object(lifecycle, "guard", return_value=("deb", "amd64", {})), \
+                patch.object(lifecycle, "guard", return_value=("deb", "amd64", {"distribution": "ubuntu", "release": "24.04"})), \
                 patch.object(lifecycle, "require_clean_application"), \
                 patch.object(lifecycle, "approved_package", side_effect=Path), \
                 patch.object(lifecycle, "inspect_package", side_effect=packages), \
@@ -93,6 +93,19 @@ class LifecyclePreflightMarkers(unittest.TestCase):
             lifecycle.snapshot_stopped_database(source, Path("test-dest.db"), progress=stages.append)
         read.assert_not_called()
         self.assertEqual(stages, ["schema-manager-source-verified"])
+
+    def test_native_sqlite_reader_accepts_only_one_positive_version_from_success(self):
+        checker, snapshot = Path("/fixture/sqlite-check"), Path("/fixture/manager.db")
+        outcomes = [(0, b"7\n", 7), (1, b"7\n", None), (0, b"0\n", None), (0, b"7\nextra\n", None)]
+        for status, output, version in outcomes:
+            with self.subTest(status=status, output=output), patch.object(
+                    lifecycle, "run", return_value=SimpleNamespace(returncode=status, stdout=output)) as run:
+                if version is None:
+                    with self.assertRaisesRegex(RuntimeError, "fixture SQLite snapshot check failed"):
+                        lifecycle.checked_fixture_schema(snapshot, checker)
+                else:
+                    self.assertEqual(lifecycle.checked_fixture_schema(snapshot, checker), version)
+                run.assert_called_once_with(checker, snapshot, check=False, timeout=25)
 
     def test_guard_reports_only_verified_boundaries_before_a_wrong_socket(self):
         stderr, stdout = io.StringIO(), io.StringIO()

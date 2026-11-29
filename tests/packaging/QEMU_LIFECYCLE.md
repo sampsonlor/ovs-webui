@@ -144,7 +144,11 @@ Each arm64 job reads `AAVMF_CODE.fd` and the pristine `AAVMF_VARS.fd` from
 the same archive-authenticated `qemu-efi-aarch64` package. The report
 records the package hash and separate hashes for both firmware files.
 The launcher gives QEMU a read-only code image and a writable private copy of
-the variable store. Both architectures use TCG. [Canonical ARM QEMU firmware layout](https://ubuntu.com/hardware/docs/boards/how-to/ubuntu_supported/qemu-arm64/)
+the variable store. Both architectures use TCG. The Ubuntu arm64 fixture
+runs a single emulated CPU and uses the ARM virt machine's virtio MMIO network
+device with the same loopback-only forwarding and pinned SSH checks.
+[Canonical ARM QEMU example](https://ubuntu.com/server/docs/virtualization-qemu/)
+· [Canonical ARM QEMU firmware layout](https://ubuntu.com/hardware/docs/boards/how-to/ubuntu_supported/qemu-arm64/)
 
 Each job retains a sanitized report as
 `ubuntu-24.04-<architecture>-<format>-pilot` or

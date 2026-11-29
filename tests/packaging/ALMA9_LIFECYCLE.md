@@ -103,6 +103,14 @@ Its per-architecture artifact is `alma-9.9-<arch>-tar-full-pilot`, with
 result recording `lifecycle.format: tar`. The existing `rpm_install`
 section records the native OVS dependency installation.
 
+The full Alma pilots also build a test-only SQLite reader from this checkout
+using the same Go driver as the daemons. Its digest is checked on upload and
+before execution. Stock AlmaLinux SQLite 3.34 cannot validate the daemons'
+`STRICT` schema. The reader checks only the closed fixture copies, with the
+same sidecar rejection, immutable read, `quick_check`, and migration version
+checks. The guest's SQLite installation and the application packages stay
+as provided.
+
 ## Observe the stock guest
 
 The separate **AlmaLinux stock VM preflight** workflow prepares the pinned

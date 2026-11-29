@@ -162,6 +162,10 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ env.CANDIDATE_COMMIT }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        if: env.PILOT_MODE != 'ovs-only'
+        with:
+          go-version-file: go.mod
       - name: Verify provenance and stage the signed native inputs
         shell: bash
         timeout-minutes: 15
@@ -191,7 +195,11 @@ jobs:
           opts=()
           case "$PILOT_MODE" in
             ovs-only) opts=(--ovs-only) ;;
-            full|full-tar) ;;
+            full|full-tar)
+              checker="$RUNNER_TEMP/alma-sqlite-snapshot-check"
+              CGO_ENABLED=0 GOOS=linux GOARCH="$PILOT_ARCH" GOWORK=off \
+                go build -mod=readonly -trimpath -o "$checker" ./tests/packaging/sqlite_snapshot_check
+              opts=(--sqlite-checker "$checker") ;;
             *) exit 1 ;;
           esac
           python3 -B tests/packaging/alma9_rpm_pilot.py --arch "$PILOT_ARCH" --candidate "$CANDIDATE_COMMIT" \

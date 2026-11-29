@@ -33,6 +33,8 @@ from guest_os_release import read_guest_os_release
 
 ROOT = Path("/var/lib/ovs-webui-package-ci")
 OFFLINE_OVS = ROOT / "offline-ovs"
+SCHEMA_CHECKER = ROOT / "artifacts/sqlite-snapshot-check"
+MAX_SCHEMA_CHECKER = 32 << 20
 MARKER = Path("/etc/ovs-webui-package-ci.json")
 CONFIG = Path("/etc/ovs-webui")
 DATABASES = Path("/var/lib/ovs-webui")
@@ -68,6 +70,7 @@ EXERCISE_PREFLIGHT_STAGES = frozenset({
     "prior-apt-removal-disabled", "prior-apt-lock-unavailable", "prior-apt-dependency-error",
     "prior-apt-local-access-error", "prior-apt-dpkg-error", "prior-apt-archives-unavailable",
     "prior-apt-timeout", "prior-apt-exec-error", "prior-apt-failed",
+    "schema-checker-verified", "pre-upgrade-services-stopped", "pre-upgrade-pair-snapshotted",
     "schema-services-stopping", "schema-services-stop-timeout", "schema-services-stopped",
     "schema-manager-source-verified", "schema-manager-sidecars-clear", "schema-manager-snapshot-verified",
     "schema-manager-read-verified", "schema-prior-probe-ready", "schema-prior-probe-version-verified",
@@ -491,7 +494,24 @@ def snapshot_stopped_database(source, destination, *, progress=None):
     return checksum
 
 
-def checked_fixture_schema(path):
+def prepare_schema_checker(expected):
+    require(re.fullmatch(r"[0-9a-f]{64}", expected), "invalid fixture SQLite checker digest")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    with os.fdopen(os.open(SCHEMA_CHECKER, flags), "rb") as checker:
+        info = os.fstat(checker.fileno())
+        require(stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid, info.st_nlink, stat.S_IMODE(info.st_mode)) == (0, 0, 1, 0o600) and
+                0 < info.st_size <= MAX_SCHEMA_CHECKER, "untrusted fixture SQLite checker")
+        content = checker.read(MAX_SCHEMA_CHECKER + 1)
+        require(len(content) == info.st_size and digest(content) == expected, "fixture SQLite checker digest differs")
+        os.fchmod(checker.fileno(), 0o700)
+    return SCHEMA_CHECKER
+
+
+def checked_fixture_schema(path, checker=None):
+    if checker is not None:
+        result = run(checker, path, check=False, timeout=25)
+        require(result.returncode == 0 and re.fullmatch(rb"[1-9][0-9]{0,18}\n", result.stdout), "fixture SQLite snapshot check failed")
+        return int(result.stdout)
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as connection:
         require(connection.execute("PRAGMA quick_check").fetchall() == [("ok",)], "fixture database check failed")
         (version,) = connection.execute("SELECT max(version) FROM schema_migrations").fetchone()
@@ -499,10 +519,10 @@ def checked_fixture_schema(path):
     return version
 
 
-def verify_prior_manager_schema(prior, current, previous_schema, directory):
+def verify_prior_manager_schema(prior, current, previous_schema, directory, checker=None):
     checksum = snapshot_stopped_database(current, directory / "manager.db", progress=exercise_stage)
     exercise_stage("schema-manager-snapshot-verified")
-    current_schema = checked_fixture_schema(directory / "manager.db")
+    current_schema = checked_fixture_schema(directory / "manager.db", checker)
     exercise_stage("schema-manager-read-verified")
     require(current_schema >= previous_schema, "upgrade regressed the manager schema")
     if current_schema == previous_schema:
@@ -752,6 +772,12 @@ def exercise(args, arch, host):
     import pwd
 
     state = ROOT / args.nonce
+    checker = None
+    alma_pilot = (host["distribution"], host["release"]) == ("almalinux", "9.9")
+    require(alma_pilot == (args.sqlite_checker_sha256 is not None), "fixture SQLite checker must match the reviewed Alma pilot")
+    if alma_pilot:
+        checker = prepare_schema_checker(args.sqlite_checker_sha256)
+        exercise_stage("schema-checker-verified")
     require_clean_application(state)
     exercise_stage("clean-guest-verified")
     kind = args.format
@@ -797,6 +823,7 @@ def exercise(args, arch, host):
         checkpoint("operator-bootstrap-verified", witness)
 
         run("systemctl", "stop", *reversed(UNITS))
+        exercise_stage("pre-upgrade-services-stopped")
         archive = state / "prior-data"
         archive.mkdir(mode=0o700)
         prior_hashes = {}
@@ -804,8 +831,9 @@ def exercise(args, arch, host):
         for source in stopped_data:
             image = archive / Path(source).name
             prior_hashes[image] = snapshot_stopped_database(Path(source), image)
-            checked_fixture_schema(image)
-        prior_schema = checked_fixture_schema(archive / "manager.db")
+        exercise_stage("pre-upgrade-pair-snapshotted")
+        versions = {image.name: checked_fixture_schema(image, checker) for image in prior_hashes}
+        prior_schema = versions["manager.db"]
         checkpoint("pre-upgrade-pair-verified", witness)
         if args.verify_post_upgrade_recovery:
             write_json(state / "upgrade-worker-intent.json", upgrade_intent(candidate))
@@ -838,7 +866,7 @@ def exercise(args, arch, host):
         compatibility = state / "compatibility-probe"
         compatibility.mkdir(mode=0o700)
         report["manager_schema_compatibility"] = verify_prior_manager_schema(
-            prior, DATABASES / "manager/manager.db", prior_schema, compatibility)
+            prior, DATABASES / "manager/manager.db", prior_schema, compatibility, checker)
         require(all(file_identity(path) == [0, 0, 0o600, checksum] for path, checksum in prior_hashes.items()),
                 "package upgrade changed the sealed prior fixture copies")
         exercise_stage("schema-prior-pair-unchanged")
@@ -912,6 +940,7 @@ def main():
     lifecycle.add_argument("--prior-sha256", required=True)
     lifecycle.add_argument("--candidate", type=Path, required=True)
     lifecycle.add_argument("--candidate-sha256", required=True)
+    lifecycle.add_argument("--sqlite-checker-sha256", help="use the reviewed native checker for closed Alma fixture snapshots")
     lifecycle.add_argument("--verify-post-upgrade-recovery", action="store_true", help="exercise worker loss after a native Deb upgrade commits")
     worker = modes.add_parser("upgrade-worker", help="execute the single preauthorized upgrade inside the lifecycle fixture")
     worker.add_argument("--nonce", required=True)

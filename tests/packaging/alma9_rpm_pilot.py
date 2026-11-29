@@ -28,6 +28,7 @@ SELECTED_SCOPE = "signed-rpm-materialization-only"
 NATIVE_INSTALL_SCOPE = "alma-native-ovs-rpm-install-only"
 GUEST_INPUT = vm.GUEST_ROOT + "/artifacts/alma-rpms"
 GUEST_SCRIPTS = vm.GUEST_ROOT + "/launcher/tests/packaging"
+MAX_SCHEMA_CHECKER = 32 << 20
 GUEST_COLLECT = r'''
 import json, pathlib, sys
 from dataclasses import asdict
@@ -180,6 +181,7 @@ def stage_native_rpms(work, port, args, identity, nonce, directory, report, acqu
 def qualification(args):
     assets.require(args.format in ("rpm", "tar") and (not args.ovs_only or args.format == "rpm"),
                    "manual tar requires the full application lifecycle")
+    assets.require((args.sqlite_checker is None) == args.ovs_only, "only a full Alma lifecycle requires the native SQLite checker")
     host = platform.freedesktop_os_release()
     assets.require(sys.platform == "linux" and os.geteuid() != 0 and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
                    platform.machine() == assets.NATIVE_ARCH[args.arch] and
@@ -200,6 +202,13 @@ def qualification(args):
                        "native RPM pilot must start from the reviewed stock guest image")
         for slot, record in pair.items():
             vm.copy_verified(record["file"], work / slot, record["sha256"], vm.MAX_PACKAGE)
+        checker_sha256 = None
+        if args.sqlite_checker is not None:
+            checker = assets.read_asset(args.sqlite_checker, MAX_SCHEMA_CHECKER)
+            elf_machine = {"amd64": 62, "arm64": 183}[args.arch]
+            assets.require(checker[:6] == b"\x7fELF\x02\x01" and len(checker) >= 64 and
+                           int.from_bytes(checker[18:20], "little") == elf_machine, "fixture SQLite checker must be a native Linux ELF")
+            checker_sha256 = hashlib.sha256(checker).hexdigest()
         lifecycle = SimpleNamespace(
             arch=args.arch, distribution="almalinux", release=stock.RELEASE, format=args.format, boot_timeout=450,
             guest_python="python3", verify_post_upgrade_recovery=False, image_sha256=base["raw_sha256"],
@@ -223,7 +232,9 @@ def qualification(args):
                 reboot = vm.guest(work, port, ["systemctl", "--no-block", "reboot"], action="reboot", timeout=15, check=False)
                 assets.require(reboot.returncode in (0, 255), "could not reboot the isolated native OVS fixture")
             else:
-                prefix = vm.exercise_installed_packages(work, port, lifecycle, nonce, before)
+                vm.upload(work, port, lifecycle.guest_python, args.sqlite_checker, vm.GUEST_SCHEMA_CHECKER,
+                          MAX_SCHEMA_CHECKER, checker_sha256)
+                prefix = vm.exercise_installed_packages(work, port, lifecycle, nonce, before, schema_checker_sha256=checker_sha256)
             after = vm.wait_guest(process, work, port, lifecycle, nonce, previous=before)
             rebooted_ovs = collect_boot(work, port, lifecycle, after, nonce, acquisition, digests)
             witness = verify_reboot(initial_ovs, rebooted_ovs, digests)
@@ -247,6 +258,7 @@ def main():
     parser.add_argument("--acquisition-sha256", required=True)
     parser.add_argument("--format", choices=("rpm", "tar"), default="rpm")
     parser.add_argument("--ovs-only", action="store_true")
+    parser.add_argument("--sqlite-checker", type=Path, help="native Go checker built from this exact checkout for a full pilot")
     args = parser.parse_args()
     assets.require(re.fullmatch(r"[a-f0-9]{40}", args.evidence_commit) and assets.SHA256.fullmatch(args.acquisition_sha256),
                    "explicit RPM evidence identity required")

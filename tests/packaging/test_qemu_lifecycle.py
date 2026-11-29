@@ -218,11 +218,13 @@ class QEMULifecycleTests(unittest.TestCase):
             for distribution in runner.DISTRO:
                 with self.subTest(arch=arch, distribution=distribution):
                     args = runner.qemu_arguments(arch, 35487, firmware, distribution=distribution)
-                    if (arch, distribution) == ("amd64", "debian"):
+                    screen = (arch, distribution) == ("amd64", "debian")
+                    self.assertEqual("VGA" in args, screen)
+                    for flag, value in (("-display", "none"), ("-serial", "file:serial.log")):
+                        self.assertEqual(args[args.index(flag) + 1], value)
+                    if screen:
                         self.assertEqual(args, baseline + ["-device", "VGA"])
-                        for flag, value in (("-display", "none"), ("-serial", "file:serial.log")):
-                            self.assertEqual(args[args.index(flag) + 1], value)
-                    else:
+                    elif (arch, distribution) != ("arm64", "ubuntu"):
                         self.assertEqual(args, baseline)
 
     def test_startup_classification_discards_truncated_line_preceding_tail(self):
@@ -301,6 +303,18 @@ class QEMULifecycleTests(unittest.TestCase):
             runner.qemu_arguments("arm64", 35487, False)
         with self.assertRaises(RuntimeError):
             runner.qemu_arguments("amd64", 22, False)
+
+    def test_noble_arm64_uses_mmio_network_and_single_cpu_with_the_same_isolation(self):
+        baseline = runner.qemu_arguments("arm64", 35487, True, distribution="debian")
+        noble = runner.qemu_arguments("arm64", 35487, True, distribution="ubuntu")
+        self.assertEqual(len(noble), len(baseline))
+        self.assertEqual([(a, b) for a, b in zip(baseline, noble) if a != b], [
+            ("tcg,thread=multi", "tcg,thread=single"),
+            ("2", "1"),
+            ("virtio-net-pci,netdev=ssh,romfile=,mac=52:54:00:12:34:56",
+             "virtio-net-device,netdev=ssh,mac=52:54:00:12:34:56"),
+        ])
+        self.assertIn("user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:35487-10.0.2.15:22", noble)
 
     def test_seed_pins_fresh_server_key_and_restricts_client(self):
         with tempfile.TemporaryDirectory() as directory:
