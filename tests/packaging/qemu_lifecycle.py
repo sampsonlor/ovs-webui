@@ -111,7 +111,7 @@ GUEST_OVS_FAILURE_MARKERS = {f"package fixture category: {category}".encode("asc
 )}
 READINESS_MARKERS = {f"package fixture readiness: {stage}".encode("ascii"): stage for stage in (
     "root-user", "seeded-hostname", "systemd-pid1", "vm-detection", "container-exclusion", "reboot-fixture",
-    "guest-os-release", "private-ssh-listener", "machine-identity", "guest-identity-report")}
+    "guest-os-release", "private-ssh-listener", "machine-identity", "guest-identity-report", "guest-identity-flushed")}
 SSH_READINESS_ERRORS = (
     ("ssh-host-key", (b"host key verification failed", b"remote host identification has changed", b"no matching host key type")),
     ("ssh-kex-no-agreement", (b"no matching key exchange method found",)),
@@ -128,6 +128,7 @@ SSH_READINESS_PHASES = tuple((phase, re.compile(pattern)) for phase, pattern in 
     ("newkeys-received", rb"debug1: SSH2_MSG_NEWKEYS received"),
     ("public-key-authenticated", rb'Authenticated to [^\r\n]{1,256} using "publickey"\.'),
     ("remote-command-request", rb"debug1: Sending command: [^\r\n]{1,4096}"),
+    ("remote-exit-status", rb"debug1: Exit status (?:-1|[0-9]{1,3})"),
 ))
 SERIAL_READINESS_MARKERS = (
     ("kernel-panic", (b"kernel panic - not syncing",)),
@@ -148,7 +149,8 @@ BOOT_CONSOLE_MARKERS = {
                   "ipv4-present", "ipv4-absent", "ipv4-unknown", "port22-listening", "port22-closed",
                   "port22-unknown", "ed25519-key-present", "ed25519-key-absent", "ed25519-key-unknown",
                   "private-sshd-keys-unavailable", "private-sshd-config-invalid", "private-sshd-exec-failed",
-                  "private-sshd-config-verified", "private-sshd-start-failed", "private-sshd-listening", "private-ssh-banner-present",
+                  "private-sshd-config-verified", "private-sshd-unit-start-failed", "private-sshd-unit-accepted",
+                  "private-sshd-start-failed", "private-sshd-listening", "private-ssh-banner-present",
                   "private-ssh-banner-unavailable", "private-sshd-pam-profile-invalid", "private-sshd-pam-mount-failed",
                   "private-sshd-pam-isolated")
 }
@@ -247,6 +249,7 @@ if __name__ == "__main__":
 
 GUEST_SEED_CONSOLE = seed_console_program()
 NOBLE_ARM64_SSH_RUNTIME = "/run/ovs-webui-package-ssh"
+NOBLE_ARM64_SSH_UNIT = "ovs-webui-package-ssh.service"
 NOBLE_ARM64_SSH_CONFIG_PATH = NOBLE_ARM64_SSH_RUNTIME + "/sshd_config"
 NOBLE_ARM64_HOST_KEY = "/etc/ssh/ssh_host_ed25519_key"
 NOBLE_ARM64_AUTHORIZED_KEYS = "/root/.ssh/authorized_keys"
@@ -311,13 +314,23 @@ PermitUserEnvironment no
 LoginGraceTime 10
 """
 GUEST_PRIVATE_SSH_CHECK = f"""
-import subprocess
+import os, re, subprocess
 
 def private_ssh_listening():
     sockets = subprocess.run(["/usr/bin/ss", "-H", "-lnt", "sport = :{NOBLE_ARM64_SSH_PORT}"],
                              capture_output=True, check=True, timeout=3)
     rows = [line.split() for line in sockets.stdout.splitlines()]
     return len(rows) == 1 and len(rows[0]) >= 5 and rows[0][3] == {f'{GUEST_SSH_IP}:{NOBLE_ARM64_SSH_PORT}'.encode('ascii')!r}
+
+def private_sshd_running():
+    try:
+        result = subprocess.run(["/usr/bin/systemctl", "show", "--property=MainPID", "--value", {NOBLE_ARM64_SSH_UNIT!r}],
+                                capture_output=True, check=True, timeout=5)
+        pid = result.stdout.strip()
+        return bool(re.fullmatch(rb"[1-9][0-9]{{0,9}}", pid) and int(pid) > 1 and
+                    os.path.samefile("/proc/" + pid.decode("ascii") + "/exe", "/usr/sbin/sshd"))
+    except (OSError, subprocess.SubprocessError):
+        return False
 """
 GUEST_NOBLE_ARM64_SSH_FIXTURE = GUEST_SNAPSHOT_PROBES + GUEST_PRIVATE_SSH_CHECK + f"""
 import socket
@@ -418,7 +431,7 @@ def inspect_local_banner():
         return False
 
 def start_private_sshd(expected_key):
-    signal.alarm(40)
+    signal.alarm(85)
     key_deadline = time.monotonic() + 8
     while True:
         try:
@@ -453,30 +466,39 @@ def start_private_sshd(expected_key):
     except (OSError, RuntimeError):
         emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-pam-profile-invalid")
         return
+    # Have PID 1 own the listener and its sessions independently of cloud-init's bootcmd cgroup.
+    launch = [
+        "/usr/bin/systemd-run", "--quiet", "--no-ask-password", "--expand-environment=no",
+        "--unit=" + {NOBLE_ARM64_SSH_UNIT!r}, "--service-type=exec", "--property=TimeoutStartSec=20s",
+        "--property=RuntimeMaxSec=90min", "--property=StandardInput=null", "--property=StandardOutput=null",
+        "--property=StandardError=journal", "--setenv=LC_ALL=C", "--",
+        "/usr/bin/unshare", "--mount", "--propagation", "private", "--", "/usr/bin/python3",
+        "-I", "-B", "-c", {GUEST_NOBLE_ARM64_PAM_EXEC!r},
+    ]
     try:
-        daemon = subprocess.Popen(["/usr/bin/unshare", "--mount", "--propagation", "private", "--", "/usr/bin/python3",
-                                   "-I", "-B", "-c", {GUEST_NOBLE_ARM64_PAM_EXEC!r}],
-                                  start_new_session=True, close_fds=True,
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment)
+        subprocess.run(launch, capture_output=True, env=environment, timeout=23, check=True)
     except OSError:
         emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-exec-failed")
         return
+    except subprocess.SubprocessError:
+        emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-unit-start-failed")
+        return
+    emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-unit-accepted")
     listening = False
-    deadline = time.monotonic() + 7
-    while daemon.poll() is None and time.monotonic() < deadline:
+    deadline = time.monotonic() + 27
+    while time.monotonic() < deadline:
         try:
-            listening = private_ssh_listening()
+            listening = private_sshd_running() and private_ssh_listening()
         except (OSError, subprocess.SubprocessError):
             break
         if listening:
             break
         time.sleep(0.2)
-    alive = listening and daemon.poll() is None
-    emit_console({BOOT_CONSOLE_PREFIX!r} + (b"private-sshd-listening" if alive else b"private-sshd-start-failed"))
+    emit_console({BOOT_CONSOLE_PREFIX!r} + (b"private-sshd-listening" if listening else b"private-sshd-start-failed"))
     valid = False
-    if alive:
+    if listening:
         for attempt in range(3):
-            if daemon.poll() is not None:
+            if not private_sshd_running():
                 break
             if inspect_local_banner():
                 valid = True
@@ -523,14 +545,15 @@ distro = read_guest_os_release()
 if len(sys.argv) == 4 and sys.argv[3] == 'private-ssh-socket':
     stage('private-ssh-listener')
     assert (distro['ID'], distro['VERSION_ID'], platform.machine()) == ('ubuntu', '24.04', 'aarch64')
-    assert private_ssh_listening()
+    assert private_sshd_running() and private_ssh_listening()
 stage('machine-identity')
 machine = Path('/etc/machine-id').read_text().strip()
 assert re.fullmatch('[0-9a-f]{32}', machine) and machine != '0' * 32
 stage('guest-identity-report')
 print(json.dumps(dict(machine_id=machine, boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
     hostname=hostname, distribution=distro['ID'], release=distro['VERSION_ID'],
-    arch={'x86_64':'amd64','aarch64':'arm64'}[platform.machine()])))
+    arch={'x86_64':'amd64','aarch64':'arm64'}[platform.machine()])), flush=True)
+stage('guest-identity-flushed')
 """
 
 GUEST_PREPARE = r"""

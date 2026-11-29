@@ -36,12 +36,31 @@ class DummyOVSFixtureTests(unittest.TestCase):
         self.assertIn(f"ExecStart=/usr/bin/python3.11 -I -B {fixture.SCRIPT} serve --nonce ", unit)
         self.assertIn(f"ExecStartPost=/usr/bin/python3.11 -I -B {fixture.SCRIPT} ready --nonce ", unit)
         alma_unit = fixture.unit_text("/usr/bin/python3.11", "a" * 32, confined_alma=True)
-        self.assertEqual(alma_unit, unit.replace("NoNewPrivileges=yes\n", "NoNewPrivileges=no\n"))
+        self.assertIn("NoNewPrivileges=yes\n", alma_unit)
+        self.assertIn(f"ExecStart=/usr/bin/python3.11 -I -B {fixture.SCRIPT} alma-anchor --nonce ", alma_unit)
+        self.assertIn(f"ExecStartPost=/usr/bin/python3.11 -I -B {fixture.SCRIPT} alma-prepared --nonce ", alma_unit)
+        self.assertNotIn("Before=ovs-mgrd.service", alma_unit)
         for bad in ("/tmp/python3", "/usr/bin/python3 --unsafe", "python3"):
             with self.assertRaises(RuntimeError):
                 fixture.unit_text(bad, "a" * 32)
         with self.assertRaises(RuntimeError):
             fixture.unit_text("/usr/bin/python3", "a" * 32 + "\nExecStart=")
+
+    def test_alma_native_services_execute_exact_signed_paths_after_shared_anchor(self):
+        for args, dependency, proof in zip(fixture.daemon_commands(), (fixture.ALMA_ANCHOR_UNIT, fixture.ALMA_DB_UNIT),
+                                           ("alma-db-ready", "alma-qualify")):
+            unit = fixture.alma_daemon_unit(args[0], "/usr/bin/python3.9", "a" * 32)
+            self.assertIn("ExecStart=/usr/sbin/" + " ".join(args) + "\n", unit)
+            self.assertIn(f"After={dependency}\n", unit)
+            self.assertIn(f"BindsTo={dependency}\n", unit)
+            self.assertIn(f"JoinsNamespaceOf={fixture.ALMA_ANCHOR_UNIT}\n", unit)
+            self.assertIn("PrivateNetwork=yes\nNoNewPrivileges=no\nPrivateTmp=yes\n", unit)
+            self.assertIn(f"ExecStartPost=/usr/bin/python3.9 -I -B {fixture.SCRIPT} {proof} --nonce ", unit)
+            self.assertIn(f"ReadWritePaths={fixture.DATABASE.parent} {fixture.RUN}\n", unit)
+            self.assertNotIn("/run/openvswitch", unit)
+            self.assertNotIn("SELinuxContext", unit)
+        with self.assertRaises(RuntimeError):
+            fixture.alma_daemon_unit("ovs-ctl", "/usr/bin/python3.9", "a" * 32)
 
     def test_daemons_and_topology_are_fixed_to_private_ovs(self):
         database, switch = fixture.daemon_commands()
@@ -112,37 +131,34 @@ class DummyOVSFixtureTests(unittest.TestCase):
         setxattr.assert_called_once_with(7, "security.selinux", updated + b"\0")
         close.assert_called_once_with(7)
 
-    def test_alma_process_requires_native_private_child_with_confined_selinux_type(self):
-        executable = Path("/usr/sbin/ovs-vswitchd")
-        child = Mock(pid=24, poll=Mock(return_value=None))
-        for expected, context in ((True, b"system_u:system_r:openvswitch_t:s0\n"),
-                                  (False, b"system_u:system_r:init_t:s0\n")):
-            captured = io.StringIO()
-            with redirect_stderr(captured), patch.object(Path, "open", side_effect=lambda *_: io.BytesIO(context)), \
-                    patch.object(fixture.os.path, "samefile", return_value=True) as matches:
-                if expected:
-                    fixture.require_alma_child(child, executable)
-                else:
-                    with self.assertRaisesRegex(RuntimeError, "did not enter its SELinux domain"):
-                        fixture.require_alma_child(child, executable)
-            self.assertEqual(matches.call_args_list[0].args, (Path("/proc/24/exe"), executable))
-            self.assertEqual(matches.call_args_list[1].args, (Path("/proc/24/ns/net"), "/proc/self/ns/net"))
-            diagnostic = "" if expected else fixture.CATEGORY_PREFIX + "fixture-selinux-domain-init-to-init\n"
-            self.assertEqual(captured.getvalue(), diagnostic)
-        journal = json.dumps({"MESSAGE": fixture.CATEGORY_PREFIX + "fixture-selinux-domain-initrc-to-init"}).encode()
-        self.assertEqual(fixture.unit_journal_evidence(journal), (None, "fixture-selinux-domain-initrc-to-init"))
-
-    def test_alma_child_failures_distinguish_exit_identity_and_domain_reads(self):
-        executable = Path("/usr/sbin/ovs-vswitchd")
-        for status, matches, category in ((9, True, "fixture-selinux-child-exited"),
-                                          (None, False, "fixture-selinux-child-identity"),
-                                          (None, True, "fixture-selinux-child-domain-unavailable")):
-            captured = io.StringIO()
-            with redirect_stderr(captured), patch.object(fixture.os.path, "samefile", return_value=matches), \
-                    patch.object(fixture, "alma_process_domain", side_effect=PermissionError("/private/proc")):
-                with self.assertRaises((OSError, RuntimeError)):
-                    fixture.require_alma_child(Mock(pid=24, poll=Mock(return_value=status)), executable)
-            self.assertEqual(captured.getvalue(), fixture.CATEGORY_PREFIX + category + "\n")
+    def test_alma_process_requires_own_unit_exact_exe_namespace_and_confined_domain(self):
+        name = "ovs-vswitchd"
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            (runtime / "switch.pid").write_bytes(b"24\n")
+            for fields, main_pid, namespace, marker in (
+                    (b"openvswitch_t", b"24", True, ""),
+                    (b"unconfined_service_t", b"24", True, "fixture-selinux-domain-init-to-unconfined-service"),
+                    (b"openvswitch_t", b"25", True, "fixture-selinux-child-identity"),
+                    (b"openvswitch_t", b"24", False, "fixture-selinux-child-identity"),
+                    (None, b"24", True, "fixture-selinux-child-domain-unavailable"),
+            ):
+                with (self.subTest(marker=marker),
+                        patch.object(fixture, "RUN", runtime), patch.object(fixture, "regular", return_value=True),
+                        patch.object(fixture, "command", return_value=Mock(stdout=main_pid)) as command,
+                        patch.object(fixture.os.path, "samefile", side_effect=[True, namespace]) as matches,
+                        patch.object(fixture, "alma_process_domain", side_effect=[fields, b"init_t"] if fields else PermissionError()),
+                        redirect_stderr(captured := io.StringIO())
+                ):
+                    if marker:
+                        with self.assertRaises((RuntimeError, PermissionError)):
+                            fixture.require_alma_daemon(name)
+                        self.assertEqual(captured.getvalue(), fixture.CATEGORY_PREFIX + marker + "\n")
+                    else:
+                        fixture.require_alma_daemon(name)
+                        self.assertEqual(matches.call_args_list[0].args, (Path("/proc/24/exe"), Path("/usr/sbin/ovs-vswitchd")))
+                        self.assertEqual(matches.call_args_list[1].args, (Path("/proc/24/ns/net"), "/proc/self/ns/net"))
+                    command.assert_called_once_with("systemctl", "show", "--property=MainPID", "--value", fixture.UNIT, timeout=5)
 
     def test_command_categorizes_loader_errors_from_checked_fixture_tools_only(self):
         error = b"/private/bin/tool: /private/lib/libc.so.6: version `GLIBC_2.41' not found (required by /private/bin/tool)"
@@ -163,28 +179,26 @@ class DummyOVSFixtureTests(unittest.TestCase):
             command.assert_not_called()
 
     def test_alma_domain_refusal_stops_before_ovs_topology_or_readiness(self):
+        with (patch.object(fixture.os, "umask"), patch.object(fixture, "alma_prepared", return_value=True),
+              patch.object(fixture, "wait_for"), patch.object(fixture, "qualify") as qualify,
+              patch.object(fixture, "require_alma_daemon", side_effect=[None, RuntimeError("domain change denied")])):
+            with self.assertRaisesRegex(RuntimeError, "domain change denied"):
+                fixture.alma_qualify("a" * 32)
+            qualify.assert_not_called()
+
+    def test_alma_preparation_binds_initialization_choice_to_current_boot(self):
+        nonce = "a" * 32
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            database, runtime = root / "db", root / "ovs"
-            database.write_text("existing fixture")
-            child = Mock(poll=Mock(return_value=1))
-            with (patch.object(fixture, "DATABASE", database), patch.object(fixture, "RUN", runtime),
-                  patch.object(fixture.os.path, "samefile", return_value=False),
-                  patch.object(fixture, "private_dir", return_value=True), patch.object(fixture, "regular", return_value=True),
-                  patch.object(fixture.os, "umask"), patch.object(fixture.signal, "signal"),
-                  patch.object(fixture, "label_new_alma_fixture_inode") as label_new,
-                  patch.object(fixture, "require_alma_inode_type"),
-                  patch.object(fixture, "require_alma_child", side_effect=RuntimeError("domain change denied")),
-                  patch.object(fixture, "vsctl") as vsctl, patch.object(fixture, "command") as command,
-                  patch.object(fixture.subprocess, "Popen", return_value=child) as execute):
-                with self.assertRaisesRegex(RuntimeError, "domain change denied"):
-                    fixture.serve("a" * 32, confined_alma=True)
-                self.assertEqual(execute.call_args.args, (fixture.daemon_commands()[0],))
-                self.assertEqual(execute.call_args.kwargs["executable"], Path("/usr/sbin/ovsdb-server"))
-            label_new.assert_called_once_with(runtime)
-            command.assert_not_called()
-            vsctl.assert_not_called()
-            self.assertFalse((runtime / "ready.json").exists())
+            runtime = Path(directory)
+            marker = runtime / "prepared.json"
+            with (patch.object(fixture, "RUN", runtime), patch.object(fixture, "require_private_network"),
+                  patch.object(fixture, "regular", return_value=True), patch.object(fixture, "private_dir", return_value=True),
+                  patch.object(fixture, "boot_witness", return_value={"nonce": nonce, "boot_id": "first"})):
+                marker.write_text(json.dumps({"nonce": nonce, "boot_id": "first", "initialize": False}))
+                self.assertIs(fixture.alma_prepared(nonce), False)
+                marker.write_text(json.dumps({"nonce": nonce, "boot_id": "previous", "initialize": True}))
+                with self.assertRaisesRegex(RuntimeError, "belongs to another boot"):
+                    fixture.alma_prepared(nonce)
 
     def test_only_first_boot_seeds_topology_and_each_boot_proves_the_flow(self):
         for new_database in (True, False):

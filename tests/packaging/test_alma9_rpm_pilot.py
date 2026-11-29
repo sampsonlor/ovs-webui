@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -13,6 +14,12 @@ import alma9_rpm_pilot as pilot
 
 
 class AlmaRPMHostPilotTests(unittest.TestCase):
+    def test_ovs_only_refuses_manual_tar_before_reading_host_or_inputs(self):
+        with patch.object(pilot.platform, "freedesktop_os_release") as host:
+            with self.assertRaisesRegex(ValueError, "manual tar requires the full application lifecycle"):
+                pilot.qualification(SimpleNamespace(format="tar", ovs_only=True))
+            host.assert_not_called()
+
     def test_daemon_hashes_come_from_the_verified_rpm_without_extracting_paths(self):
         payload = io.BytesIO()
         with tarfile.open(fileobj=payload, mode="w:gz") as archive:

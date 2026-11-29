@@ -17,6 +17,7 @@ from urllib.request import Request, build_opener
 from zipfile import BadZipFile, ZipFile
 
 import alma9_acquire_selection as acquisition
+from ubuntu_qemu_pilot import package_filename
 
 
 assets, metadata, rpmdb, stock = acquisition.assets, acquisition.metadata, acquisition.rpmdb, acquisition.stock
@@ -148,11 +149,12 @@ def unpack(archive, root, members, *, exact=True):
             assets.require(count == item.file_size, "incomplete native artifact ZIP member")
 
 
-def package_inputs(work, api, row, commit, arch):
+def package_inputs(work, api, row, commit, arch, kind="rpm"):
+    assets.require(kind in ("rpm", "tar"), "unsupported Alma application package format")
     pair = work / "pair"
     pair.mkdir(mode=0o700)
     archive = work / "pair.zip"
-    entries = {f"{slot}/ovs-webui-{version}-1.{assets.NATIVE_ARCH[arch]}.rpm": MAX_RPM
+    entries = {f"{slot}/{package_filename(version, arch, kind)}": MAX_RPM
                for slot, version in (("prior", "0.1.0"), ("candidate", "0.1.1"))}
     api.download(row, archive)
     unpack(archive, pair, {"pair.json": 32 << 10, **entries}, exact=False)
@@ -161,12 +163,12 @@ def package_inputs(work, api, row, commit, arch):
                    "native package pair architecture or release differs")
     for name, sha, version in zip(entries, (PRIOR_COMMIT, commit), ("0.1.0", "0.1.1")):
         entry = doc["packages"][name.split("/", 1)[0]]
-        rpm = entry["formats"]["rpm"]
-        assets.require((entry["commit"], entry["version"], rpm["file"]) == (sha, version, name) and
-                       assets.SHA256.fullmatch(rpm["sha256"]) and stock.digest(pair / name) == rpm["sha256"],
-                       "native RPM pair revision, path or checksum differs")
-    assets.require(doc["packages"]["prior"]["formats"]["rpm"]["sha256"] !=
-                   doc["packages"]["candidate"]["formats"]["rpm"]["sha256"], "native RPM pair bytes must differ")
+        artifact = entry["formats"][kind]
+        assets.require((entry["commit"], entry["version"], artifact["file"]) == (sha, version, name) and
+                       assets.SHA256.fullmatch(artifact["sha256"]) and stock.digest(pair / name) == artifact["sha256"],
+                       f"native {kind} pair revision, path or checksum differs")
+    assets.require(doc["packages"]["prior"]["formats"][kind]["sha256"] !=
+                   doc["packages"]["candidate"]["formats"][kind]["sha256"], f"native {kind} pair bytes must differ")
 
 
 def stage(args, api):
@@ -227,12 +229,14 @@ def stage(args, api):
         receipt = ready / "inputs/acquisition.json"
         assets.require(stock.digest(receipt) == pins["acquisition_sha256"], "materialized signed RPM receipt differs from the review")
         raw_stock.rename(ready / "inputs/stock.json")
-        package_inputs(work, api, pair, args.candidate, arch)
+        package_inputs(work, api, pair, args.candidate, arch, args.format)
         (work / "pair").rename(ready / "pair")
         # Never retain private downloads or credentials in the staged outputs.
         identity = {"stock_run": STOCK_RUN, "evidence_commit": STOCK_COMMIT, "acquisition_sha256": pins["acquisition_sha256"],
                     "candidate": args.candidate, "architecture": arch, "package_run": args.package_run,
                     "package_artifact": {"id": pair["id"], "digest": pair["digest"]}}
+        if args.format == "tar":
+            identity["application_format"] = args.format
         (ready / "sources.json").write_text(json.dumps(identity, indent=2) + "\n", encoding="ascii")
         ready.rename(output)
 
@@ -242,6 +246,7 @@ def main():
     parser.add_argument("--arch", choices=assets.NATIVE_ARCH, required=True)
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--package-run", type=int, required=True)
+    parser.add_argument("--format", choices=("rpm", "tar"), default="rpm")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--signed-indices", type=Path, help="optional already-reviewed frozen signed indices and public keys")
     parser.add_argument("--objects", type=Path, help="optional preexisting content-addressed repository objects")

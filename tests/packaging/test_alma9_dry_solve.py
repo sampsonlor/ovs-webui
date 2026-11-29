@@ -3,8 +3,10 @@ import ast
 import errno
 import gzip
 import json
+import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -362,6 +364,18 @@ class SameBootSolveTests(unittest.TestCase):
                          *("code/" + name for name in solve.SOLVER_FILES)})
         with self.assertRaisesRegex(ValueError, "report identity differs"):
             solve.verify_guest_solution({**good, "run_attempt": 3}, self.identity, good["source_headers_sha256"])
+
+    def test_sealed_guest_code_can_load_without_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            code = Path(tmp)
+            for name in solve.SOLVER_FILES:
+                shutil.copyfile(Path(solve.__file__).with_name(name), code / name)
+            result = subprocess.run(
+                [sys.executable, "-I", "-B", "-c",
+                 "import runpy, sys; sys.path.insert(0, '.'); runpy.run_path('alma9_dry_solve.py')"],
+                cwd=code, capture_output=True, text=True, timeout=20, check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_reboot_invalidates_only_solver_evidence(self):
         bare = {**self.identity, "state": "observed"}

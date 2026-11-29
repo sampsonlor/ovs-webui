@@ -122,37 +122,57 @@ class AlmaRPMPilotInputsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "member type"):
                 inputs.unpack(archive, target, {"proof.json": 24})
 
-    def test_pair_accepts_only_exact_prior_and_candidate_native_rpm_bytes(self):
-        for mutation in (None, "revision", "bytes"):
-            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as tmp:
-                folder = Path(tmp)
-                checksum = lambda raw: hashlib.sha256(raw).hexdigest()
-                doc = dict(architecture="arm64", release=1, packages={})
-                files = {}
-                for slot, version, commit in (("prior", "0.1.0", inputs.PRIOR_COMMIT), ("candidate", "0.1.1", "a" * 40)):
-                    filename = f"{slot}/ovs-webui-{version}-1.aarch64.rpm"
-                    data = slot.encode()
-                    files[filename] = data if mutation != "bytes" or slot != "candidate" else b"changed"
-                    doc["packages"][slot] = dict(commit=commit, version=version,
-                                                  formats={"rpm": {"file": filename, "sha256": checksum(data)}})
-                if mutation == "revision":
-                    doc["packages"]["candidate"]["commit"] = "b" * 40
+    def test_pair_stages_only_exact_selected_application_format_on_both_architectures(self):
+        for kind in ("rpm", "tar"):
+            for arch, machine in (("amd64", "x86_64"), ("arm64", "aarch64")):
+                for mutation in (None, "revision", "bytes", "wrong-format", "wrong-arch"):
+                    with self.subTest(kind=kind, arch=arch, mutation=mutation):
+                        self.check_application_pair(kind, arch, machine, mutation)
 
-                def download(_, archive):
-                    with ZipFile(archive, "w") as bundle:
-                        for name, data in files.items():
-                            bundle.writestr(name, data)
-                        bundle.writestr("pair.json", json.dumps(doc))
-                        bundle.writestr("unneeded.deb", "ignore other formats")
+    def check_application_pair(self, kind, arch, machine, mutation):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            doc = dict(architecture=arch, release=1, packages={})
+            files = {}
+            selected = []
+            for slot, version, commit in (("prior", "0.1.0", inputs.PRIOR_COMMIT), ("candidate", "0.1.1", "a" * 40)):
+                filenames = {"rpm": f"{slot}/ovs-webui-{version}-1.{machine}.rpm",
+                             "tar": f"{slot}/ovs-webui-{version}-1-linux-{arch}.tar.gz"}
+                selected.append(filenames[kind])
+                formats = {}
+                for package_format, filename in filenames.items():
+                    data = f"{slot}:{package_format}".encode()
+                    formats[package_format] = {"file": filename, "sha256": hashlib.sha256(data).hexdigest()}
+                    if package_format == kind and slot == "candidate":
+                        if mutation == "bytes":
+                            data = b"changed"
+                        elif mutation == "wrong-format":
+                            continue
+                        elif mutation == "wrong-arch":
+                            other_arch, other_machine = ("arm64", "aarch64") if arch == "amd64" else ("amd64", "x86_64")
+                            filename = filename.replace(arch if kind == "tar" else machine,
+                                                        other_arch if kind == "tar" else other_machine)
+                    files[filename] = data
+                doc["packages"][slot] = dict(commit=commit, version=version, formats=formats)
+            if mutation == "revision":
+                doc["packages"]["candidate"]["commit"] = "b" * 40
 
-                api = Mock()
-                api.download.side_effect = download
-                if mutation:
-                    with self.assertRaisesRegex(ValueError, "revision, path or checksum differs"):
-                        inputs.package_inputs(folder, api, self.artifact, "a" * 40, "arm64")
-                else:
-                    inputs.package_inputs(folder, api, self.artifact, "a" * 40, "arm64")
-                    self.assertFalse((folder / "pair/unneeded.deb").exists())
+            def download(_, archive):
+                with ZipFile(archive, "w") as bundle:
+                    for name, data in files.items():
+                        bundle.writestr(name, data)
+                    bundle.writestr("pair.json", json.dumps(doc))
+
+            api = Mock()
+            api.download.side_effect = download
+            if mutation:
+                with self.assertRaises(ValueError):
+                    inputs.package_inputs(folder, api, self.artifact, "a" * 40, arch, kind)
+            else:
+                inputs.package_inputs(folder, api, self.artifact, "a" * 40, arch, kind)
+                actual = sorted(member.relative_to(folder / "pair").as_posix()
+                                for member in (folder / "pair").rglob("*") if member.is_file())
+                self.assertEqual(actual, sorted(["pair.json", *selected]))
 
 
 if __name__ == "__main__":

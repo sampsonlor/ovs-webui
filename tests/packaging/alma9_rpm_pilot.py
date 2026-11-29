@@ -178,12 +178,14 @@ def stage_native_rpms(work, port, args, identity, nonce, directory, report, acqu
 
 
 def qualification(args):
+    assets.require(args.format in ("rpm", "tar") and (not args.ovs_only or args.format == "rpm"),
+                   "manual tar requires the full application lifecycle")
     host = platform.freedesktop_os_release()
     assets.require(sys.platform == "linux" and os.geteuid() != 0 and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and
                    platform.machine() == assets.NATIVE_ARCH[args.arch] and
                    (host.get("ID"), host.get("VERSION_ID")) == ("ubuntu", "24.04"),
                    "Alma pilot requires the disposable native Ubuntu GitHub runner")
-    pair = package_pair(args.pair.resolve(strict=True), args.candidate, args.arch, "rpm")
+    pair = package_pair(args.pair.resolve(strict=True), args.candidate, args.arch, args.format)
     directory = args.inputs.resolve(strict=True)
     reviewed_stock, acquisition = reviewed_inputs(directory, args.arch, args.evidence_commit, args.acquisition_sha256)
     runner_temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -199,7 +201,7 @@ def qualification(args):
         for slot, record in pair.items():
             vm.copy_verified(record["file"], work / slot, record["sha256"], vm.MAX_PACKAGE)
         lifecycle = SimpleNamespace(
-            arch=args.arch, distribution="almalinux", release=stock.RELEASE, format="rpm", boot_timeout=450,
+            arch=args.arch, distribution="almalinux", release=stock.RELEASE, format=args.format, boot_timeout=450,
             guest_python="python3", verify_post_upgrade_recovery=False, image_sha256=base["raw_sha256"],
             prior_sha256=pair["prior"]["sha256"], candidate_sha256=pair["candidate"]["sha256"],
             acquisition_sha256=args.acquisition_sha256,
@@ -243,6 +245,7 @@ def main():
     parser.add_argument("--inputs", type=Path, required=True)
     parser.add_argument("--evidence-commit", required=True)
     parser.add_argument("--acquisition-sha256", required=True)
+    parser.add_argument("--format", choices=("rpm", "tar"), default="rpm")
     parser.add_argument("--ovs-only", action="store_true")
     args = parser.parse_args()
     assets.require(re.fullmatch(r"[a-f0-9]{40}", args.evidence_commit) and assets.SHA256.fullmatch(args.acquisition_sha256),

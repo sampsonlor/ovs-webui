@@ -63,7 +63,8 @@ SOLVER_DECISIONS = {
     "native DNF could not resolve the exact local inputs": "locked-dnf-closure-unavailable",
 }
 SOLVER_FILES = ("alma9_dry_solve.py", "alma9_solver_metadata.py", "alma9_asset_verify.py", "alma9_stock_preflight.py",
-                "alma9_stock_rpmdb.py", "guest_os_release.py", "qemu_lifecycle.py", "ubuntu_qemu_pilot.py", "ubuntu_ovs_debs.py")
+                "alma9_stock_rpmdb.py", "guest_os_release.py", "provision_dummy_ovs.py", "qemu_lifecycle.py",
+                "ubuntu_qemu_pilot.py", "ubuntu_ovs_debs.py")
 WORK_LABEL_MARKER = b"alma dry solve seal: private-work-label"
 
 

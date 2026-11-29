@@ -417,43 +417,73 @@ class QEMULifecycleTests(unittest.TestCase):
                         probe["require_seed_keys"](key)
             os_api.open.assert_called_once_with("/root/.ssh/authorized_keys", 7)
 
-    def test_private_sshd_start_reports_fixed_failures_and_only_probes_owned_listener(self):
+    def test_private_sshd_starts_a_systemd_owned_listener_with_bounded_diagnostics(self):
         probe = {"__name__": "test_probe"}
         exec(runner.GUEST_NOBLE_ARM64_SSH_FIXTURE, probe)
         prefix = runner.BOOT_CONSOLE_PREFIX
         expected_path = runner.NOBLE_ARM64_SSH_CONFIG_PATH
-        for key_error, config_status, startup, listener, banner, expected in (
+        verified = (b"private-sshd-config-verified",)
+        accepted = verified + (b"private-sshd-unit-accepted",)
+        listening = accepted + (b"private-sshd-listening",)
+        for key_error, config_status, startup, running, banner, expected in (
                 (OSError("/private/key"), 0, None, True, True, (b"private-sshd-keys-unavailable",)),
                 (None, 1, None, True, True, (b"private-sshd-config-invalid",)),
-                (None, 0, OSError("/private/exe"), True, True, (b"private-sshd-config-verified", b"private-sshd-exec-failed")),
-                (None, 0, 5, True, True, (b"private-sshd-config-verified", b"private-sshd-start-failed",
-                                          b"private-ssh-banner-unavailable")),
-                (None, 0, None, True, False, (b"private-sshd-config-verified", b"private-sshd-listening",
-                                              b"private-ssh-banner-unavailable")),
-                (None, 0, None, True, True, (b"private-sshd-config-verified", b"private-sshd-listening",
-                                             b"private-ssh-banner-present"))):
+                (None, 0, OSError("/private/exe"), True, True, verified + (b"private-sshd-exec-failed",)),
+                (None, 0, subprocess.TimeoutExpired("private service", 23), True, True,
+                 verified + (b"private-sshd-unit-start-failed",)),
+                (None, 0, None, False, True, accepted + (b"private-sshd-start-failed", b"private-ssh-banner-unavailable")),
+                (None, 0, None, True, False, listening + (b"private-ssh-banner-unavailable",)),
+                (None, 0, None, True, True, listening + (b"private-ssh-banner-present",))):
             with self.subTest(expected=expected):
                 messages = []
-                clock = SimpleNamespace(monotonic=Mock(side_effect=[0, 9, 10]), sleep=Mock())
-                launcher = Mock(side_effect=startup if isinstance(startup, OSError) else None,
-                                return_value=Mock(poll=Mock(return_value=startup)))
+                clock = SimpleNamespace(monotonic=Mock(side_effect=[0, 9, 10, 38]), sleep=Mock())
+                validate = subprocess.CompletedProcess([], config_status)
+                run_result = startup if startup is not None else subprocess.CompletedProcess([], 0)
                 self_banner = Mock(return_value=banner)
                 with (patch.dict(probe, {"time": clock, "signal": SimpleNamespace(alarm=Mock()), "emit_console": messages.append,
                                          "require_seed_keys": Mock(side_effect=key_error), "private_config": Mock(return_value=expected_path),
-                                         "prepare_private_pam": Mock(),
-                                         "private_ssh_listening": Mock(return_value=listener), "inspect_local_banner": self_banner}),
-                      patch.object(subprocess, "Popen", launcher),
-                      patch.object(subprocess, "run", return_value=SimpleNamespace(returncode=config_status)) as validate):
+                                         "prepare_private_pam": Mock(), "private_sshd_running": Mock(return_value=running),
+                                         "private_ssh_listening": Mock(return_value=True), "inspect_local_banner": self_banner}),
+                      patch.object(subprocess, "run", side_effect=[validate, run_result]) as command):
                     probe["start_private_sshd"]("synthetic")
                 self.assertEqual(messages, [prefix + marker for marker in expected])
                 if not key_error:
-                    self.assertEqual(validate.call_args.args[0], ["/usr/sbin/sshd", "-t", "-f", expected_path])
+                    self.assertEqual(command.call_args_list[0].args[0], ["/usr/sbin/sshd", "-t", "-f", expected_path])
+                if b"private-sshd-unit-accepted" in expected:
+                    launch = command.call_args_list[1]
+                    self.assertEqual(launch.args[0][:6], [
+                        "/usr/bin/systemd-run", "--quiet", "--no-ask-password", "--expand-environment=no",
+                        "--unit=ovs-webui-package-ssh.service", "--service-type=exec",
+                    ])
+                    self.assertEqual(launch.args[0][-11:], [
+                        "--", "/usr/bin/unshare", "--mount", "--propagation", "private", "--", "/usr/bin/python3",
+                        "-I", "-B", "-c", runner.GUEST_NOBLE_ARM64_PAM_EXEC,
+                    ])
+                    self.assertTrue(launch.kwargs["check"])
                 if b"private-sshd-listening" in expected:
-                    self.assertEqual(launcher.call_args.args[0], ["/usr/bin/unshare", "--mount", "--propagation", "private", "--",
-                                                                  "/usr/bin/python3", "-I", "-B", "-c", runner.GUEST_NOBLE_ARM64_PAM_EXEC])
                     self.assertEqual(self_banner.call_count, 1 if banner else 3)
                 else:
                     self_banner.assert_not_called()
+
+    def test_noble_listener_requires_the_exact_daemon_owned_by_its_unit(self):
+        probe = {}
+        exec(runner.GUEST_PRIVATE_SSH_CHECK, probe)
+        for pid, owned, expected in ((b"187\n", True, True), (b"187\n", False, False),
+                                     (b"0\n", True, False), (b"1\n", True, False),
+                                     (b"2\n5\n", True, False)):
+            with self.subTest(pid=pid, owned=owned):
+                result = subprocess.CompletedProcess([], 0, stdout=pid)
+                with (patch.object(subprocess, "run", return_value=result) as query,
+                      patch.object(runner.os.path, "samefile", return_value=owned) as file):
+                    self.assertEqual(probe["private_sshd_running"](), expected)
+                query.assert_called_once_with(
+                    ["/usr/bin/systemctl", "show", "--property=MainPID", "--value", runner.NOBLE_ARM64_SSH_UNIT],
+                    capture_output=True, check=True, timeout=5,
+                )
+                if pid == b"187\n":
+                    file.assert_called_once_with("/proc/187/exe", "/usr/sbin/sshd")
+                else:
+                    file.assert_not_called()
 
     def test_noble_private_pam_retains_auth_account_and_required_session_lines(self):
         probe = {"__name__": "test_probe"}

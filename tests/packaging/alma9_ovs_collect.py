@@ -17,10 +17,8 @@ from guest_os_release import read_guest_os_release
 
 MAX_EXECUTABLE = 32 << 20
 MAX_MOUNTINFO = 256 << 10
-UNIT_PROPERTIES = {"ActiveState": "active", "SubState": "running", "PrivateNetwork": "yes", "NoNewPrivileges": "no",
-                   "PrivateTmp": "yes", "ProtectSystem": "strict", "ProtectHome": "yes",
-                   "FragmentPath": str(fixture.UNIT_PATH), "DropInPaths": "", "ControlGroup": "/system.slice/" + fixture.UNIT}
-PID_FILES = {"ovsdb-server": "db.pid", "ovs-vswitchd": "switch.pid"}
+UNIT_PROPERTIES = {"ActiveState": "active", "SubState": "running", "PrivateNetwork": "yes",
+                   "PrivateTmp": "yes", "ProtectSystem": "strict", "ProtectHome": "yes", "DropInPaths": ""}
 KIND_MATCHES = {"directory": stat.S_ISDIR, "file": stat.S_ISREG, "socket": stat.S_ISSOCK}
 require = witness.assets.require
 
@@ -75,8 +73,8 @@ def proc_stat(data, pid):
     return int(fields[1]), int(fields[19])
 
 
-def proc_cgroup(descriptor):
-    expected = ("0::" + UNIT_PROPERTIES["ControlGroup"]).encode("ascii")
+def proc_cgroup(descriptor, unit):
+    expected = ("0::/system.slice/" + unit).encode("ascii")
     require(read_bytes("cgroup", 4096, dir_fd=descriptor).splitlines() == [expected], "process is outside the exact fixture unit")
 
 
@@ -86,27 +84,43 @@ def proc_argv(descriptor):
     return tuple(raw[:-1].split(b"\0"))
 
 
-def service_identity(nonce):
-    keys = (*UNIT_PROPERTIES, "MainPID", "InvocationID")
-    raw = lifecycle.run("/usr/bin/systemctl", "show", "--all", "--no-pager", "--property=" + ",".join(keys), fixture.UNIT, timeout=8).stdout
+def unit_identity(unit, *, anchor=False):
+    path = fixture.UNIT_PATH.parent / unit
+    expected = {**UNIT_PROPERTIES, "NoNewPrivileges": "yes" if anchor else "no", "FragmentPath": str(path),
+                "ControlGroup": "/system.slice/" + unit}
+    keys = (*expected, "MainPID", "InvocationID")
+    raw = lifecycle.run("/usr/bin/systemctl", "show", "--all", "--no-pager", "--property=" + ",".join(keys), unit, timeout=8).stdout
     require(0 < len(raw) <= 8192, "invalid private unit status size")
     rows = [line.split("=", 1) for line in raw.decode("ascii").splitlines()]
     values = dict(rows)
-    require(len(rows) == len(keys) and set(values) == set(keys) and all(values[k] == v for k, v in UNIT_PROPERTIES.items()) and
+    require(len(rows) == len(keys) and set(values) == set(keys) and all(values[k] == v for k, v in expected.items()) and
             re.fullmatch(r"[1-9][0-9]{0,6}", values["MainPID"]) and witness.ID.fullmatch(values["InvocationID"]) and
-            values["InvocationID"] != "0" * 32 and fixture.regular(fixture.UNIT_PATH, 0o644), "unverified active private OVS unit")
-    pid = int(values["MainPID"])
+            values["InvocationID"] != "0" * 32 and fixture.regular(path, 0o644), "unverified active private OVS unit")
+    return int(values["MainPID"]), values["InvocationID"]
+
+
+def service_identity(nonce):
+    unit = fixture.ALMA_ANCHOR_UNIT
+    pid, invocation = unit_identity(unit, anchor=True)
     with proc_dir(pid) as descriptor:
-        proc_cgroup(descriptor)
+        proc_cgroup(descriptor, unit)
         parent, ticks = proc_stat(read_bytes("stat", 4096, dir_fd=descriptor), pid)
         args = proc_argv(descriptor)
         interpreter = args[0].decode("ascii")
-        expected = (interpreter, "-I", "-B", str(fixture.SCRIPT), "serve", "--nonce", nonce)
+        expected = (interpreter, "-I", "-B", str(fixture.SCRIPT), "alma-anchor", "--nonce", nonce)
         require(parent == 1 and args == tuple(part.encode("ascii") for part in expected) and
-                read_bytes(fixture.UNIT_PATH, 8192) == fixture.unit_text(interpreter, nonce, confined_alma=True).encode("ascii"),
+                read_bytes(fixture.UNIT_PATH.parent / unit, 8192) == fixture.unit_text(interpreter, nonce, confined_alma=True).encode("ascii"),
                 "active unit command or root-owned service file differs")
         namespace = identity(os.stat("ns/net", dir_fd=descriptor))
-    return pid, ticks, values["InvocationID"], namespace
+    return pid, ticks, invocation, namespace, interpreter
+
+
+def native_service_identity(name, interpreter, nonce):
+    unit = fixture.ALMA_UNITS[name]
+    value = unit_identity(unit)
+    require(read_bytes(fixture.UNIT_PATH.parent / unit, 8192) == fixture.alma_daemon_unit(name, interpreter, nonce).encode("ascii"),
+            "native OVS unit file does not match its reviewed executable and namespace")
+    return value
 
 
 def runtime_mount(data, path, device):
@@ -128,26 +142,28 @@ def runtime_mount(data, path, device):
     return "tmpfs"
 
 
-def daemon_identity(descriptor, pid, main_pid, name, expected_argv):
-    proc_cgroup(descriptor)
+def daemon_identity(descriptor, pid, namespace, name, expected_argv):
+    proc_cgroup(descriptor, fixture.ALMA_UNITS[name])
     parent, ticks = proc_stat(read_bytes("stat", 4096, dir_fd=descriptor), pid)
-    require(parent == main_pid and proc_argv(descriptor) == tuple(part.encode("ascii") for part in expected_argv) and
+    observed_namespace = identity(os.stat("ns/net", dir_fd=descriptor))
+    require(parent == 1 and observed_namespace == namespace and
+            proc_argv(descriptor) == tuple(part.encode("ascii") for part in expected_argv) and
             os.readlink("exe", dir_fd=descriptor) == "/usr/sbin/" + name, "unverified private daemon ancestry, arguments or executable")
     return witness.ProcessIdentity(pid, ticks, identity(os.stat("exe", dir_fd=descriptor)),
-                                   identity(os.stat("ns/net", dir_fd=descriptor)),
+                                   observed_namespace,
                                    selinux_type(read_bytes("attr/current", 1024, dir_fd=descriptor)), witness.DAEMONS[name])
 
 
-def daemon_witness(name, expected_argv, main_pid):
-    pid_file = Path(witness.RUN) / PID_FILES[name]
+def daemon_witness(name, expected_argv, namespace, main_pid):
+    pid_file = Path(witness.RUN) / fixture.ALMA_PID_FILES[name]
     require(fixture.regular(pid_file, 0o600), "invalid private OVS PID file")
     raw = read_bytes(pid_file, 16).strip()
-    require(re.fullmatch(rb"[1-9][0-9]{0,6}", raw), "invalid private OVS PID number")
+    require(re.fullmatch(rb"[1-9][0-9]{0,6}", raw) and int(raw) == main_pid, "private OVS PID differs from its own unit")
     pid = int(raw)
     path = "/usr/sbin/" + name
     deployed = file_witness(path, "file")
     with proc_dir(pid) as descriptor:
-        before = daemon_identity(descriptor, pid, main_pid, name, expected_argv)
+        before = daemon_identity(descriptor, pid, namespace, name, expected_argv)
         fd = os.open("exe", os.O_RDONLY | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=descriptor)
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
@@ -162,7 +178,7 @@ def daemon_witness(name, expected_argv, main_pid):
             final = os.fstat(stream.fileno())
             require(total == info.st_size and stable_file_stat(info) == stable_file_stat(final),
                     "opened daemon executable changed while hashing")
-        after = daemon_identity(descriptor, pid, main_pid, name, expected_argv)
+        after = daemon_identity(descriptor, pid, namespace, name, expected_argv)
     require(deployed == file_witness(path, "file"), "installed daemon executable changed during observation")
     return witness.ProcessWitness(before, after, deployed, checksum.hexdigest())
 
@@ -200,7 +216,7 @@ def collect_boot(nonce, *, image_sha256, ovs_rpm_sha256, policy_rpm_sha256, exec
     machine = read_bytes(fixture.MACHINE_ID, 64).strip().decode("ascii")
     guest_netns = identity(os.stat("/proc/1/ns/net"))
     service = service_identity(nonce)
-    pid, _, _, private_namespace = service
+    pid, _, _, private_namespace, interpreter = service
     ready = Path(witness.RUN) / "ready.json"
     require(fixture.regular(ready, 0o600), "untrusted current-boot forwarding witness")
     ready_stat = stable_file_stat(ready.lstat())
@@ -214,14 +230,17 @@ def collect_boot(nonce, *, image_sha256, ovs_rpm_sha256, policy_rpm_sha256, exec
         require(all(identity(os.stat("root" + file.path, dir_fd=descriptor, follow_symlinks=False)) == file.identity for file in files),
                 "private runtime objects differ in the unit mount namespace")
     require_installed_roots(arch)
-    commands = {args[0]: args for args in fixture.daemon_commands()}
-    daemons = {name: daemon_witness(name, commands[name], pid) for name in witness.DAEMONS}
+    commands = {args[0]: ("/usr/sbin/" + args[0], *args[1:]) for args in fixture.daemon_commands()}
+    services = {name: native_service_identity(name, interpreter, nonce) for name in witness.DAEMONS}
+    daemons = {name: daemon_witness(name, commands[name], private_namespace, services[name][0]) for name in witness.DAEMONS}
     configuration = lifecycle.ovs_config()
     for name, daemon in daemons.items():
         with proc_dir(daemon.after.pid) as descriptor:
-            require(daemon_identity(descriptor, daemon.after.pid, pid, name, commands[name]) == daemon.after,
+            require(daemon_identity(descriptor, daemon.after.pid, private_namespace, name, commands[name]) == daemon.after and
+                    all(identity(os.stat("root" + file.path, dir_fd=descriptor, follow_symlinks=False)) == file.identity for file in files),
                     "a native daemon changed during the boot observation")
-    require(service_identity(nonce) == service and stable_file_stat(ready.lstat()) == ready_stat and json.loads(read_bytes(ready, 256)) == marker and
+    require(service_identity(nonce) == service and all(native_service_identity(name, interpreter, nonce) == value for name, value in services.items()) and
+            stable_file_stat(ready.lstat()) == ready_stat and json.loads(read_bytes(ready, 256)) == marker and
             enforcement() == mode and read_bytes(fixture.BOOT_ID, 64).strip().decode("ascii") == boot and
             read_bytes(fixture.MACHINE_ID, 64).strip().decode("ascii") == machine and identity(os.stat("/proc/1/ns/net")) == guest_netns and
             files == [file_witness(path, kind) for path, kind in paths],

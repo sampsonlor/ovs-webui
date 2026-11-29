@@ -1,4 +1,4 @@
-# AlmaLinux 9.9 RPM VM qualification
+# AlmaLinux 9.9 package VM qualification
 
 ## Verify the reviewed inputs
 
@@ -63,15 +63,19 @@ policy behavior still require qualification with the exact image.
    that the database has `openvswitch_rw_t` and that the private socket paths
    have `openvswitch_var_run_t`. Check the applicable audit records for
    denials and verify the daemons stay confined while the fixture runs in
-   its private network namespace. The disposable native Alma OVS fixture uses
-   `NoNewPrivileges=no` for the stock SELinux exec transition. Its unit retains
-   `PrivateNetwork=yes`, `PrivateTmp=yes` and `ProtectSystem=strict`. The
-   collector still requires both observed daemon domains to be
-   `openvswitch_t` before accepting the boot. This unit setting applies only
-   to the native Alma fixture.
+   its private network namespace. Two private native services have systemd
+   execute the signed OVS binaries directly. They join the already prepared
+   namespace of the guarded fixture and use `NoNewPrivileges=no` for the
+   stock SELinux exec transition. Both retain `PrivateNetwork=yes`,
+   `PrivateTmp=yes` and `ProtectSystem=strict`, and the preparation service
+   keeps `NoNewPrivileges=yes`. The collector verifies the exact unit files,
+   main PIDs, cgroups, namespace, executable hashes and `openvswitch_t`
+   domains on both boots. The vendor OVS services stay masked. This verifies
+   the private OVS fixture with the distribution policy. The application
+   package lifecycle has a separate acceptance run.
    [OVS SELinux confinement](https://docs.openvswitch.org/en/stable/howto/selinux/)
 5. Use a fresh VM for each architecture. Feed the exact same-run prior and
-   candidate application RPMs from their verified package pair. Require the
+   candidate application artifacts from their verified native package pair. Require the
    existing install, bootstrap, pair verification, schema admission, upgrade,
    removal, reinstallation and reboot evidence. Confirm forwarding during
    the lifecycle and after a changed boot ID on the same machine. Record the
@@ -80,6 +84,24 @@ policy behavior still require qualification with the exact image.
 Workflow activation requires an exact dependency closure and a successful
 enforcing SELinux lifecycle on both architectures. The asset verifier can be
 run before those VM tests are available.
+
+## Run the reviewed package pilots
+
+Dispatch **AlmaLinux stock VM preflight** for the exact candidate revision.
+Supply the ID of that revision's **Linux package upgrade pairs** run.
+The two native pair-build jobs must have published their artifacts.
+
+- Select `ovs-only` to rehearse the two-boot native OVS fixture.
+- Select `full` to qualify the application RPMs through DNF.
+- Select `full-tar` to qualify the manual tar archives on both architectures.
+
+Each lifecycle uses the same reviewed stock image, signed offline OVS RPMs
+and enforcing SELinux forwarding witness. The manual tar run checks the
+prior and candidate archive path, commit, version and SHA-256 before boot.
+Its per-architecture artifact is `alma-9.9-<arch>-tar-full-pilot`, with
+`sources.json` recording `application_format: tar` and the application
+result recording `lifecycle.format: tar`. The existing `rpm_install`
+section records the native OVS dependency installation.
 
 ## Observe the stock guest
 
