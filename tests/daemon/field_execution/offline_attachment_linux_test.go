@@ -22,9 +22,11 @@ func offlineAttachmentFixture(t *testing.T) (*fixture, string, string, string) {
 	f.run("ip", "link", "add", name, "type", "veth", "peer", "name", peer)
 	t.Cleanup(func() { _ = exec.Command("ip", "link", "del", name).Run() })
 	for _, device := range []string{name, peer} {
-		// The fixture is explicitly address-free; production never disables a
-		// device's address generation or removes existing addresses for admission.
+		// addrgenmode none suppresses link-local addresses but still permits the
+		// kernel's IPv6 multicast route when a link comes up. Only the isolated
+		// fixture disables IPv6 to create a genuinely dependency-free device.
 		f.run("ip", "link", "set", device, "addrgenmode", "none")
+		f.run("sysctl", "-q", "-w", "net.ipv6.conf."+device+".disable_ipv6=1")
 		f.run("ip", "link", "set", device, "up")
 	}
 	f.grantTopology(bridge, []string{name})
@@ -46,10 +48,20 @@ func TestNativeTopologyOfflineAttachment(t *testing.T) {
 	if os.Geteuid() != 0 || os.SameFile(self, host) {
 		t.Fatal("root in a throwaway network namespace is required before fixture creation")
 	}
-	for _, dependency := range []string{"main-route", "other-table-route", "ipv6-route", "iif-rule", "oif-rule", "link-local-address"} {
+	for _, dependency := range []string{"main-route", "other-table-route", "ipv6-route", "iif-rule", "oif-rule", "link-local-address", "kernel-ipv6-multicast-route"} {
 		t.Run(dependency+"_rejects_prepare_without_mutation", func(t *testing.T) {
 			f, bridge, name, _ := offlineAttachmentFixture(t)
 			in := offlineAttachmentRequest(f, bridge, name)
+			if dependency == "ipv6-route" || dependency == "link-local-address" {
+				f.run("sysctl", "-q", "-w", "net.ipv6.conf."+name+".disable_ipv6=0")
+				// Test the requested IPv6 dependency in isolation by removing
+				// the automatically created route on this throwaway interface.
+				if f.run("ip", "-6", "route", "show", "table", "local", "exact", "ff00::/8", "dev", name) != "" {
+					f.run("ip", "-6", "route", "del", "multicast", "ff00::/8", "table", "local", "dev", name)
+				}
+			}
+			_, err := f.executor.Prepare(f.ctx, repository.NewID(), candidate.Digest("offline-dependency-free-control"), in.Envelope)
+			must(t, err)
 			switch dependency {
 			case "main-route":
 				f.run("ip", "-4", "route", "add", "203.0.113.41/32", "dev", name)
@@ -63,8 +75,13 @@ func TestNativeTopologyOfflineAttachment(t *testing.T) {
 				t.Cleanup(func() { _ = exec.Command("ip", "-4", "rule", "del", "pref", "29001").Run() })
 			case "link-local-address":
 				f.run("ip", "-6", "address", "add", "fe80::49/64", "dev", name)
+			case "kernel-ipv6-multicast-route":
+				f.run("sysctl", "-q", "-w", "net.ipv6.conf."+name+".disable_ipv6=0")
+				if f.run("ip", "-6", "route", "show", "table", "local", "exact", "ff00::/8", "dev", name) == "" {
+					t.Fatal("kernel did not publish its IPv6 multicast route")
+				}
 			}
-			_, err := f.executor.Prepare(f.ctx, repository.NewID(), candidate.Digest("offline-dependency-denial"), in.Envelope)
+			_, err = f.executor.Prepare(f.ctx, repository.NewID(), candidate.Digest("offline-dependency-denial"), in.Envelope)
 			if err == nil || err.Error() != "HOST_NETWORK_DEPENDENCY_REQUIRES_SEPARATE_WORKFLOW" || f.proxy.sent.Load() != 0 || f.vs("--if-exists", "get", "Interface", name, "_uuid") != "" {
 				t.Fatal("existing host dependency admitted or wrote OVS", err)
 			}
