@@ -38,12 +38,21 @@ func requireNativePairedInstallFixture(t *testing.T) {
 	}
 }
 
+func privateRestoreFixtureDirectory(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestClosedInstallSlotExchangesSQLiteImagesWithoutReplaying(t *testing.T) {
 	requireNativePairedInstallFixture(t)
 	for _, kind := range []repository.Kind{repository.Manager, repository.Web} {
 		t.Run(string(kind), func(t *testing.T) {
 			slot, name, spare := testClosedInstallSlot(t, kind, nil, nil)
-			desiredPath := filepath.Join(t.TempDir(), string(kind)+".db")
+			desiredPath := filepath.Join(privateRestoreFixtureDirectory(t), string(kind)+".db")
 			for _, path := range []string{name, desiredPath} {
 				if err := sqlite.Initialize(t.Context(), sqlite.Options{Path: path, Kind: kind, SoftwareVersion: "synthetic-test"}); err != nil {
 					t.Fatal(err)
@@ -158,7 +167,7 @@ func TestClosedInstallSlotRejectsDifferentReviewAndCancellation(t *testing.T) {
 
 func testClosedInstallSlot(t *testing.T, kind repository.Kind, before, prepared []byte) (closedInstallSlot, string, string) {
 	t.Helper()
-	directory := t.TempDir()
+	directory := privateRestoreFixtureDirectory(t)
 	name := filepath.Join(directory, string(kind)+".db")
 	spare := filepath.Join(directory, restoreInstallSpareName(testInstallJournal))
 	if err := os.WriteFile(name+".lock", nil, 0600); err != nil {

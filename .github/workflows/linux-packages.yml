@@ -7,12 +7,18 @@ on:
       - 'packaging/**'
       - 'tests/packaging/**'
       - '.github/workflows/linux-packages.yml'
+      - 'cmd/ovs-mgrd/main_linux.go'
+      - 'cmd/ovs-webd/main_linux.go'
+      - 'internal/backupop/startup_gate_linux.go'
   push:
     branches: [main]
     paths:
       - 'packaging/**'
       - 'tests/packaging/**'
       - '.github/workflows/linux-packages.yml'
+      - 'cmd/ovs-mgrd/main_linux.go'
+      - 'cmd/ovs-webd/main_linux.go'
+      - 'internal/backupop/startup_gate_linux.go'
   workflow_dispatch:
 
 permissions:

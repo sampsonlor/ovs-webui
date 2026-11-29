@@ -186,7 +186,7 @@ func preparePairedFixture(t *testing.T) (string, Journal) {
 			t.Fatal(err)
 		}
 		name := string(kind) + ".db"
-		prepared := filepath.Join(t.TempDir(), name)
+		prepared := filepath.Join(privateRestoreFixtureDirectory(t), name)
 		for _, path := range []string{filepath.Join(parent, name), prepared} {
 			if err := sqlite.Initialize(t.Context(), sqlite.Options{Path: path, Kind: kind, SoftwareVersion: "synthetic-test"}); err != nil {
 				t.Fatal(err)

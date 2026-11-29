@@ -55,7 +55,7 @@ func TestNativeRestoreCrossOwnerCustody(t *testing.T) {
 	}
 	web := filepath.Join(root, "web", "web.db")
 	manager := filepath.Join(root, "manager", "manager.db")
-	staged := filepath.Join(t.TempDir(), "web.db")
+	staged := filepath.Join(privateRestoreFixtureDirectory(t), "web.db")
 	initializeCrossOwnerSQLite(t, staged, repository.Web)
 	spare := filepath.Join(filepath.Dir(web), restoreInstallSpareName(testInstallJournal))
 	preparedImage, err := os.ReadFile(staged)
