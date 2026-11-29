@@ -24,6 +24,8 @@ import (
 	"github.com/sampsonlor/ovs-webui/internal/tlscontrol"
 )
 
+const explicitRollbackTrigger = "authorized-rollback-requested"
+
 type SafetyOptions struct {
 	Probe safety.Probe
 	Clock func() tlscontrol.Clock
@@ -318,7 +320,9 @@ func (e *Engine) safetyStep(ctx context.Context, id string) error {
 		expired = true
 	}
 	authorized := e.store.Read(ctx, func(ctx context.Context, q *sql.Conn) error { return e.safety.Authority(ctx, q, r.Authorization) })
-	rollback := expired || authorized != nil || s.State == "rollback-requested"
+	// An accepted explicit decision survives pre-dispatch recovery. Existing
+	// rollback-requested records may still lack the durable trigger.
+	rollback := expired || authorized != nil || s.State == "rollback-requested" || s.Trigger == explicitRollbackTrigger
 	if s.Trigger == "" && rollback {
 		s.Trigger = "preparation-budget-exhausted"
 		if s.Confirmation != nil {
@@ -334,7 +338,7 @@ func (e *Engine) safetyStep(ctx context.Context, id string) error {
 			s.Trigger = "apply-authority-revoked"
 		}
 		if s.State == "rollback-requested" {
-			s.Trigger = "authorized-rollback-requested"
+			s.Trigger = explicitRollbackTrigger
 		}
 	}
 	if o.Applied != "applied" {
@@ -494,7 +498,8 @@ func (e *Engine) Decide(ctx context.Context, id, sequence, decision string, chec
 	}
 	var confirmation execution.Outcome
 	if decision == "confirm" {
-		if s.State != "awaiting-confirmation" || s.Confirmation == nil || s.Confirmation.Expired(e.safety.Clock()) || s.Domain != e.safety.Probe.Domain() {
+		if s.State != "awaiting-confirmation" || s.Trigger == explicitRollbackTrigger || s.Confirmation == nil ||
+			s.Confirmation.Expired(e.safety.Clock()) || s.Domain != e.safety.Probe.Domain() {
 			return out, apitypes.Fail(409, "DECISION_EXPIRED")
 		}
 		o := e.provider.Observe(ctx, r.Plan, r.Outcome)
@@ -532,7 +537,7 @@ func (e *Engine) Decide(ctx context.Context, id, sequence, decision string, chec
 			if s.Rollback != nil || s.State == "rollback-conflict" {
 				return requests.Mutation{}, apitypes.Fail(409, "ROLLBACK_ALREADY_DISPATCHED")
 			}
-			s.State, s.Reason = "rollback-requested", "authorized-rollback-requested"
+			s.State, s.Reason, s.Trigger = "rollback-requested", explicitRollbackTrigger, explicitRollbackTrigger
 		} else {
 			return requests.Mutation{}, apitypes.Fail(422, "INVALID_DECISION")
 		}

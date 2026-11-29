@@ -1,0 +1,262 @@
+name: Linux package upgrade pairs
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'packaging/**'
+      - 'tests/packaging/**'
+      - '.github/workflows/linux-packages.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/**'
+      - 'tests/packaging/**'
+      - '.github/workflows/linux-packages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-package-candidates-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Native package pair build and inspection (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    env:
+      CGO_ENABLED: '0'
+      GOTOOLCHAIN: local
+      EXPECTED_ARCH: ${{ matrix.arch }}
+      CANDIDATE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      PRIOR_COMMIT: 33e31ba1d9c8d31e9546e7a9495efa44871b514b
+      PRIOR_VERSION: '0.1.0'
+      CANDIDATE_VERSION: '0.1.1'
+      PACKAGE_RELEASE: '1'
+    steps:
+      - name: Require a disposable native GitHub runner
+        shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          case "$EXPECTED_ARCH:$(uname -m)" in
+            amd64:x86_64|arm64:aarch64) ;;
+            *) exit 1 ;;
+          esac
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Check out the immutable prior source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ env.PRIOR_COMMIT }}
+          path: outputs/prior-source
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: pnpm/setup@84cb39b217b10273981911c288cd62326dc7c6d2 # v2
+        with:
+          runtime: node@24.19.0
+          cache: true
+          install: false
+      - name: Check native build and inspection tools
+        shell: bash
+        run: |
+          if ! command -v rpm || ! command -v rpmbuild || ! command -v rpm2archive; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends rpm
+          fi
+          for tool in dpkg-deb rpm rpmbuild rpm2archive python3; do command -v "$tool"; done
+          test "$(go env GOOS)" = linux
+          test "$(go env GOARCH)" = "$EXPECTED_ARCH"
+      - name: Build both exact frontend and daemon revisions
+        shell: bash
+        run: |
+          test "$PRIOR_COMMIT" != "$CANDIDATE_COMMIT"
+          build_revision() (
+            slot="$1" source="$2" commit="$3" version="$4"
+            cd "$source"
+            test "$(git rev-parse HEAD)" = "$commit"
+            status="$(git status --porcelain)"
+            test -z "$status"
+            pnpm install --frozen-lockfile --no-runtime
+            pnpm frontend:build
+            status="$(git status --porcelain)"
+            test -z "$status"
+            binaries="$GITHUB_WORKSPACE/outputs/package-binaries/$slot"
+            mkdir -p "$binaries"
+            ldflags="-X github.com/sampsonlor/ovs-webui/internal/buildinfo.Version=$version -X github.com/sampsonlor/ovs-webui/internal/buildinfo.Commit=$commit"
+            for daemon in ovs-mgrd ovs-webd; do
+              go build -trimpath -buildvcs=true -ldflags "$ldflags" -o "$binaries/$daemon" "./cmd/$daemon"
+              test "$("$binaries/$daemon" --version)" = "$version+$commit"
+            done
+          )
+          build_revision prior "$GITHUB_WORKSPACE/outputs/prior-source" "$PRIOR_COMMIT" "$PRIOR_VERSION"
+          build_revision candidate "$GITHUB_WORKSPACE" "$CANDIDATE_COMMIT" "$CANDIDATE_VERSION"
+      - name: Assemble and verify reproducible DEB, RPM and tar pairs
+        shell: bash
+        run: |
+          package_revision() {
+            local slot="$1" source="$2" commit="$3" version="$4" epoch destination
+            epoch="$(git -C "$source" show -s --format=%ct "$commit")"
+            for destination in upgrade-package-pair package-reproducibility; do
+              python3 -B packaging/build_artifacts.py --source-root "$source" \
+                --binary-dir "outputs/package-binaries/$slot" --output "outputs/$destination/$slot" \
+                --arch "$EXPECTED_ARCH" --commit "$commit" --version "$version" \
+                --release "$PACKAGE_RELEASE" --source-date-epoch "$epoch" \
+                --maintainer 'OVS WebUI CI <build@example.invalid>' \
+                --rpm-license 'LicenseRef-InternalValidationOnly'
+              (cd "outputs/$destination/$slot" && sha256sum --check --strict SHA256SUMS)
+            done
+            cmp "outputs/upgrade-package-pair/$slot/SHA256SUMS" "outputs/package-reproducibility/$slot/SHA256SUMS"
+          }
+          package_revision prior "$GITHUB_WORKSPACE/outputs/prior-source" "$PRIOR_COMMIT" "$PRIOR_VERSION"
+          package_revision candidate "$GITHUB_WORKSPACE" "$CANDIDATE_COMMIT" "$CANDIDATE_VERSION"
+      - name: Inspect and record exact upgrade inputs
+        shell: bash
+        run: |
+          python3 -B -m unittest discover -s tests/packaging -p 'test_*.py'
+          pair=outputs/upgrade-package-pair
+          mkdir "$pair/inspection"
+          for slot in prior candidate; do
+            for format in deb rpm tar; do
+              suffix="$format"
+              if test "$format" = tar; then suffix=tar.gz; fi
+              match=("$pair/$slot"/*."$suffix")
+              test "${#match[@]}" -eq 1
+              test -f "${match[0]}"
+              entry="$(sha256sum "${match[0]}")"
+              python3 -B tests/packaging/lifecycle_vm.py inspect --format "$format" \
+                --package "${match[0]}" --sha256 "${entry%% *}" --arch "$EXPECTED_ARCH" \
+                > "$pair/inspection/$slot-$format.json"
+            done
+          done
+          python3 -B - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path('outputs/upgrade-package-pair')
+          pair = {'architecture': os.environ['EXPECTED_ARCH'], 'release': int(os.environ['PACKAGE_RELEASE']), 'packages': {}}
+          for slot in ('prior', 'candidate'):
+              commit = os.environ[f'{slot.upper()}_COMMIT']
+              version = os.environ[f'{slot.upper()}_VERSION']
+              checksums = dict(line.split('  ', 1)[::-1] for line in (root / slot / 'SHA256SUMS').read_text().splitlines())
+              packages = {}
+              for kind, suffix in (('deb', 'deb'), ('rpm', 'rpm'), ('tar', 'tar.gz')):
+                  [package] = (root / slot).glob(f'*.{suffix}')
+                  report = Path('inspection') / f'{slot}-{kind}.json'
+                  inspected = json.loads((root / report).read_text())
+                  if (inspected['commit'], inspected['version'], inspected['sha256']) != (commit, version, checksums[package.name]):
+                      raise SystemExit(f'Wrong package identity for {slot}/{kind}')
+                  packages[kind] = {'file': package.relative_to(root).as_posix(), 'sha256': inspected['sha256'],
+                                    'inspection': report.as_posix()}
+              pair['packages'][slot] = {'commit': commit, 'version': version, 'formats': packages}
+          for kind, prior in pair['packages']['prior']['formats'].items():
+              if prior['sha256'] == pair['packages']['candidate']['formats'][kind]['sha256']:
+                  raise SystemExit(f'Prior and candidate {kind} bytes must differ')
+          (root / 'pair.json').write_text(json.dumps(pair, indent=2) + '\n', encoding='utf-8')
+          PY
+      - name: Retain internal upgrade inputs and inspection reports
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: internal-linux-package-pair-${{ matrix.arch }}
+          path: outputs/upgrade-package-pair/
+          if-no-files-found: error
+          retention-days: 7
+
+  package-pilot:
+    name: ${{ matrix.distribution_label }} ${{ matrix.format_label }} VM pilot (${{ matrix.arch }})
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        distribution: [ubuntu, debian]
+        format: [deb, tar]
+        include:
+          - distribution: ubuntu
+            distribution_label: Ubuntu 24.04
+            release: '24.04'
+          - distribution: debian
+            distribution_label: Debian 13
+            release: '13'
+          - arch: amd64
+            machine: x86_64
+            runner: ubuntu-24.04
+            emulator: qemu-system-x86_64
+            emulator_package: qemu-system-x86
+          - arch: arm64
+            machine: aarch64
+            runner: ubuntu-24.04-arm
+            emulator: qemu-system-aarch64
+            emulator_package: qemu-system-arm
+          - format: deb
+            format_label: DEB
+          - format: tar
+            format_label: tar
+    env:
+      CANDIDATE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+      PILOT_ARCH: ${{ matrix.arch }}
+      PILOT_DISTRIBUTION: ${{ matrix.distribution }}
+      PILOT_FORMAT: ${{ matrix.format }}
+      EXPECTED_MACHINE: ${{ matrix.machine }}
+      EMULATOR: ${{ matrix.emulator }}
+      EMULATOR_PACKAGE: ${{ matrix.emulator_package }}
+    steps:
+      - name: Prepare QEMU tools on the disposable runner
+        shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          test -r /etc/apt/sources.list.d/ubuntu.sources
+          opts=(-o Dir::Etc::sourceparts=- -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources)
+          sudo apt-get "${opts[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${opts[@]}" install -y --no-install-recommends "$EMULATOR_PACKAGE" qemu-utils cloud-image-utils genisoimage
+          for tool in "$EMULATOR" qemu-img cloud-localds genisoimage ssh ssh-keygen gpg curl dpkg-deb; do command -v "$tool"; done
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Read the native package pair from this workflow run
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: internal-linux-package-pair-${{ matrix.arch }}
+          path: ${{ runner.temp }}/ovs-package-pair
+      - name: Run the verified package lifecycle in one disposable VM
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_COMMIT"
+          report_dir="$RUNNER_TEMP/ovs-package-pilot"
+          mkdir -m 0700 "$report_dir"
+          transport=()
+          if test "$PILOT_DISTRIBUTION:$PILOT_ARCH" = ubuntu:arm64; then
+            transport+=(--virtio-serial-ssh --readonly-inputs)
+          fi
+          python3 -B tests/packaging/ubuntu_qemu_pilot.py --distribution "$PILOT_DISTRIBUTION" --arch "$PILOT_ARCH" --format "$PILOT_FORMAT" \
+            --pair "$RUNNER_TEMP/ovs-package-pair" --candidate "$CANDIDATE_COMMIT" "${transport[@]}" > "$report_dir/pilot.tmp"
+          mv "$report_dir/pilot.tmp" "$report_dir/pilot.json"
+          printf 'Verified %s %s %s install, upgrade, removal, reinstall and reboot.\n' "$PILOT_DISTRIBUTION" "$PILOT_ARCH" "$PILOT_FORMAT" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain the sanitized result of this one cell
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ matrix.distribution }}-${{ matrix.release }}-${{ matrix.arch }}-${{ matrix.format }}-pilot
+          path: ${{ runner.temp }}/ovs-package-pilot/pilot.json
+          if-no-files-found: error
+          retention-days: 7

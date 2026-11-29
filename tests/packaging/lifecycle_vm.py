@@ -1,0 +1,1047 @@
+"""Inspect exact package artifacts or exercise them in a disposable Linux VM."""
+
+import argparse
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
+import hashlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import platform
+import re
+import secrets
+import signal
+import sqlite3
+import ssl
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path[:0] = [str(SCRIPT_DIR.parents[1] / "packaging"), str(SCRIPT_DIR)]
+from build_artifacts import DAEMONS, DOC, EXAMPLES, FORMATS, NAME, TARGETS, VERSION
+from guest_os_release import read_guest_os_release
+
+
+ROOT = Path("/var/lib/ovs-webui-package-ci")
+OFFLINE_OVS = ROOT / "offline-ovs"
+SCHEMA_CHECKER = ROOT / "artifacts/sqlite-snapshot-check"
+MAX_SCHEMA_CHECKER = 32 << 20
+MARKER = Path("/etc/ovs-webui-package-ci.json")
+CONFIG = Path("/etc/ovs-webui")
+DATABASES = Path("/var/lib/ovs-webui")
+FILES = {
+    **{f"usr/libexec/{name}": 0o755 for name in DAEMONS},
+    **{f"usr/lib/systemd/system/{name}.service": 0o644 for name in DAEMONS},
+    **{f"{DOC}/{Path(name).name}": 0o644 for name in EXAMPLES},
+    f"{DOC}/BUILD-MANIFEST.json": 0o644,
+}
+UNITS = [f"{name}.service" for name in DAEMONS]
+ACCOUNT = "ovs-webui-web"
+OVS_RUN = Path("/run/ovs-webui-package-ci/ovs")
+OVS_DB = ROOT / "ovs/conf.db"
+IPC = Path("/run/ovs-webui/mgrd.sock")
+ORIGIN = "https://127.0.0.1:18443"
+OVERRIDE = Path("/etc/systemd/system/ovs-mgrd.service.d/95-package-ci.conf")
+MAX_ARCHIVE = 256 << 20
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+EXERCISE_PREFLIGHT_STAGES = frozenset({
+    "exercise-started", "exercise-guard-verified", "clean-guest-verified",
+    "prior-artifact-verified", "candidate-artifact-verified",
+    "ovs-configuration-verified", "ovs-processes-verified",
+    "exercise-root-opt-in-verified", "exercise-marker-verified",
+    "exercise-vm-isolation-verified", "exercise-platform-verified",
+    "exercise-state-directory-verified", "exercise-artifact-directory-verified",
+    "exercise-runtime-directory-verified", "exercise-db-socket-verified",
+    "exercise-control-socket-verified", "exercise-management-socket-verified",
+    "exercise-database-file-verified",
+    "prior-report-ready", "prior-install-started",
+    "prior-app-account-ready", "prior-app-tls-created", "prior-app-unit-configured",
+    "prior-app-manager-data-initialized", "prior-app-web-data-initialized", "prior-app-admin-initialized",
+    "prior-app-services-started", "prior-app-tls-ipc-ready", "prior-app-credentials-seeded",
+    "prior-app-login-started", "prior-app-login-reply", "prior-app-elevation-started", "prior-app-elevation-reply",
+    "prior-app-token-started", "prior-app-token-reply",
+    "prior-package-change-completed", "prior-unit-reload-completed",
+    "prior-installed-files-verified", "prior-installed-versions-verified",
+    "prior-application-state-absent", "prior-services-disabled", "prior-forwarding-witness-clean",
+    "prior-apt-removal-disabled", "prior-apt-lock-unavailable", "prior-apt-dependency-error",
+    "prior-apt-local-access-error", "prior-apt-dpkg-error", "prior-apt-archives-unavailable",
+    "prior-apt-timeout", "prior-apt-exec-error", "prior-apt-failed",
+    "schema-checker-verified", "pre-upgrade-services-stopped", "pre-upgrade-pair-snapshotted",
+    "schema-services-stopping", "schema-services-stop-timeout", "schema-services-stopped",
+    "schema-manager-source-verified", "schema-manager-sidecars-clear", "schema-manager-snapshot-verified",
+    "schema-manager-read-verified", "schema-prior-probe-ready", "schema-prior-probe-version-verified",
+    "schema-prior-probe-exec-denied", "schema-prior-probe-timeout", "schema-prior-probe-refusal-verified",
+    "schema-prior-probe-bytes-unchanged", "schema-prior-pair-unchanged", "schema-forwarding-witness-clean",
+})
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def exercise_stage(stage):
+    require(stage in EXERCISE_PREFLIGHT_STAGES, "invalid package preflight stage")
+    print(f"package fixture stage: {stage}", file=sys.stderr, flush=True)
+
+
+def run(*args, check=True, input_data=None, stdin=None, timeout=30):
+    env = {**os.environ, "LC_ALL": "C", "DEBIAN_FRONTEND": "noninteractive"}
+    if args[0] in {"ovs-vsctl", "ovs-ofctl", "ovs-appctl", "ovs-vswitchd"} and os.path.lexists(OFFLINE_OVS):
+        fixture_scripts = str(Path(__file__).resolve().parent)
+        if fixture_scripts not in sys.path:
+            sys.path.insert(0, fixture_scripts)
+        import ubuntu_ovs_debs
+
+        args, env = ubuntu_ovs_debs.selected_command(ROOT, args, env)
+    result = subprocess.run(
+        [str(arg) for arg in args], capture_output=True, input=input_data, stdin=stdin,
+        env=env, timeout=timeout,
+    )
+    if check:
+        require(result.returncode == 0, f"{args[0]} failed with status {result.returncode}")
+    return result
+
+
+def output(*args):
+    return run(*args).stdout.decode().strip()
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_payload(blob, expected):
+    files = {}
+    size = 0
+    directories = {str(parent) for path in expected for parent in PurePosixPath(path).parents}
+    require(0 < len(blob) <= MAX_ARCHIVE, "invalid unpacked payload size")
+    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:*") as archive:
+        for entry in archive:
+            path = str(PurePosixPath(entry.name))
+            require(not path.startswith("/") and ".." not in PurePosixPath(path).parts, "unsafe archive path")
+            if entry.isdir():
+                require(path in directories and entry.uid == entry.gid == 0 and entry.mode == 0o755,
+                        "unexpected package directory")
+                continue
+            require(entry.type in (tarfile.REGTYPE, tarfile.AREGTYPE) and path in expected and path not in files,
+                    f"unexpected package entry {path}")
+            require(entry.uid == entry.gid == 0 and entry.mode == expected[path], f"wrong ownership/mode: {path}")
+            require(0 < entry.size <= MAX_ARCHIVE, f"invalid size for {path}")
+            size += entry.size
+            require(size <= MAX_ARCHIVE, "unpacked content exceeds fixture limit")
+            with archive.extractfile(entry) as stream:
+                files[path] = stream.read()
+    require(files.keys() == expected.keys(), "package payload incomplete")
+    return files
+
+
+def inspect_package(kind, path, sha256, arch):
+    require(path.is_file() and path.stat().st_size <= MAX_ARCHIVE, "invalid package file")
+    require(re.fullmatch(r"[0-9a-f]{64}", sha256) and digest(path.read_bytes()) == sha256, "package SHA-256 mismatch")
+    version = None
+    if kind == "deb":
+        control = read_payload(run("dpkg-deb", "--ctrl-tarfile", path).stdout, {"control": 0o644})
+        fields = set(re.findall(rb"^([A-Za-z][A-Za-z-]*):", control["control"], re.M))
+        require(fields == {b"Package", b"Version", b"Section", b"Priority", b"Architecture", b"Maintainer",
+                           b"Installed-Size", b"Description"}, "unexpected Debian control field")
+        fields = "\n".join("$" + "{" + item + "}" for item in ("Package", "Version", "Architecture"))
+        name, version, target = output("dpkg-deb", "--show", "--showformat=" + fields, path).splitlines()
+        require(name == NAME and target == arch, "unexpected Debian package identity")
+        blob = run("dpkg-deb", "--fsys-tarfile", path).stdout
+    elif kind == "rpm":
+        for query in ("--scripts", "--triggers", "--filetriggers", "--conflicts", "--obsoletes"):
+            require(not output("rpm", "-qp", query, path), "unexpected RPM scriptlet or trigger")
+        require(all(line.startswith("rpmlib(") for line in output("rpm", "-qp", "--requires", path).splitlines()),
+                "unexpected RPM dependencies")
+        name, version, target = output("rpm", "-qp", "--qf", "%{NAME}\n%{VERSION}-%{RELEASE}\n%{ARCH}", path).splitlines()
+        require(name == NAME and target == TARGETS[arch][0], "unexpected RPM package identity")
+        with path.open("rb") as stream:
+            blob = run("rpm2archive", "-", stdin=stream).stdout
+    else:
+        blob = path.read_bytes()
+    files = read_payload(blob, FILES)
+    manifest = json.loads(files[f"{DOC}/BUILD-MANIFEST.json"])
+    require(manifest["architecture"] == arch and re.fullmatch(r"[a-f0-9]{40}", manifest["commit"]) and
+            VERSION.fullmatch(manifest["version"]) and type(manifest["release"]) is int and manifest["release"] >= 1,
+            "invalid manifest identity")
+    require(version is None or version == f"{manifest['version']}-{manifest['release']}", "package version/manifest mismatch")
+    require(set(manifest["files"]) == set(files) - {f"{DOC}/BUILD-MANIFEST.json"}, "wrong manifest paths")
+    for name, expected in manifest["files"].items():
+        require(expected == {"mode": f"{FILES[name]:04o}", "sha256": digest(files[name])}, f"manifest mismatch for {name}")
+    for name in DAEMONS:
+        content = files[f"usr/libexec/{name}"]
+        require(len(content) >= 20 and content[:6] == b"\x7fELF\x02\x01" and
+                int.from_bytes(content[18:20], "little") == TARGETS[arch][1], f"wrong Linux ELF target for {name}")
+    return {"path": path, "sha256": sha256, "version": manifest["version"], "architecture": arch, "package_version": version,
+            "commit": manifest["commit"], "files": files}
+
+
+def file_identity(path):
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode), f"expected ordinary file {path}")
+    return [info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode), digest(path.read_bytes())]
+
+
+def private_file(path):
+    return file_identity(path)[:3] == [0, 0, 0o600]
+
+
+def guard(nonce, *, progress=None):
+    progress = progress or (lambda _stage: None)
+    require(sys.platform == "linux" and os.geteuid() == 0, "requires root on the disposable Linux VM")
+    require(os.environ.get("OVS_WEBUI_PACKAGE_VM") == "1" and re.fullmatch(r"[a-f0-9]{32}", nonce), "explicit VM opt-in required")
+    progress("exercise-root-opt-in-verified")
+    require(private_file(MARKER), "fixture marker must be root-owned mode 0600")
+    marker = json.loads(MARKER.read_bytes())
+    machine = Path("/etc/machine-id").read_text().strip()
+    require(marker == {"nonce": nonce, "machine_id": machine, "purpose": "ovs-webui-package-lifecycle"}, "fixture marker/machine mismatch")
+    require(re.fullmatch(r"ovs-webui-package-ci-[a-f0-9]{8}", platform.node()), "dedicated VM hostname required")
+    progress("exercise-marker-verified")
+    require(run("systemd-detect-virt", "--vm", check=False).returncode == 0 and
+            run("systemd-detect-virt", "--container", check=False).returncode != 0 and
+            Path("/proc/1/comm").read_text().strip() == "systemd", "requires a real systemd VM")
+    progress("exercise-vm-isolation-verified")
+    distro = read_guest_os_release()
+    family, release = distro["ID"], distro["VERSION_ID"]
+    native = {("ubuntu", "24.04"): "deb", ("debian", "13"): "deb"}.get((family, release))
+    if family in {"rocky", "almalinux"} and release.split(".")[0] == "9":
+        native = "rpm"
+    arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())
+    require(native and arch, "unsupported OS/architecture for lifecycle")
+    progress("exercise-platform-verified")
+    for directory, stage in ((ROOT, "exercise-state-directory-verified"),
+                             (ROOT / "artifacts", "exercise-artifact-directory-verified"),
+                             (OVS_RUN, "exercise-runtime-directory-verified")):
+        info = directory.lstat()
+        require(directory.resolve() == directory and stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and info.st_mode & 0o022 == 0,
+                f"untrusted VM fixture directory {directory}")
+        progress(stage)
+    for name, stage in (("db.sock", "exercise-db-socket-verified"),
+                        ("switch.ctl", "exercise-control-socket-verified"),
+                        ("ci-pkg.mgmt", "exercise-management-socket-verified")):
+        info = (OVS_RUN / name).lstat()
+        require(stat.S_ISSOCK(info.st_mode) and info.st_uid == 0, "private dummy OVS socket missing")
+        progress(stage)
+    require(OVS_DB.resolve() == OVS_DB and file_identity(OVS_DB)[0] == 0, "private OVSDB file missing")
+    progress("exercise-database-file-verified")
+    return native, arch, {"distribution": family, "release": release, "kernel": platform.release(), "arch": arch}
+
+
+def approved_package(path):
+    path = path.absolute()
+    require(path.parent == ROOT / "artifacts" and path.resolve() == path and file_identity(path)[0] == 0 and
+            path.stat().st_mode & 0o022 == 0, "artifact must be preprovisioned and root-controlled")
+    return path
+
+
+def ovs_config():
+    tables = {
+        "Open_vSwitch": "_uuid,bridges,external_ids,other_config",
+        "Bridge": "_uuid,name,ports,datapath_type,controller,fail_mode,external_ids,other_config,stp_enable,rstp_enable",
+        "Port": "_uuid,name,interfaces,tag,trunks,cvlans,vlan_mode,lacp,bond_mode,qos,external_ids,other_config",
+        "Interface": "_uuid,name,type,options,ofport_request,mtu_request,ingress_policing_rate,external_ids",
+    }
+    results = {}
+    for table, columns in tables.items():
+        value = json.loads(output("ovs-vsctl", "--timeout=5", f"--db=unix:{OVS_RUN}/db.sock",
+                                  "--format=json", f"--columns={columns}", "list", table))
+        rows = [dict(zip(value["headings"], row)) for row in value["data"]]
+        results[table] = sorted(rows, key=lambda row: json.dumps(row["_uuid"]))
+    require(len(results["Bridge"]) == 1 and results["Bridge"][0]["name"] == "ci-pkg" and
+            results["Bridge"][0]["datapath_type"] == "dummy", "OVS fixture must contain only the dedicated dummy bridge")
+    interfaces = {row["name"]: row for row in results["Interface"]}
+    ports = {row["name"] for row in results["Port"]}
+    require(ports == set(interfaces) == {"ci-pkg", "ci-pkg-in", "ci-pkg-out"} and
+            all(interfaces[name]["type"] == "dummy" and interfaces[name]["ofport_request"] in (port, ["set", [port]])
+                for name, port in (("ci-pkg-in", 1), ("ci-pkg-out", 2))), "OVS ports are outside the isolated dummy scope")
+    flows = output("ovs-ofctl", "dump-flows", f"unix:{OVS_RUN}/ci-pkg.mgmt")
+    transient = r"\b(?:duration|n_packets|n_bytes|idle_age|hard_age)=[^, ]+,\s*"
+    results["flows"] = sorted(re.sub(transient, "", line).strip() for line in flows.splitlines() if "actions=" in line)
+    require(any(re.search(r"\bin_port=1\b.*\bactions=output:2$", flow) for flow in results["flows"]),
+            "expected private forwarding rule is missing")
+    return digest(json.dumps(results, sort_keys=True).encode())
+
+
+def ovs_identity():
+    ids = []
+    for name, exe, expected in (("db.pid", "ovsdb-server", str(OVS_DB)),
+                                ("switch.pid", "ovs-vswitchd", f"unix:{OVS_RUN}/db.sock")):
+        pid = int((OVS_RUN / name).read_text())
+        require(pid > 1, "invalid isolated OVS process")
+        proc = Path(f"/proc/{pid}")
+        args = proc.joinpath("cmdline").read_bytes().split(b"\0")
+        require(proc.joinpath("comm").read_text().strip() == exe and expected.encode() in args,
+                "OVS process not bound to the fixture endpoint")
+        require(exe != "ovs-vswitchd" or any(arg.startswith(b"--enable-dummy") for arg in args),
+                "private OVS switch is not running a dummy datapath")
+        status = proc.joinpath("stat").read_text().rsplit(")", 1)[1].split()
+        ids.append([pid, status[19]])
+    return ids
+
+
+def wait_until(condition, failure, timeout=30):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return
+        time.sleep(0.2)
+    raise RuntimeError(failure)
+
+
+def forwarding():
+    def tx_packets():
+        entry = output("ovs-ofctl", "dump-ports", f"unix:{OVS_RUN}/ci-pkg.mgmt", "2")
+        return int(re.search(r"tx pkts=(\d+)", entry)[1])
+
+    initial = tx_packets()
+    frame = "02000000000202000000000108060001080006040001020000000001c0000201000000000000c0000202"
+    run("ovs-appctl", "-t", OVS_RUN / "switch.ctl", "netdev-dummy/receive", "ci-pkg-in", frame)
+    wait_until(lambda: tx_packets() > initial, "dummy packet did not reach output port", timeout=5)
+
+
+@contextmanager
+def watch_forwarding():
+    stop = threading.Event()
+    report = {"samples": 0, "errors": []}
+
+    def pulse():
+        while not stop.is_set():
+            try:
+                forwarding()
+                report["samples"] += 1
+            except (OSError, RuntimeError, TypeError, subprocess.TimeoutExpired) as error:
+                report["errors"].append(str(error))
+                return
+            stop.wait(1)
+
+    worker = threading.Thread(target=pulse, daemon=True)
+    worker.start()
+    try:
+        yield report
+    finally:
+        stop.set()
+        worker.join(timeout=40)
+    require(not worker.is_alive() and report["samples"] > 0 and not report["errors"], "forwarding witness failed")
+
+
+def installed_package(package, *, progress=None):
+    progress = progress or (lambda _stage: None)
+    for name, content in package["files"].items():
+        require(file_identity(Path("/") / name) == [0, 0, FILES[name], digest(content)], f"installed file differs: {name}")
+    progress("prior-installed-files-verified")
+    for daemon in DAEMONS:
+        require(output(Path("/usr/libexec") / daemon, "-version") == f"{package['version']}+{package['commit']}",
+                f"wrong installed release binary {daemon}")
+    progress("prior-installed-versions-verified")
+
+
+def apt_failure_stage(stderr):
+    errors = [line for line in stderr[-(64 << 10):].lower().splitlines() if line.startswith((b"e:", b"dpkg:"))]
+    signatures = (
+        ("prior-apt-removal-disabled", (b"packages need to be removed but remove is disabled",)),
+        ("prior-apt-lock-unavailable", (b"could not get lock", b"unable to acquire the dpkg frontend lock",
+                                       b"unable to lock directory")),
+        ("prior-apt-dependency-error", (b"unmet dependencies", b"held broken packages", b"dependency problems")),
+        ("prior-apt-local-access-error", (b"permission denied", b"unsupported file", b"could not open file")),
+        ("prior-apt-dpkg-error", (b"sub-process /usr/bin/dpkg returned an error code", b"error processing archive")),
+        ("prior-apt-archives-unavailable", (b"unable to fetch some archives",)),
+    )
+    for stage, phrases in signatures:
+        if any(phrase in line for line in errors for phrase in phrases):
+            return stage
+    return "prior-apt-failed"
+
+
+def apt_failure_details(stderr):
+    # Remote output can only contain short, bounded descriptions of genuine
+    # C-locale fatal lines. Do not split on carriage returns or control bytes.
+    tail = stderr[-(16 << 10):]
+    if len(tail) != len(stderr):
+        tail = tail.partition(b"\n")[2]
+    details = []
+    for raw in tail.split(b"\n"):
+        if not raw.startswith((b"E: ", b"dpkg: error", b"dpkg-deb: error", b"apt-get: error")) or any(
+            byte < 32 or byte > 126 for byte in raw
+        ):
+            continue
+        line = raw.decode("ascii")
+        # APT includes the complete shell command here, with nested quotes.
+        line = re.sub(r"^(E: Problem executing scripts [A-Za-z0-9:-]+) .+$", r"\1 [redacted]", line)
+        if re.search(r"\b(?:password|passphrase|credential|authorization|cookie|secret|token|private.key)\b", line, re.I):
+            continue
+        line = re.sub(r'''(?<![A-Za-z0-9])(?:"[^"]*(?:"|$)|'[^']*(?:'|$))''', "[redacted]", line)
+        line = re.sub(r"\S*[\\/]\S*|\S*%(?:2f|5c)\S*|\b(?:file|copy|cdrom|https?|ftp|ssh):\S+|\b[A-Za-z0-9_=+]{24,}\b|"
+                      r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]+)?|"
+                      r"\S+\.(?:deb|ddeb|json|conf|cfg|list|sources|gpg|pem|key|sock)\b", "[redacted]", line, flags=re.I)
+        line = re.sub(r"[^A-Za-z0-9 .,:;()!?=+_%\-\[\]]", " ", line)
+        details.append(" ".join(line.split())[:160].strip())
+        if len(details) == 3:
+            break
+    return details
+
+
+def apt_package_change(args, progress):
+    if progress is None:
+        run(*args, timeout=180)
+        return
+    try:
+        result = run(*args, timeout=180, check=False)
+    except subprocess.TimeoutExpired:
+        progress("prior-apt-timeout")
+        raise
+    except OSError:
+        progress("prior-apt-exec-error")
+        raise
+    if result.returncode != 0:
+        progress(apt_failure_stage(result.stderr))
+        if os.environ.get("OVS_WEBUI_PACKAGE_VM") == "1" and -255 <= result.returncode <= 255:
+            print(f"package fixture apt status: {result.returncode}", file=sys.stderr, flush=True)
+            for detail in apt_failure_details(result.stderr):
+                print(f"package fixture apt error: {detail}", file=sys.stderr, flush=True)
+        raise RuntimeError(f"apt-get failed with status {result.returncode}")
+
+
+def apt_install_cached(args, package, progress):
+    architecture = package["architecture"]
+    version, separator, release = package["package_version"].partition("-")
+    require(architecture in TARGETS and version == package["version"] and VERSION.fullmatch(version) and
+            separator == "-" and re.fullmatch(r"[1-9][0-9]*", release), "invalid reviewed DEB cache identity")
+    artifact = approved_package(package["path"])
+    with artifact.open("rb") as source:
+        content = source.read(MAX_ARCHIVE + 1)
+    require(0 < len(content) <= MAX_ARCHIVE and digest(content) == package["sha256"], "reviewed DEB cache input changed")
+    # APT shuts down acquisition under --no-download. A reviewed archive
+    # already in its cache supplies the absolute pathname dpkg requires.
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix="apt-archives-") as temporary:
+        archive = Path(temporary)
+        cache_file = archive / f"{NAME}_{package['package_version']}_{architecture}.deb"
+        with cache_file.open("xb") as target:
+            cache_file.chmod(0o600)
+            target.write(content)
+        apt_package_change([*args, "-o", f"Dir::Cache::Archives={archive}", "install", artifact], progress)
+
+
+def package_change(kind, action, package, *, progress=None):
+    stage = progress or (lambda _stage: None)
+    if kind == "deb":
+        args = ["apt-get", "-y", "--no-download", "--no-install-recommends"]
+        if action == "remove":
+            apt_package_change([*args, "remove", NAME], progress)
+        else:
+            args.append("--no-remove")
+            if action == "upgrade":
+                args.append("--only-upgrade")
+            apt_install_cached(args, package, progress)
+    elif kind == "rpm":
+        args = ["dnf", "-y", "--noplugins", "--disablerepo=*", "--setopt=clean_requirements_on_remove=False"]
+        run(*args, action, NAME if action == "remove" else package["path"], timeout=180)
+    elif action == "remove":
+        installed_package(package)
+        for name in FILES:
+            (Path("/") / name).unlink()
+    else:
+        for name, content in package["files"].items():
+            target = Path("/") / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            require(target.parent.resolve() == target.parent and not target.is_symlink(), "unexpected manual install path")
+            with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as file:
+                file.write(content)
+            temporary = Path(file.name)
+            try:
+                temporary.chmod(FILES[name])
+                temporary.replace(target)
+            finally:
+                temporary.unlink(missing_ok=True)
+    stage("prior-package-change-completed")
+    run("systemctl", "daemon-reload")
+    stage("prior-unit-reload-completed")
+
+
+def configuration_files():
+    paths = (CONFIG / "runtime.env", CONFIG / "tls/server.crt", CONFIG / "tls/server.key", OVERRIDE)
+    return {str(path): file_identity(path) for path in paths}
+
+
+def data_files():
+    paths = (DATABASES / "manager/manager.db", DATABASES / "web/web.db")
+    return {str(path): file_identity(path) for path in paths}
+
+
+def snapshot_stopped_database(source, destination, *, progress=None):
+    info = source.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_mode & 0o077 == 0 and 0 < info.st_size <= 64 << 20,
+            "unexpected stopped fixture database")
+    if progress:
+        progress("schema-manager-source-verified")
+    require(not any(os.path.lexists(str(source) + suffix) for suffix in ("-wal", "-shm", "-journal")),
+            "database still has a recovery sidecar after stopping")
+    if progress:
+        progress("schema-manager-sidecars-clear")
+    original = source.read_bytes()
+    fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as file:
+        file.write(original)
+        file.flush()
+        os.fsync(file.fileno())
+    checksum = digest(original)
+    require(file_identity(destination) == [0, 0, 0o600, checksum] and file_identity(source)[3] == checksum,
+            "the verified fixture copy differs from its source")
+    return checksum
+
+
+def prepare_schema_checker(expected):
+    require(re.fullmatch(r"[0-9a-f]{64}", expected), "invalid fixture SQLite checker digest")
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+    with os.fdopen(os.open(SCHEMA_CHECKER, flags), "rb") as checker:
+        info = os.fstat(checker.fileno())
+        require(stat.S_ISREG(info.st_mode) and (info.st_uid, info.st_gid, info.st_nlink, stat.S_IMODE(info.st_mode)) == (0, 0, 1, 0o600) and
+                0 < info.st_size <= MAX_SCHEMA_CHECKER, "untrusted fixture SQLite checker")
+        content = checker.read(MAX_SCHEMA_CHECKER + 1)
+        require(len(content) == info.st_size and digest(content) == expected, "fixture SQLite checker digest differs")
+        os.fchmod(checker.fileno(), 0o700)
+    return SCHEMA_CHECKER
+
+
+def checked_fixture_schema(path, checker=None):
+    if checker is not None:
+        result = run(checker, path, check=False, timeout=25)
+        require(result.returncode == 0 and re.fullmatch(rb"[1-9][0-9]{0,18}\n", result.stdout), "fixture SQLite snapshot check failed")
+        return int(result.stdout)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as connection:
+        require(connection.execute("PRAGMA quick_check").fetchall() == [("ok",)], "fixture database check failed")
+        (version,) = connection.execute("SELECT max(version) FROM schema_migrations").fetchone()
+    require(isinstance(version, int) and version > 0, "fixture migration history is missing")
+    return version
+
+
+def verify_prior_manager_schema(prior, current, previous_schema, directory, checker=None):
+    checksum = snapshot_stopped_database(current, directory / "manager.db", progress=exercise_stage)
+    exercise_stage("schema-manager-snapshot-verified")
+    current_schema = checked_fixture_schema(directory / "manager.db", checker)
+    exercise_stage("schema-manager-read-verified")
+    require(current_schema >= previous_schema, "upgrade regressed the manager schema")
+    if current_schema == previous_schema:
+        return "schema-unchanged"
+    binary = directory / "prior-mgrd"
+    binary.write_bytes(prior["files"]["usr/libexec/ovs-mgrd"])
+    binary.chmod(0o700)
+    keys = directory / "probe-keys"
+    exercise_stage("schema-prior-probe-ready")
+    try:
+        require(output(binary, "--version") == f"{prior['version']}+{prior['commit']}", "prior probe build differs")
+        exercise_stage("schema-prior-probe-version-verified")
+        result = run(binary, "--init-secret-store", "--database", directory / "manager.db",
+                     "--secret-key-directory", keys, check=False)
+    except PermissionError:
+        exercise_stage("schema-prior-probe-exec-denied")
+        raise
+    except subprocess.TimeoutExpired:
+        exercise_stage("schema-prior-probe-timeout")
+        raise
+    require(result.returncode == 1 and b"STORAGE_SCHEMA_MISMATCH" in result.stderr and
+            b"STORAGE_UNAVAILABLE" in result.stderr and not os.path.lexists(keys),
+            "prior manager did not refuse the newer schema before writing keys")
+    exercise_stage("schema-prior-probe-refusal-verified")
+    require(file_identity(directory / "manager.db")[3] == checksum and file_identity(current)[3] == checksum,
+            "the incompatible-schema probe changed database bytes")
+    exercise_stage("schema-prior-probe-bytes-unchanged")
+    return "prior-refused-newer-schema"
+
+
+def verify_daemons():
+    import pwd
+
+    account = pwd.getpwnam(ACCOUNT)
+    require(stat.S_IMODE((DATABASES / "manager").stat().st_mode) == 0o700, "manager directory mode changed")
+    manager_stat = (DATABASES / "manager/manager.db").lstat()
+    require(stat.S_ISREG(manager_stat.st_mode) and manager_stat.st_uid == 0 and manager_stat.st_mode & 0o077 == 0 and
+            run("runuser", "-u", ACCOUNT, "--", "test", "-r", DATABASES / "manager/manager.db", check=False).returncode != 0,
+            "web account can read manager data")
+    require(file_identity(DATABASES / "web/web.db")[0] == account.pw_uid, "incorrect web DB ownership")
+    for unit, uid in zip(UNITS, (0, account.pw_uid)):
+        pid = output("systemctl", "show", "-p", "MainPID", "--value", unit)
+        status = Path(f"/proc/{pid}/status").read_text()
+        require(int(pid) > 1 and re.search(rf"^Uid:\s+{uid}\s+{uid}\s+{uid}\s+{uid}\s*$", status, re.M), "daemon UID mismatch")
+    ipc = IPC.lstat()
+    require(stat.S_ISSOCK(ipc.st_mode) and ipc.st_uid == 0 and ipc.st_gid == account.pw_gid and
+            stat.S_IMODE(ipc.st_mode) == 0o660, "manager IPC ownership or mode changed")
+
+
+def configure_application():
+    import pwd
+
+    run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", "/nonexistent",
+        "--shell", "/usr/sbin/nologin", ACCOUNT)
+    account = pwd.getpwnam(ACCOUNT)
+    exercise_stage("prior-app-account-ready")
+    (CONFIG / "tls").mkdir(parents=True, mode=0o750)
+    for directory in (CONFIG, CONFIG / "tls"):
+        directory.chmod(0o750)
+        os.chown(directory, 0, account.pw_gid)
+    cert, key = CONFIG / "tls/server.crt", CONFIG / "tls/server.key"
+    run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2",
+        "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert)
+    os.chown(key, 0, account.pw_gid)
+    key.chmod(0o640)
+    cert.chmod(0o644)
+    exercise_stage("prior-app-tls-created")
+    runtime = CONFIG / "runtime.env"
+    runtime.write_text(f"WEBD_UID={account.pw_uid}\nWEBD_GID={account.pw_gid}\nMANAGER_SOCKET={IPC}\n"
+                       f"MANAGER_DATABASE={DATABASES}/manager/manager.db\nWEB_DATABASE={DATABASES}/web/web.db\n"
+                       f"HTTPS_LISTEN=127.0.0.1:18443\nPUBLIC_ORIGIN={ORIGIN}\nTLS_CERT={cert}\nTLS_KEY={key}\n")
+    runtime.chmod(0o600)
+    OVERRIDE.parent.mkdir(mode=0o755)
+    mgr_unit = Path("/usr/lib/systemd/system/ovs-mgrd.service").read_text()
+    start = next(line for line in mgr_unit.splitlines() if line.startswith("ExecStart="))
+    OVERRIDE.write_text(f"[Service]\nExecStart=\n{start} --ovsdb-socket={OVS_RUN}/db.sock --ovsdb-file={OVS_DB}\n")
+    run("systemctl", "daemon-reload")
+    exercise_stage("prior-app-unit-configured")
+    manager, web = DATABASES / "manager", DATABASES / "web"
+    manager.mkdir(parents=True, mode=0o700)
+    web.mkdir(mode=0o700)
+    os.chown(web, account.pw_uid, account.pw_gid)
+    mgrd = "/usr/libexec/ovs-mgrd"
+    webd = ("runuser", "-u", ACCOUNT, "--", "/usr/libexec/ovs-webd")
+    for cli, database, keys, milestone in (
+            ((mgrd,), manager / "manager.db", "--init-auth-key", "prior-app-manager-data-initialized"),
+            (webd, web / "web.db", "--init-session-key", "prior-app-web-data-initialized")):
+        run(*cli, "--init-database", "--database", database)
+        run(*cli, keys, "--database", database)
+        exercise_stage(milestone)
+    password = "package-ci-" + secrets.token_hex(20)
+    bootstrap_started = time.monotonic()
+    run(mgrd, "--bootstrap-admin", "admin", "--database", manager / "manager.db", input_data=(password + "\n").encode())
+    print(f"package fixture bootstrap elapsed ms: {int((time.monotonic() - bootstrap_started) * 1000)}", file=sys.stderr, flush=True)
+    exercise_stage("prior-app-admin-initialized")
+    run("systemctl", "enable", "--now", *UNITS)
+    exercise_stage("prior-app-services-started")
+    return password
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args, **_kwargs):
+        return None
+
+
+def api(path, method="GET", body=None, cookie="", bearer="", csrf="", extra=None, *, timeout=5):
+    headers = {"Accept": "application/json", **(extra or {})}
+    if body is not None:
+        headers.update({"Content-Type": "application/json", "Origin": ORIGIN})
+    if cookie:
+        headers["Cookie"] = cookie
+    if bearer:
+        headers["Authorization"] = "Bearer " + bearer
+    if csrf:
+        headers["X-OVS-CSRF-Token"] = csrf
+    payload = json.dumps(body).encode() if body is not None else None
+    request = urllib.request.Request(ORIGIN + path, headers=headers, method=method, data=payload)
+    tls = ssl.create_default_context(cafile=str(CONFIG / "tls/server.crt"))
+    client = urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=tls))
+    try:
+        response = client.open(request, timeout=timeout)
+    except urllib.error.HTTPError as error:
+        response = error
+    with response:
+        return response.status, json.loads(response.read()), response.headers
+
+
+def verify_ready():
+    def probe():
+        try:
+            status, runtime, _ = api("/readyz")
+            return status == 200 and runtime.get("authentication_ready") is True
+        except (OSError, ValueError):
+            return False
+
+    wait_until(probe, "TLS/IPC readiness unavailable")
+    verify_daemons()
+
+
+AUTH_IPC_OPERATIONS = {"login": "auth.authenticate", "elevation": "auth.reauthenticate", "token": "security.execute"}
+AUTH_IPC_CLASSES = {"storage_busy", "storage_canceled", "storage_commit_unknown", "storage_unavailable",
+                    "storage_not_found", "deadline_exceeded", "canceled", "domain_rejection", "transport_timeout", "ipc_queue_full"}
+
+
+def auth_fixture_ipc_failure(step):
+    try:
+        journal = run("journalctl", "--boot=0", "--unit=ovs-mgrd.service", "--lines=24",
+                      "--output=json", "--output-fields=MESSAGE", "--no-pager", timeout=4)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return
+    if len(journal.stdout) > 64 << 10:
+        return
+    for line in reversed(journal.stdout.splitlines()):
+        try:
+            message = json.loads(line)["MESSAGE"]
+            record = json.loads(message)
+        except (KeyError, ValueError, TypeError, RecursionError):
+            continue
+        if not isinstance(record, dict) or record.get("msg") != "ipc_request_rejected" or record.get("operation") != AUTH_IPC_OPERATIONS[step]:
+            continue
+        reason, state = record.get("error_class"), record.get("request_state")
+        if (isinstance(reason, str) and reason in AUTH_IPC_CLASSES and isinstance(state, str) and
+                state in {"active", "deadline_exceeded", "canceled"}):
+            print(f"package fixture auth IPC: {reason} {state}", file=sys.stderr, flush=True)
+            break
+
+
+def auth_fixture_request(step, expected, path, body, **options):
+    exercise_stage(f"prior-app-{step}-started")
+    started = time.monotonic()
+    try:
+        reply = api(path, "POST", body, timeout=20, **options)
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        reason = error.reason if isinstance(error, urllib.error.URLError) else error
+        categories = ((TimeoutError, "timeout"), (http.client.RemoteDisconnected, "eof"),
+                      (ssl.SSLError, "tls"), (ValueError, "invalid-response"), (OSError, "io"))
+        category = next((name for kind, name in categories if isinstance(reason, kind)), "http")
+        elapsed = int((time.monotonic() - started) * 1000)
+        print(f"package fixture auth transport: {category} {elapsed}", file=sys.stderr, flush=True)
+        auth_fixture_ipc_failure(step)
+        raise RuntimeError("fixture authentication request failed") from None
+    exercise_stage(f"prior-app-{step}-reply")
+    if reply[0] != expected:
+        elapsed = int((time.monotonic() - started) * 1000)
+        print(f"package fixture auth status: {reply[0]}", file=sys.stderr, flush=True)
+        print(f"package fixture auth elapsed ms: {elapsed}", file=sys.stderr, flush=True)
+        auth_fixture_ipc_failure(step)
+        raise RuntimeError("fixture authentication request failed")
+    return reply
+
+
+def seed_management(password):
+    # Receive the bounded application response without replaying a request.
+    _, session, headers = auth_fixture_request("login", 201, "/api/v1/sessions",
+                                               {"provider": "local", "username": "admin", "password": password})
+    cookie = headers["Set-Cookie"].split(";", 1)[0]
+    _, elevated, _ = auth_fixture_request("elevation", 200, "/api/v1/session/reauthentication",
+                                         {"password": password}, cookie=cookie, csrf=session["csrf_token"])
+    value = (int(time.time() * 1000) << 80) | secrets.randbits(80)
+    value = (value & ~(15 << 76) & ~(3 << 62)) | (7 << 76) | (2 << 62)
+    request = str(uuid.UUID(int=value))
+    epoch = elevated["request_epochs"]["management"]
+    _, token, _ = auth_fixture_request("token", 201, "/api/v1/tokens",
+                                      {"request_id": request, "name": "synthetic-package-fixture",
+                                       "scopes": ["state.read", "requests.read", "access.tokens.self"],
+                                       "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()},
+                                      cookie=cookie, csrf=elevated["csrf_token"],
+                                      extra={"Idempotency-Key": request, "X-OVS-Request-Epoch": epoch})
+    require(token.get("secret_available"), "fixture token creation failed")
+    return {"cookie": cookie, "principal": session["principal_id"], "session_expires": session["expires_at"],
+            "bearer": token["secret"], "request": request, "epoch": epoch}
+
+
+def verify_management(credentials):
+    status, session, _ = api("/api/v1/session", cookie=credentials["cookie"])
+    require(status == 200 and session["principal_id"] == credentials["principal"] and
+            session["expires_at"] == credentials["session_expires"], "sealed web session or original expiry was lost")
+    path = f"/api/v1/requests/{credentials['request']}?domain=management&epoch={credentials['epoch']}"
+    status, receipt, _ = api(path, bearer=credentials["bearer"])
+    require(status == 200 and receipt["request_id"] == credentials["request"] and
+            receipt["request_epoch"] == credentials["epoch"] and receipt["resource_ref"], "original token or receipt was lost")
+    return receipt["resource_ref"]
+
+
+def write_json(path, value):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as file:
+        json.dump(value, file, indent=2)
+        file.write("\n")
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def package_summary(package):
+    return {key: package[key] for key in ("sha256", "version", "commit")}
+
+
+def require_inactive_units():
+    require(all(output("systemctl", "show", "-p", "ActiveState", "--value", unit) == "inactive" for unit in UNITS),
+            "application units must stay inactive at the package recovery boundary")
+
+
+def upgrade_intent(candidate):
+    return {"boot_id": BOOT_ID.read_text().strip(), "sha256": candidate["sha256"], "filename": candidate["path"].name}
+
+
+def upgrade_worker(nonce, arch, path, sha256):
+    candidate = inspect_package("deb", approved_package(path), sha256, arch)
+    state = ROOT / nonce
+    directory = state.lstat()
+    require(state.resolve() == state and stat.S_ISDIR(directory.st_mode) and directory.st_uid == directory.st_gid == 0 and
+            stat.S_IMODE(directory.st_mode) == 0o700, "untrusted upgrade worker state")
+    intent = state / "upgrade-worker-intent.json"
+    planned = upgrade_intent(candidate)
+    require(0 < intent.lstat().st_size <= 512 and private_file(intent) and json.loads(intent.read_bytes()) == planned,
+            "upgrade worker does not match the recorded intent")
+    require_inactive_units()
+    write_json(state / "upgrade-worker-attempt.json", planned)
+    package_change("deb", "upgrade", candidate)
+    # Terminate only this fixture process, after the package manager and reload returned.
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+def reconcile_upgrade(candidate, arch, configuration, stopped_data, archive):
+    require_inactive_units()
+    db_status = output("dpkg-query", "-W", r"-f=${Status}\t${Version}\t${Architecture}\n", NAME)
+    require(db_status == f"install ok installed\t{candidate['package_version']}\t{arch}", "candidate Deb is not fully installed")
+    installed_package(candidate)
+    require(configuration_files() == configuration, "post-upgrade management configuration differs")
+    require(not any(os.path.lexists(path + suffix) for path in stopped_data for suffix in ("-wal", "-shm", "-journal")) and
+            data_files() == stopped_data, "post-upgrade stopped database pair differs")
+    for source, identity in stopped_data.items():
+        path = Path(source)
+        image = archive / path.name
+        require(file_identity(image) == [0, 0, 0o600, identity[3]] and checked_fixture_schema(image) == checked_fixture_schema(path),
+                "post-upgrade sealed database pair differs")
+
+
+def require_clean_application(state):
+    import grp
+    import pwd
+
+    paths = [CONFIG, DATABASES, IPC.parent, OVERRIDE.parent, state, *(Path("/") / name for name in FILES)]
+    require(not any(os.path.lexists(path) for path in paths), "application files or earlier fixture state already present")
+    for lookup in (pwd.getpwnam, grp.getgrnam):
+        try:
+            lookup(ACCOUNT)
+        except KeyError:
+            continue
+        raise RuntimeError("application account/group already exists")
+    for unit in UNITS:
+        require(run("systemctl", "show", "-p", "LoadState", "--value", unit, check=False).stdout.strip() == b"not-found",
+                "application unit or override already present")
+
+
+def install_prior(kind, prior):
+    exercise_stage("prior-install-started")
+    package_change(kind, "install", prior, progress=exercise_stage)
+    installed_package(prior, progress=exercise_stage)
+    require(not CONFIG.exists() and not DATABASES.exists(), "package created mutable app state")
+    require(run("getent", "passwd", ACCOUNT, check=False).returncode != 0, "package created application account")
+    exercise_stage("prior-application-state-absent")
+    require(all(run("systemctl", "is-active", unit, check=False).returncode != 0 and
+                run("systemctl", "is-enabled", unit, check=False).stdout.strip() == b"disabled" for unit in UNITS),
+            "package started or enabled application services")
+    exercise_stage("prior-services-disabled")
+
+
+def exercise(args, arch, host):
+    import pwd
+
+    state = ROOT / args.nonce
+    checker = None
+    alma_pilot = (host["distribution"], host["release"]) == ("almalinux", "9.9")
+    require(alma_pilot == (args.sqlite_checker_sha256 is not None), "fixture SQLite checker must match the reviewed Alma pilot")
+    if alma_pilot:
+        checker = prepare_schema_checker(args.sqlite_checker_sha256)
+        exercise_stage("schema-checker-verified")
+    require_clean_application(state)
+    exercise_stage("clean-guest-verified")
+    kind = args.format
+    prior = inspect_package(kind, approved_package(args.prior), args.prior_sha256, arch)
+    exercise_stage("prior-artifact-verified")
+    candidate = inspect_package(kind, approved_package(args.candidate), args.candidate_sha256, arch)
+    require(prior["version"] != candidate["version"] and prior["sha256"] != candidate["sha256"],
+            "two distinct supported release versions are needed")
+    exercise_stage("candidate-artifact-verified")
+    config = ovs_config()
+    exercise_stage("ovs-configuration-verified")
+    processes = ovs_identity()
+    exercise_stage("ovs-processes-verified")
+    forwarding()
+    print("package fixture stage: ovs-baseline-verified", file=sys.stderr, flush=True)
+    report = {"host": host, "format": kind, "prior": package_summary(prior), "candidate": package_summary(candidate),
+              "candidate_file": candidate["path"].name, "boot_id_before": BOOT_ID.read_text().strip(),
+              "ovs_config_sha256": config, "ovs_processes": processes,
+              "ovs_version": output("ovs-vswitchd", "--version").splitlines()[0], "stages": []}
+    exercise_stage("prior-report-ready")
+
+    def checkpoint(stage, witness):
+        require(not witness["errors"], "package lifecycle altered OVS")
+        if stage == "prior-installed":
+            exercise_stage("prior-forwarding-witness-clean")
+        if stage == "manager-schema-admission-verified":
+            exercise_stage("schema-forwarding-witness-clean")
+        require(ovs_config() == config and ovs_identity() == processes, "package lifecycle altered OVS")
+        report["stages"].append(stage)
+        print(f"package fixture stage: {stage}", file=sys.stderr, flush=True)
+
+    state.mkdir(mode=0o700)
+    with watch_forwarding() as witness:
+        install_prior(kind, prior)
+        checkpoint("prior-installed", witness)
+
+        password = configure_application()
+        verify_ready()
+        exercise_stage("prior-app-tls-ipc-ready")
+        credentials = seed_management(password)
+        exercise_stage("prior-app-credentials-seeded")
+        original_token = verify_management(credentials)
+        original_config = configuration_files()
+        account = pwd.getpwnam(ACCOUNT)
+        checkpoint("operator-bootstrap-verified", witness)
+
+        run("systemctl", "stop", *reversed(UNITS))
+        exercise_stage("pre-upgrade-services-stopped")
+        archive = state / "prior-data"
+        archive.mkdir(mode=0o700)
+        prior_hashes = {}
+        stopped_data = data_files()
+        for source in stopped_data:
+            image = archive / Path(source).name
+            prior_hashes[image] = snapshot_stopped_database(Path(source), image)
+        exercise_stage("pre-upgrade-pair-snapshotted")
+        versions = {image.name: checked_fixture_schema(image, checker) for image in prior_hashes}
+        prior_schema = versions["manager.db"]
+        checkpoint("pre-upgrade-pair-verified", witness)
+        if args.verify_post_upgrade_recovery:
+            write_json(state / "upgrade-worker-intent.json", upgrade_intent(candidate))
+            worker = run(sys.executable, "-I", "-B", SCRIPT_DIR / "lifecycle_vm.py", "upgrade-worker", "--nonce", args.nonce,
+                         "--candidate", candidate["path"], "--candidate-sha256", candidate["sha256"], timeout=240, check=False)
+            require(worker.returncode == -signal.SIGKILL and not worker.stdout, "upgrade worker did not lose its result at the expected boundary")
+            reconcile_upgrade(candidate, arch, original_config, stopped_data, archive)
+            # One sample may already be in flight when reconciliation finishes.
+            samples = witness["samples"]
+            wait_until(lambda: witness["samples"] >= samples + 2 or witness["errors"], "no fresh forwarding sample before service start", timeout=15)
+            require(not witness["errors"] and ovs_config() == config and ovs_identity() == processes, "upgrade recovery altered OVS")
+            report["post_upgrade_recovery"] = "worker-terminated-after-deb-commit"
+        else:
+            package_change(kind, "upgrade", candidate)
+            installed_package(candidate)
+            require(configuration_files() == original_config, "upgrade altered management configuration")
+            require(all(run("systemctl", "is-active", unit, check=False).returncode != 0 for unit in UNITS), "upgrade started application services")
+        run("systemctl", "start", *UNITS)
+        verify_ready()
+        require(verify_management(credentials) == original_token, "upgrade changed token identity")
+        checkpoint("candidate-upgrade-verified", witness)
+
+        exercise_stage("schema-services-stopping")
+        try:
+            run("systemctl", "stop", *reversed(UNITS))
+        except subprocess.TimeoutExpired:
+            exercise_stage("schema-services-stop-timeout")
+            raise
+        exercise_stage("schema-services-stopped")
+        compatibility = state / "compatibility-probe"
+        compatibility.mkdir(mode=0o700)
+        report["manager_schema_compatibility"] = verify_prior_manager_schema(
+            prior, DATABASES / "manager/manager.db", prior_schema, compatibility, checker)
+        require(all(file_identity(path) == [0, 0, 0o600, checksum] for path, checksum in prior_hashes.items()),
+                "package upgrade changed the sealed prior fixture copies")
+        exercise_stage("schema-prior-pair-unchanged")
+        checkpoint("manager-schema-admission-verified", witness)
+        saved = data_files()
+        package_change(kind, "remove", candidate)
+        require(not any(os.path.lexists(Path("/") / name) for name in FILES), "remove left package-owned files")
+        require(configuration_files() == original_config and data_files() == saved and pwd.getpwnam(ACCOUNT) == account,
+                "remove altered persistent application state")
+        checkpoint("default-removal-preserved-state", witness)
+
+        package_change(kind, "install", candidate)
+        installed_package(candidate)
+        require(configuration_files() == original_config and data_files() == saved, "reinstall altered persistent application state")
+        require(all(run("systemctl", "is-active", unit, check=False).returncode != 0 for unit in UNITS), "reinstall started application services")
+        # Re-establish explicit boot intent if the package manager removed dangling enable links.
+        run("systemctl", "enable", "--now", *UNITS)
+        verify_ready()
+        require(verify_management(credentials) == original_token, "reinstall changed token identity")
+        checkpoint("reinstall-verified", witness)
+
+    forwarding()
+    report["forwarding_samples"] = witness["samples"]
+    report["configuration"] = original_config
+    report["original_token_ref"] = original_token
+    write_json(state / "credentials.json", credentials)
+    write_json(state / "before-reboot.json", report)
+    print(json.dumps({key: value for key, value in report.items() if key != "configuration"}, indent=2))
+
+
+def verify_reboot(nonce, native, arch):
+    state = ROOT / nonce
+    paths = (state / "before-reboot.json", state / "credentials.json")
+    require(state.resolve() == state and all(private_file(path) for path in paths), "private pre-reboot package evidence missing")
+    evidence, credentials = (json.loads(path.read_bytes()) for path in paths)
+    boot = BOOT_ID.read_text().strip()
+    require(boot and boot != evidence["boot_id_before"], "reboot has not been observed")
+    print("package fixture stage: reboot-identity-verified", file=sys.stderr, flush=True)
+    kind = evidence["format"]
+    require(kind in (native, "tar"), "format is outside this VM's acceptance cell")
+    path = approved_package(ROOT / "artifacts" / evidence["candidate_file"])
+    candidate = inspect_package(kind, path, evidence["candidate"]["sha256"], arch)
+    require(package_summary(candidate) == evidence["candidate"], "post-boot candidate identity changed")
+    installed_package(candidate)
+    require(ovs_config() == evidence["ovs_config_sha256"], "OVS configuration changed across reboot")
+    ovs_processes = ovs_identity()
+    require(configuration_files() == evidence["configuration"], "management configuration changed across reboot")
+    require(all(output("systemctl", "is-enabled", unit) == "enabled" for unit in UNITS), "app bootstrap boot intent was lost")
+    verify_ready()
+    require(verify_management(credentials) == evidence["original_token_ref"], "token after reboot has different identity")
+    forwarding()
+    print("package fixture stage: boot-forwarding-verified", file=sys.stderr, flush=True)
+    evidence.update({"boot_id_after": boot, "boot_forwarding": True, "boot_ovs_processes": ovs_processes})
+    write_json(state / "after-reboot.json", evidence)
+    paths[1].unlink()
+    print(json.dumps({key: value for key, value in evidence.items() if key != "configuration"}, indent=2))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_subparsers(dest="mode", required=True)
+    inspect = modes.add_parser("inspect", help="read package files and metadata without installing")
+    inspect.add_argument("--format", choices=FORMATS, required=True)
+    inspect.add_argument("--package", type=Path, required=True)
+    inspect.add_argument("--sha256", required=True)
+    inspect.add_argument("--arch", choices=TARGETS, required=True)
+    lifecycle = modes.add_parser("exercise", help="exercise install, upgrade, remove, and reinstall in the isolated VM")
+    lifecycle.add_argument("--nonce", required=True)
+    lifecycle.add_argument("--format", choices=FORMATS, required=True)
+    lifecycle.add_argument("--prior", type=Path, required=True)
+    lifecycle.add_argument("--prior-sha256", required=True)
+    lifecycle.add_argument("--candidate", type=Path, required=True)
+    lifecycle.add_argument("--candidate-sha256", required=True)
+    lifecycle.add_argument("--sqlite-checker-sha256", help="use the reviewed native checker for closed Alma fixture snapshots")
+    lifecycle.add_argument("--verify-post-upgrade-recovery", action="store_true", help="exercise worker loss after a native Deb upgrade commits")
+    worker = modes.add_parser("upgrade-worker", help="execute the single preauthorized upgrade inside the lifecycle fixture")
+    worker.add_argument("--nonce", required=True)
+    worker.add_argument("--candidate", type=Path, required=True)
+    worker.add_argument("--candidate-sha256", required=True)
+    reboot = modes.add_parser("verify-reboot", help="verify after a harness-initiated VM reboot")
+    reboot.add_argument("--nonce", required=True)
+    args = parser.parse_args()
+    if args.mode == "inspect":
+        package = inspect_package(args.format, args.package, args.sha256, args.arch)
+        print(json.dumps({**package_summary(package), "files": sorted(package["files"])}, indent=2))
+    else:
+        if args.mode == "exercise":
+            exercise_stage("exercise-started")
+        native, arch, host = guard(args.nonce, progress=exercise_stage if args.mode == "exercise" else None)
+        if args.mode == "exercise":
+            exercise_stage("exercise-guard-verified")
+            require(args.format in (native, "tar"), "format is outside this VM's acceptance cell")
+            require(not args.verify_post_upgrade_recovery or args.format == "deb", "post-upgrade recovery currently requires a native Deb cell")
+            exercise(args, arch, host)
+        elif args.mode == "upgrade-worker":
+            require(native == "deb", "the upgrade worker requires a native Deb cell")
+            upgrade_worker(args.nonce, arch, args.candidate, args.candidate_sha256)
+        else:
+            verify_reboot(args.nonce, native, arch)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.DatabaseError,
+            tarfile.TarError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(f"package acceptance failed: {error}") from None
