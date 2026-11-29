@@ -778,8 +778,19 @@ test('native rolling VLAN checkpoint stages a reviewed destination Candidate wit
   await expect(page).toHaveURL(`${fixture.origin}${route}/${id}`);
   await expect(page.getByRole('heading', { name: 'Checkpoint details', exact: true })).toBeVisible();
   const review = page.getByRole('region', { name: 'Restore to Candidate', exact: true });
-  await review.getByRole('searchbox', { name: 'Find a destination Port', exact: true }).fill(destination.port);
+  const search = review.getByRole('searchbox', { name: 'Find a destination Port', exact: true });
+  await search.fill(destination.port);
+  const refreshingPorts = page.waitForResponse((response) =>
+    apiReply('GET', '/ports')(response) && !new URL(response.url()).searchParams.has('filter'));
+  await page.getByRole('button', { name: 'Refresh checkpoints', exact: true }).click();
+  const refreshedPorts = await refreshingPorts;
+  expect(refreshedPorts.status()).toBe(200);
+  await refreshedPorts.finished();
+  await expect(search).toHaveValue(destination.port);
+  const searching = page.waitForResponse((response) =>
+    apiReply('GET', '/ports')(response) && new URL(response.url()).searchParams.get('filter') === destination.port);
   await review.getByRole('button', { name: 'Search Ports', exact: true }).click();
+  expect((await searching).status()).toBe(200);
   await review.getByRole('link', { name: `Review ${destination.port}`, exact: true }).click();
   for (const reference of [id, digest, source.id, destination.id, member, before.revision]) {
     await expect(review.getByText(reference, { exact: true })).toBeVisible();

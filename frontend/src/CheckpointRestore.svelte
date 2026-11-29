@@ -10,6 +10,7 @@
 
   let { model, source, desktop }: { model: Model; source: CheckpointEvidence; desktop: boolean } = $props();
   const location = $derived(checkpointDestinationQuery(model.query));
+  const appliedFilter = $derived(location.filter);
   const inventory = $derived(model.checkpointRestorePorts.status === 'ready'
     ? currentVlanTransferInventory(model.checkpointRestorePorts.value) : null);
   const targets = $derived(inventory?.instance_generation === source.generation
@@ -20,7 +21,7 @@
   const review = $derived(checkpointRestoreReview(model));
   let filter = $state('');
   let reviewed = $state('');
-  $effect(() => { filter = location.filter; });
+  $effect(() => { filter = appliedFilter; });
   const reviewKey = $derived(desktop ? review?.key ?? '' : '');
   $effect(() => {
     if (reviewed && reviewed !== reviewKey) reviewed = '';
