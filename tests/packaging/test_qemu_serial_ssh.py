@@ -23,6 +23,7 @@ class SerialSSHTests(unittest.TestCase):
         self.assertIn("user,id=ssh,restrict=on,ipv6=off", qemu)
         self.assertFalse(any("hostfwd" in arg for arg in qemu))
         self.assertIn("virtio-serial-pci", qemu)
+        self.assertEqual(qemu[qemu.index("-cpu") + 1], "cortex-a72")
         self.assertIn(f"virtserialport,nr=1,chardev=serialssh,name={relay.PORT_NAME}", qemu)
         self.assertIn(f"socket,id=serialssh,path={relay.SOCKET_NAME},server=on,wait=off", qemu)
         self.assertIn("file:serial.log", qemu)
@@ -64,6 +65,11 @@ class SerialSSHTests(unittest.TestCase):
                                       "serve_serial_guest": Mock()})):
                 helper["collect_snapshot"](runner.GUEST_NETWORK_MAC, runner.GUEST_SSH_IP, "serial-relay", "a" * 32)
                 self.assertEqual(helper["observe_loopback_banner"].call_count, len(results))
+                self.assertEqual([call.args[0] for call in helper["emit_console"].call_args_list], [
+                    runner.BOOT_CONSOLE_PREFIX + b"snapshot-observing",
+                    runner.BOOT_CONSOLE_PREFIX + b"loopback-banner-probing",
+                    *(runner.BOOT_CONSOLE_PREFIX + outcome.encode("ascii") for outcome in results),
+                ])
                 if opens:
                     helper["serve_serial_guest"].assert_called_once_with("a" * 32)
                 else:

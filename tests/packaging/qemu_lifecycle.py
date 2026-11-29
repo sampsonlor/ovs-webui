@@ -144,7 +144,7 @@ BOOT_CONSOLE_MARKERS = {
                   "nic-present", "nic-absent", "nic-unknown",
                   "ipv4-present", "ipv4-absent", "ipv4-unknown", "port22-listening", "port22-closed",
                   "port22-unknown", "ed25519-key-present", "ed25519-key-absent", "ed25519-key-unknown",
-                  "loopback-banner-observed", "loopback-banner-refused", "loopback-banner-timeout",
+                  "loopback-banner-probing", "loopback-banner-observed", "loopback-banner-refused", "loopback-banner-timeout",
                   "loopback-banner-invalid", "loopback-banner-unavailable", "serial-relay-guard-failed",
                   "serial-relay-unavailable", "serial-relay-ready", "serial-relay-session-failed")
 }
@@ -237,20 +237,24 @@ def collect_snapshot(mac, ipv4, option="", nonce=""):
     time.sleep(55)
     signal.alarm(48 if option == "serial-relay" else 12)
     emit_console(b"package fixture console: snapshot-observing")
-    states = (*observe_network(mac, ipv4), observe_listener(), observe_key())
-    if option in {"loopback-banner", "serial-relay"}:
-        for attempt in range(8 if option == "serial-relay" else 1):
+    if option == "serial-relay":
+        # Probe the local service independently of the emulated NIC and procfs listener diagnostics.
+        emit_console(b"package fixture console: loopback-banner-probing")
+        for attempt in range(8):
             banner = observe_loopback_banner()
-            if banner == "loopback-banner-observed" or option != "serial-relay" or attempt == 7:
-                break
-            time.sleep(2)
-        states += (banner,)
+            emit_console(b"package fixture console: " + banner.encode("ascii"))
+            if banner == "loopback-banner-observed":
+                signal.alarm(0)
+                serve_serial_guest(nonce)
+                return
+            if attempt < 7:
+                time.sleep(2)
+        return
+    states = (*observe_network(mac, ipv4), observe_listener(), observe_key())
+    if option == "loopback-banner":
+        states += (observe_loopback_banner(),)
     for state in states:
         emit_console(b"package fixture console: " + state.encode("ascii"))
-    # A listening port alone can never activate the sideband transport.
-    if option == "serial-relay" and states[-1] == "loopback-banner-observed":
-        signal.alarm(0)
-        serve_serial_guest(nonce)
 """
 
 GUEST_SNAPSHOT_MAIN = """
@@ -427,7 +431,8 @@ def qemu_arguments(arch, port, firmware, *, distribution=None, serial_ssh=False)
     network = "user,id=ssh,restrict=on,ipv6=off"
     if not serial_ssh:
         network += f",hostfwd=tcp:127.0.0.1:{port}-{GUEST_SSH_IP}:22"
-    args = [binary, "-machine", machine, "-accel", "tcg,thread=multi", "-cpu", "max", "-smp", "2", "-m", "3072",
+    cpu = "cortex-a72" if serial_ssh else "max"
+    args = [binary, "-machine", machine, "-accel", "tcg,thread=multi", "-cpu", cpu, "-smp", "2", "-m", "3072",
             "-nodefaults", "-no-user-config", "-display", "none", "-monitor", "none", "-serial", "file:serial.log",
             "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
             "-netdev", network,
