@@ -444,8 +444,7 @@ def qemu_arguments(arch, port, firmware, *, distribution=None, serial_ssh=False)
     network = "user,id=ssh,restrict=on,ipv6=off"
     if not serial_ssh:
         network += f",hostfwd=tcp:127.0.0.1:{port}-{GUEST_SSH_IP}:22"
-    cpu = "cortex-a72" if serial_ssh else "max"
-    args = [binary, "-machine", machine, "-accel", "tcg,thread=multi", "-cpu", cpu, "-smp", "2", "-m", "3072",
+    args = [binary, "-machine", machine, "-accel", "tcg,thread=multi", "-cpu", "max", "-smp", "2", "-m", "3072",
             "-nodefaults", "-no-user-config", "-display", "none", "-monitor", "none", "-serial", "file:serial.log",
             "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
             "-netdev", network,
@@ -549,7 +548,15 @@ def ssh_arguments(port, *, readiness=False, boot_probe=False):
 
 
 APT_STATUS_MARKER = re.compile(rb"package fixture apt status: (-?[0-9]{1,3})")
-AUTH_STATUS_MARKER = re.compile(rb"package fixture auth status: ([1-5][0-9]{2})")
+AUTH_DIAGNOSTIC_MARKERS = (
+    (re.compile(rb"package fixture auth status: ([1-5][0-9]{2})"), "auth HTTP status"),
+    (re.compile(rb"package fixture auth elapsed ms: ([0-9]{1,7})"), "auth elapsed ms"),
+    (re.compile(rb"package fixture auth transport: ((?:timeout|eof|tls|invalid-response|io|http) [0-9]{1,7})"), "auth transport"),
+    (re.compile(rb"package fixture auth IPC: ((?:storage_busy|storage_canceled|storage_commit_unknown|storage_unavailable|"
+                rb"storage_not_found|deadline_exceeded|canceled|domain_rejection|transport_timeout|ipc_queue_full) "
+                rb"(?:active|deadline_exceeded|canceled))"), "auth IPC"),
+    (re.compile(rb"package fixture bootstrap elapsed ms: ([0-9]{1,7})"), "bootstrap elapsed ms"),
+)
 APT_ERROR_MARKER = re.compile(rb"package fixture apt error: ([A-Za-z0-9 .,:;()!?=+_%\-\[\]]{1,160})")
 
 
@@ -569,10 +576,11 @@ def guest_failure(action, stderr, *, transport_timeout=False, exit_status=None):
         phase = ssh_readiness_phase(stderr)
         if phase >= 0:
             detail += ", ssh-progress: " + SSH_READINESS_PHASES[phase][0]
-    if action == "exercise" and stage in {"prior-app-login-reply", "prior-app-elevation-reply", "prior-app-token-reply"}:
-        status = next((match[1] for line in lines if (match := AUTH_STATUS_MARKER.fullmatch(line))), None)
-        if status is not None:
-            detail += ", auth HTTP status: " + status.decode("ascii")
+    if action == "exercise" and stage.startswith(("prior-app-login-", "prior-app-elevation-", "prior-app-token-")):
+        for pattern, label in AUTH_DIAGNOSTIC_MARKERS:
+            value = next((match[1] for line in lines if (match := pattern.fullmatch(line))), None)
+            if value is not None:
+                detail += f", {label}: {value.decode('ascii')}"
     if action == "exercise" and stage.startswith("prior-apt-"):
         status = next((match for line in lines if (match := APT_STATUS_MARKER.fullmatch(line))), None)
         if status is not None and 0 < abs(int(status[1])) <= 255:

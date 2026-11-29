@@ -25,7 +25,7 @@ class SerialSSHTests(unittest.TestCase):
         self.assertIn("user,id=ssh,restrict=on,ipv6=off", qemu)
         self.assertFalse(any("hostfwd" in arg for arg in qemu))
         self.assertIn("virtio-serial-pci", qemu)
-        self.assertEqual(qemu[qemu.index("-cpu") + 1], "cortex-a72")
+        self.assertEqual(qemu[qemu.index("-cpu") + 1], "max")
         self.assertIn(f"virtserialport,nr=1,chardev=serialssh,name={relay.PORT_NAME}", qemu)
         self.assertIn(f"socket,id=serialssh,path={relay.SOCKET_NAME},server=on,wait=off", qemu)
         self.assertIn("file:serial.log", qemu)

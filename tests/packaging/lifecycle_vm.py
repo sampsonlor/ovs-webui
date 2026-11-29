@@ -4,6 +4,7 @@ import argparse
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -619,7 +620,9 @@ def configure_application():
         run(*cli, keys, "--database", database)
         exercise_stage(milestone)
     password = "package-ci-" + secrets.token_hex(20)
+    bootstrap_started = time.monotonic()
     run(mgrd, "--bootstrap-admin", "admin", "--database", manager / "manager.db", input_data=(password + "\n").encode())
+    print(f"package fixture bootstrap elapsed ms: {int((time.monotonic() - bootstrap_started) * 1000)}", file=sys.stderr, flush=True)
     exercise_stage("prior-app-admin-initialized")
     run("systemctl", "enable", "--now", *UNITS)
     exercise_stage("prior-app-services-started")
@@ -665,35 +668,75 @@ def verify_ready():
     verify_daemons()
 
 
-def auth_fixture_reply(stage, status, expected):
-    exercise_stage(stage)
-    if status != expected:
-        print(f"package fixture auth status: {status}", file=sys.stderr, flush=True)
+AUTH_IPC_OPERATIONS = {"login": "auth.authenticate", "elevation": "auth.reauthenticate", "token": "security.execute"}
+AUTH_IPC_CLASSES = {"storage_busy", "storage_canceled", "storage_commit_unknown", "storage_unavailable",
+                    "storage_not_found", "deadline_exceeded", "canceled", "domain_rejection", "transport_timeout", "ipc_queue_full"}
+
+
+def auth_fixture_ipc_failure(step):
+    try:
+        journal = run("journalctl", "--boot=0", "--unit=ovs-mgrd.service", "--lines=24",
+                      "--output=json", "--output-fields=MESSAGE", "--no-pager", timeout=4)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return
+    if len(journal.stdout) > 64 << 10:
+        return
+    for line in reversed(journal.stdout.splitlines()):
+        try:
+            message = json.loads(line)["MESSAGE"]
+            record = json.loads(message)
+        except (KeyError, ValueError, TypeError, RecursionError):
+            continue
+        if not isinstance(record, dict) or record.get("msg") != "ipc_request_rejected" or record.get("operation") != AUTH_IPC_OPERATIONS[step]:
+            continue
+        reason, state = record.get("error_class"), record.get("request_state")
+        if (isinstance(reason, str) and reason in AUTH_IPC_CLASSES and isinstance(state, str) and
+                state in {"active", "deadline_exceeded", "canceled"}):
+            print(f"package fixture auth IPC: {reason} {state}", file=sys.stderr, flush=True)
+            break
+
+
+def auth_fixture_request(step, expected, path, body, **options):
+    exercise_stage(f"prior-app-{step}-started")
+    started = time.monotonic()
+    try:
+        reply = api(path, "POST", body, timeout=20, **options)
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        reason = error.reason if isinstance(error, urllib.error.URLError) else error
+        categories = ((TimeoutError, "timeout"), (http.client.RemoteDisconnected, "eof"),
+                      (ssl.SSLError, "tls"), (ValueError, "invalid-response"), (OSError, "io"))
+        category = next((name for kind, name in categories if isinstance(reason, kind)), "http")
+        elapsed = int((time.monotonic() - started) * 1000)
+        print(f"package fixture auth transport: {category} {elapsed}", file=sys.stderr, flush=True)
+        auth_fixture_ipc_failure(step)
+        raise RuntimeError("fixture authentication request failed") from None
+    exercise_stage(f"prior-app-{step}-reply")
+    if reply[0] != expected:
+        elapsed = int((time.monotonic() - started) * 1000)
+        print(f"package fixture auth status: {reply[0]}", file=sys.stderr, flush=True)
+        print(f"package fixture auth elapsed ms: {elapsed}", file=sys.stderr, flush=True)
+        auth_fixture_ipc_failure(step)
         raise RuntimeError("fixture authentication request failed")
+    return reply
 
 
 def seed_management(password):
-    # Let the emulated HTTPS stack receive and classify the application's own bounded response.
-    exercise_stage("prior-app-login-started")
-    status, session, headers = api("/api/v1/sessions", "POST", {"provider": "local", "username": "admin", "password": password},
-                                   timeout=20)
-    auth_fixture_reply("prior-app-login-reply", status, 201)
+    # Receive the bounded application response without replaying a request.
+    _, session, headers = auth_fixture_request("login", 201, "/api/v1/sessions",
+                                               {"provider": "local", "username": "admin", "password": password})
     cookie = headers["Set-Cookie"].split(";", 1)[0]
-    exercise_stage("prior-app-elevation-started")
-    status, elevated, _ = api("/api/v1/session/reauthentication", "POST", {"password": password},
-                             cookie=cookie, csrf=session["csrf_token"], timeout=20)
-    auth_fixture_reply("prior-app-elevation-reply", status, 200)
+    _, elevated, _ = auth_fixture_request("elevation", 200, "/api/v1/session/reauthentication",
+                                         {"password": password}, cookie=cookie, csrf=session["csrf_token"])
     value = (int(time.time() * 1000) << 80) | secrets.randbits(80)
     value = (value & ~(15 << 76) & ~(3 << 62)) | (7 << 76) | (2 << 62)
     request = str(uuid.UUID(int=value))
     epoch = elevated["request_epochs"]["management"]
-    exercise_stage("prior-app-token-started")
-    status, token, _ = api("/api/v1/tokens", "POST", {"request_id": request, "name": "synthetic-package-fixture",
-                           "scopes": ["state.read", "requests.read", "access.tokens.self"],
-                           "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()},
-                           cookie=cookie, csrf=elevated["csrf_token"],
-                           extra={"Idempotency-Key": request, "X-OVS-Request-Epoch": epoch}, timeout=20)
-    auth_fixture_reply("prior-app-token-reply", status, 201)
+    _, token, _ = auth_fixture_request("token", 201, "/api/v1/tokens",
+                                      {"request_id": request, "name": "synthetic-package-fixture",
+                                       "scopes": ["state.read", "requests.read", "access.tokens.self"],
+                                       "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()},
+                                      cookie=cookie, csrf=elevated["csrf_token"],
+                                      extra={"Idempotency-Key": request, "X-OVS-Request-Epoch": epoch})
     require(token.get("secret_available"), "fixture token creation failed")
     return {"cookie": cookie, "principal": session["principal_id"], "session_expires": session["expires_at"],
             "bearer": token["secret"], "request": request, "epoch": epoch}

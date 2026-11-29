@@ -147,8 +147,8 @@ The launcher gives QEMU a read-only code image and a writable private copy of
 the variable store. Both architectures use TCG.
 [Canonical ARM QEMU firmware layout](https://ubuntu.com/hardware/docs/boards/how-to/ubuntu_supported/qemu-arm64/)
 
-The Ubuntu arm64 CI cells use QEMU’s fixed Cortex-A72 model and carry
-OpenSSH over an isolated VirtIO serial port.
+The Ubuntu arm64 CI cells use two emulated CPUs and carry OpenSSH over
+an isolated VirtIO serial port.
 The runner checks the private Unix socket belongs to its QEMU process. The guest
 opens the relay only after seeing the stock OpenSSH server respond locally.
 It forwards only to that guest loopback service. The host still authenticates

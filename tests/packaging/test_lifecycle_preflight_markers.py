@@ -74,12 +74,31 @@ class LifecyclePreflightMarkers(unittest.TestCase):
         error_reply = (503, {"detail": "private"}, {})
         with (patch.object(lifecycle, "api", return_value=error_reply) as api,
               redirect_stderr(io.StringIO()) as stderr,
+              patch.object(lifecycle, "run", side_effect=RuntimeError("private log unavailable")),
+              patch.object(lifecycle.time, "monotonic", side_effect=[1.0, 1.5]),
               self.assertRaisesRegex(RuntimeError, "fixture authentication request failed")):
             lifecycle.seed_management("private")
         api.assert_called_once()
         self.assertEqual(api.call_args.kwargs["timeout"], 20)
         problem = runner.guest_failure("exercise", stderr.getvalue().encode("ascii"))
-        self.assertEqual(problem, "guest action exercise failed (last stage: prior-app-login-reply, auth HTTP status: 503)")
+        self.assertEqual(problem, "guest action exercise failed (last stage: prior-app-login-reply, "
+                                  "auth HTTP status: 503, auth elapsed ms: 500)")
+
+    def test_prior_auth_transport_only_reads_bounded_current_boot_diagnostics(self):
+        message = json.dumps({"msg": "ipc_request_rejected", "operation": "auth.authenticate",
+                              "error_class": "storage_canceled", "request_state": "deadline_exceeded", "private": "secret"})
+        response = SimpleNamespace(stdout=(json.dumps({"MESSAGE": message}) + "\n").encode())
+        with (patch.object(lifecycle, "api", side_effect=lifecycle.http.client.RemoteDisconnected("private")),
+              patch.object(lifecycle, "run", return_value=response) as journal,
+              patch.object(lifecycle.time, "monotonic", side_effect=[1.0, 6.0]),
+              redirect_stderr(io.StringIO()) as stderr,
+              self.assertRaisesRegex(RuntimeError, "fixture authentication request failed")):
+            lifecycle.seed_management("private")
+        journal.assert_called_once_with("journalctl", "--boot=0", "--unit=ovs-mgrd.service", "--lines=24",
+                                        "--output=json", "--output-fields=MESSAGE", "--no-pager", timeout=4)
+        problem = runner.guest_failure("exercise", stderr.getvalue().encode("ascii"))
+        self.assertEqual(problem, "guest action exercise failed (last stage: prior-app-login-started, "
+                                  "auth transport: eof 5000, auth IPC: storage_canceled deadline_exceeded)")
 
     def test_unknown_stage_is_not_emitted(self):
         stderr = io.StringIO()
