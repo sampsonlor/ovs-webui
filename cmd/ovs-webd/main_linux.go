@@ -36,7 +36,7 @@ func run() int {
 	key := flag.String("tls-key", "", "Explicit legacy static TLS private key file")
 	origin := flag.String("public-origin", "", "Canonical HTTPS origin for browser writes and WebSocket access")
 	version := flag.Bool("version", false, "Print build version")
-	database := flag.String("database", "/var/lib/ovs-webui/web/web.db", "Private web database path")
+	database := flag.String("database", backupop.CanonicalWebDatabase, "Private web database path")
 	initialize := flag.Bool("init-database", false, "Explicitly initialize a new database and exit; never overwrite")
 	sessionKeyPath := flag.String("session-key-file", "", "Private session key (default: session.key beside web.db)")
 	initSessionKey := flag.Bool("init-session-key", false, "Explicitly create a new session key and exit; never overwrite")
@@ -67,6 +67,14 @@ func run() int {
 		return 2
 	}
 	syscall.Umask(0077)
+	if actions == 0 {
+		release, err := backupop.HoldPairedStartup(*database)
+		if err != nil {
+			logger.Error("paired_restore_startup_blocked", "code", err.Error())
+			return 1
+		}
+		defer release()
+	}
 	if *backupComponent {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()

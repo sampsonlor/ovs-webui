@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sampsonlor/ovs-webui/internal/authn"
+	"github.com/sampsonlor/ovs-webui/internal/backupop"
 	"github.com/sampsonlor/ovs-webui/internal/buildinfo"
 	"github.com/sampsonlor/ovs-webui/internal/capture"
 	"github.com/sampsonlor/ovs-webui/internal/inventory"
@@ -47,7 +48,7 @@ func run() int {
 	gid := flag.Uint("webd-gid", 0, "Required ovs-webd socket group GID")
 	version := flag.Bool("version", false, "Print build version")
 	allowServiceRestart := flag.Bool("allow-management-service-restart", false, "Opt in to an authorized restart of the two qualified OVS WebUI systemd services")
-	database := flag.String("database", "/var/lib/ovs-webui/manager/manager.db", "Private manager database path")
+	database := flag.String("database", backupop.CanonicalManagerDatabase, "Private manager database path")
 	initialize := flag.Bool("init-database", false, "Explicitly initialize a new database and exit; never overwrite")
 	authKeyPath := flag.String("auth-key-file", "", "Private authentication key (default: auth.key beside manager.db)")
 	initAuthKey := flag.Bool("init-auth-key", false, "Explicitly create a new authentication key and exit; never overwrite")
@@ -224,6 +225,14 @@ func run() int {
 		return 2
 	}
 	syscall.Umask(0077)
+	if actions == 0 {
+		release, err := backupop.HoldPairedStartup(*database)
+		if err != nil {
+			logger.Error("paired_restore_startup_blocked", "code", err.Error())
+			return 1
+		}
+		defer release()
+	}
 	if checkpointRequested {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()

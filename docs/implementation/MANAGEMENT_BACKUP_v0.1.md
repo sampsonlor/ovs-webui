@@ -91,6 +91,24 @@ private keys and records no decryption result.
    and bind `--reconcile-ovsdb` to separately reviewed current OVS identity
    evidence before enabling managed writes.
 
+Both normal daemon entry points take a shared startup lease on the existing
+root-owned `/var/lib/ovs-webui` directory for the canonical database paths. The
+installer must take an exclusive lease on that same directory inode before
+acquiring both database process guards, publish a root-owned `0600`
+`restore-install.pending` journal there, and synchronize the journal and its
+directory before either replacement. Keep the directory inode and access mode
+fixed until both services are stopped and installation is complete. After a
+crash, a remaining journal blocks both services even after the kernel releases
+the process locks. Daemons check journal metadata and never open its contents.
+The installer must verify both installed stores and their security postconditions,
+publish a durable terminal receipt, and synchronize removal of the pending
+journal before releasing the exclusive lease. The startup lease does not create
+the state directory or the journal. Custom database paths and a canonical common
+directory with search-only access remain outside the in-place installation
+scope. Enabling in-place installation requires the shared directory to be
+readable and searchable by both owners, both daemon binaries to include the
+startup gate, and all offline owner commands to remain stopped during recovery.
+
 ## Prepare a fresh offline destination
 
 Supply a separate, existing root-owned destination parent that the installed

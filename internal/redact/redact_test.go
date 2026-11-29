@@ -14,11 +14,16 @@ func TestOperationalLogsAndDiagnosticDocumentsRedactSecrets(t *testing.T) {
 	logger := slog.New(New(slog.NewJSONHandler(&out, nil))).With("service", "ovs-webd", "password", raw)
 	logger.Info(raw, "url", raw, "error", raw, "cookie", "ovss_synthetic", "nested", slog.GroupValue(slog.String("private_key", raw)))
 	logger.Info("security_action_completed", "code", "KEY_ROTATED")
+	logger.Error("paired_restore_startup_blocked", "code", "RESTORE_INSTALL_PENDING", "error", raw)
 	if strings.Contains(out.String(), raw) || strings.Contains(out.String(), "ovss_synthetic") {
 		t.Fatal("log secret leak")
 	}
 	if !strings.Contains(out.String(), "KEY_ROTATED") {
 		t.Fatal("stable error code lost")
+	}
+	if !strings.Contains(out.String(), `"msg":"paired_restore_startup_blocked"`) ||
+		!strings.Contains(out.String(), `"code":"RESTORE_INSTALL_PENDING"`) {
+		t.Fatal("paired restore refusal was lost in log redaction")
 	}
 	doc := Document(map[string]any{"private_key_pem": raw, "nested": []any{map[string]any{"token": raw, "note": "ovsg_synthetic"}}, "label": "public", "password": raw, "certificate_pem": "public-cert"})
 	blob, _ := json.Marshal(doc)

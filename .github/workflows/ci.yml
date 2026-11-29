@@ -213,6 +213,50 @@ jobs:
             -test.run '^Test(FreshRestoreWorkspacePreservesStageAndRefusesReplacement|ReadPublishedRestoreManifestRequiresExactRootOwnedReport)$' \
             -test.v=test2json -test.timeout=60s \
             | go tool test2json -t -p native-backup-owner-guards | tee test-results/go-offline-backup-owner-guards.json
+      - name: Offline paired recovery after interrupted database exchange
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -o pipefail
+          test "$(id -u)" -ne 0
+          # SQLite checks every ancestor. Use the system sticky, root-owned
+          # temporary root and let each test allocate its private directory.
+          env -u OVS_WEBUI_PAIRED_RESTORE_TEST_ROOT -u OVS_WEBUI_PAIRED_RESTORE_TEST_REVIEW \
+            TMPDIR=/tmp GOTMPDIR=/tmp OVS_WEBUI_PAIRED_INSTALL_NATIVE_TEST=1 outputs/runtime/backupop.test \
+            -test.run '^(TestClosedInstallSlot|TestFixturePairedRestore)' -test.v=test2json -test.timeout=60s \
+            | go tool test2json -t -p native-paired-database-recovery | tee test-results/go-offline-paired-database-recovery.json
+          jq -e -s '
+            ([.[] | select(.Action == "pass" and (.Test | type) == "string" and (.Test | contains("/") | not)) | .Test] | sort)
+            == [
+              "TestClosedInstallSlotExchangesSQLiteImagesWithoutReplaying",
+              "TestClosedInstallSlotRefusesUnsealedImagesAndCompetingWriters",
+              "TestClosedInstallSlotRejectsDifferentReviewAndCancellation",
+              "TestFixturePairedRestoreCannotSubstituteEmptyServiceWitness",
+              "TestFixturePairedRestoreRefusesLostIdentityBeforeEitherExchange",
+              "TestFixturePairedRestoreResumesAfterLostFirstExchange"
+            ] and all(.[]; .Action != "skip" and .Action != "fail")
+          ' test-results/go-offline-paired-database-recovery.json >/dev/null
+      - name: Native Manager and Web restore custody boundaries
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -o pipefail
+          sudo -- env -u OVS_WEBUI_CROSS_OWNER_PROBE -u OVS_WEBUI_CROSS_OWNER_WEB_SHA256 \
+            TMPDIR=/tmp GOTMPDIR=/tmp OVS_WEBUI_CI_RESTORE_CROSS_OWNER=1 \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            outputs/runtime/backupop.test -test.run '^TestNativeRestoreCrossOwnerCustody$' -test.v=test2json -test.timeout=60s \
+            | go tool test2json -t -p native-paired-restore-custody | tee test-results/go-offline-paired-restore-custody.json
+          jq -e -s '
+            ([.[] | select(.Action == "pass" and (.Test // "") != "") | .Test] == ["TestNativeRestoreCrossOwnerCustody"])
+            and all(.[]; .Action != "skip" and .Action != "fail")
+          ' test-results/go-offline-paired-restore-custody.json >/dev/null
+      - name: Both normal daemon entry points block before opening a pending pair
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo -- env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            unshare --mount --net --propagation private -- /bin/bash tests/daemon/paired_startup_probe.sh \
+            "$PWD/outputs/runtime" "$(id -u)" "$(id -g)" > test-results/go-offline-paired-startup.json
+          jq -e '.services == {"ovs-mgrd": "RESTORE_INSTALL_PENDING", "ovs-webd": "RESTORE_INSTALL_PENDING"} and
+                 .original_pending_marker_preserved and .database_or_process_lock_created == false' \
+            test-results/go-offline-paired-startup.json >/dev/null
       - name: Native OVS lifecycle and management-path observations
         if: runner.environment == 'github-hosted'
         run: |
@@ -537,6 +581,9 @@ jobs:
             test-results/go-management-path-rehearsal-native.json
             test-results/go-offline-backup-proof.json
             test-results/go-offline-backup-owner-guards.json
+            test-results/go-offline-paired-database-recovery.json
+            test-results/go-offline-paired-restore-custody.json
+            test-results/go-offline-paired-startup.json
             test-results/go-offline-vlan-checkpoint.json
             test-results/go-offline-backup-journal.log
             test-results/go-auth-smoke.json
