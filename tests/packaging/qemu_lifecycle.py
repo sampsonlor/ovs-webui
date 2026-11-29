@@ -444,7 +444,8 @@ def qemu_arguments(arch, port, firmware, *, distribution=None, serial_ssh=False)
     network = "user,id=ssh,restrict=on,ipv6=off"
     if not serial_ssh:
         network += f",hostfwd=tcp:127.0.0.1:{port}-{GUEST_SSH_IP}:22"
-    args = [binary, "-machine", machine, "-accel", "tcg,thread=multi", "-cpu", "max", "-smp", "2", "-m", "3072",
+    cpu = "neoverse-n1" if serial_ssh else "max"
+    args = [binary, "-machine", machine, "-accel", "tcg,thread=multi", "-cpu", cpu, "-smp", "2", "-m", "3072",
             "-nodefaults", "-no-user-config", "-display", "none", "-monitor", "none", "-serial", "file:serial.log",
             "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
             "-netdev", network,
