@@ -50,13 +50,14 @@ class UbuntuPilotInputTests(unittest.TestCase):
                     (stage / slot).mkdir()
                     formats = {}
                     for kind, filename in (("deb", f"ovs-webui_{version}-1_{arch}.deb"),
+                                           ("rpm", f"ovs-webui-{version}-1.{pilot.NATIVE_MACHINE[arch]}.rpm"),
                                            ("tar", f"ovs-webui-{version}-1-linux-{arch}.tar.gz")):
                         file = stage / slot / filename
                         file.write_text(f"{slot} {kind}")
                         formats[kind] = {"file": file.relative_to(stage).as_posix(), "sha256": pilot.digest(file)}
                     doc["packages"][slot] = {"commit": commit, "version": version, "formats": formats}
                 (stage / "pair.json").write_text(json.dumps(doc))
-                for kind in ("deb", "tar"):
+                for kind in ("deb", "rpm", "tar"):
                     with self.subTest(kind=kind):
                         pair = pilot.package_pair(stage, candidate, arch, kind)
                         self.assertEqual(pair["candidate"]["commit"], candidate)
@@ -70,8 +71,8 @@ class UbuntuPilotInputTests(unittest.TestCase):
                         candidate_file.write_text("different")
                         with self.assertRaisesRegex(RuntimeError, f"candidate {kind} artifact bytes"):
                             pilot.package_pair(stage, candidate, arch, kind)
-                with self.assertRaisesRegex(RuntimeError, "unsupported Ubuntu pilot package format"):
-                    pilot.package_pair(stage, candidate, arch, "rpm")
+                with self.assertRaisesRegex(RuntimeError, "unsupported Linux pilot package format"):
+                    pilot.package_pair(stage, candidate, arch, "unknown")
                 formats = doc["packages"]["candidate"]["formats"]
                 formats["tar"] = formats["deb"]
                 (stage / "pair.json").write_text(json.dumps(doc))

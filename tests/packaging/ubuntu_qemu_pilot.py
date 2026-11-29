@@ -319,7 +319,7 @@ def stage_firmware(work, metadata):
 
 
 def package_pair(root, commit, arch, kind):
-    require(kind in ("deb", "tar"), "unsupported Ubuntu pilot package format")
+    require(kind in ("deb", "rpm", "tar"), "unsupported Linux pilot package format")
     pair_path = root / "pair.json"
     require(re.fullmatch("[a-f0-9]{40}", commit) and commit != PRIOR_COMMIT and
             pair_path.resolve() == pair_path and pair_path.is_file() and pair_path.stat().st_size <= 32 << 10,
@@ -330,7 +330,12 @@ def package_pair(root, commit, arch, kind):
     for slot, sha, version in (("prior", PRIOR_COMMIT, "0.1.0"), ("candidate", commit, "0.1.1")):
         metadata = doc["packages"][slot]
         artifact = metadata["formats"][kind]
-        filename = f"ovs-webui_{version}-1_{arch}.deb" if kind == "deb" else f"ovs-webui-{version}-1-linux-{arch}.tar.gz"
+        filenames = {
+            "deb": f"ovs-webui_{version}-1_{arch}.deb",
+            "rpm": f"ovs-webui-{version}-1.{NATIVE_MACHINE[arch]}.rpm",
+            "tar": f"ovs-webui-{version}-1-linux-{arch}.tar.gz",
+        }
+        filename = filenames[kind]
         relative = f"{slot}/{filename}"
         require(metadata["commit"] == sha and metadata["version"] == version and artifact["file"] == relative and
                 SHA256.fullmatch(artifact["sha256"]), f"{slot} {kind} artifact identity differs")

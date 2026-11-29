@@ -34,6 +34,9 @@ TOPOLOGY = ("add-br", "ci-pkg", "--", "set", "Bridge", "ci-pkg", "datapath_type=
             "--", "add-port", "ci-pkg", "ci-pkg-out", "--", "set", "Interface", "ci-pkg-out", "type=dummy", "ofport_request=2")
 STAGE_PREFIX = "package fixture stage: "
 CATEGORY_PREFIX = "package fixture category: "
+ALMA_NATIVE_DAEMONS = ("ovsdb-server", "ovs-vswitchd")
+ALMA_SOCKET_NAMES = ("db.sock", "db.ctl", "switch.ctl", "ci-pkg.mgmt")
+SELINUX_TYPE_ATTR = "security.selinux"
 SERVICE_STAGES = frozenset({
     "ovs-fixture-service-guard-verified", "ovs-fixture-service-paths-verified", "ovs-fixture-database-prepared",
     "ovs-fixture-db-listening", "ovs-fixture-switch-launched", "ovs-fixture-mgmt-listening",
@@ -41,6 +44,9 @@ SERVICE_STAGES = frozenset({
     "ovs-fixture-forwarding-verified", "ovs-fixture-ready-published",
 })
 LOADER_CATEGORIES = frozenset({"fixture-tool-loader-missing-library", "fixture-tool-loader-abi"})
+CONFINEMENT_CATEGORIES = frozenset({"fixture-selinux-enforcing-unverified", "fixture-selinux-file-label",
+                                    "fixture-selinux-process-domain", "fixture-selinux-daemon-exec-denied"})
+SERVICE_CATEGORIES = LOADER_CATEGORIES | CONFINEMENT_CATEGORIES
 MAX_JOURNAL_LINES = 40
 MAX_JOURNAL_BYTES = 256 << 10
 
@@ -78,7 +84,7 @@ def unit_journal_evidence(raw):
             continue
         if message.startswith(STAGE_PREFIX) and message[len(STAGE_PREFIX):] in SERVICE_STAGES:
             last_stage = message[len(STAGE_PREFIX):]
-        if message.startswith(CATEGORY_PREFIX) and message[len(CATEGORY_PREFIX):] in LOADER_CATEGORIES:
+        if message.startswith(CATEGORY_PREFIX) and message[len(CATEGORY_PREFIX):] in SERVICE_CATEGORIES:
             category = message[len(CATEGORY_PREFIX):]
         elif known := loader_category(message):
             category = known
@@ -127,6 +133,72 @@ def regular(path, mode=None):
 def private_dir(path):
     info = path.lstat()
     return path.resolve() == path and stat.S_ISDIR(info.st_mode) and info.st_uid == info.st_gid == 0 and stat.S_IMODE(info.st_mode) == 0o700
+
+
+def selinux_context_fields(context):
+    fields = context.rstrip(b"\0\n").split(b":", 3)
+    require(len(fields) == 4 and all(fields), "invalid SELinux context")
+    return fields
+
+
+def alma_enforcing():
+    try:
+        mode = command("/usr/sbin/getenforce", timeout=5).stdout.strip()
+        with Path("/sys/fs/selinux/enforce").open("rb") as kernel:
+            require(mode == b"Enforcing" and kernel.read(4).strip() == b"1", "native SELinux Enforcing is required")
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        report_category("fixture-selinux-enforcing-unverified")
+        raise
+
+
+def require_alma_inode_type(path, expected):
+    try:
+        context = os.getxattr(path, SELINUX_TYPE_ATTR, follow_symlinks=False)
+        require(selinux_context_fields(context)[2] == expected, "private OVS SELinux file type differs")
+    except (OSError, RuntimeError):
+        report_category("fixture-selinux-file-label")
+        raise
+
+
+def label_new_alma_fixture_inode(path):
+    # Only new, fixed fixture inodes may be labeled. Never rewrite policy or
+    # relabel a file in the installed OVS package, sockets, or an existing DB.
+    labels = {DATABASE.parent: b"openvswitch_rw_t", DATABASE: b"openvswitch_rw_t", RUN: b"openvswitch_var_run_t"}
+    require(path in labels, "the SELinux label is limited to new private OVS fixture inodes")
+    directory = path != DATABASE
+    try:
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+        fd = os.open(path, flags | (os.O_DIRECTORY if directory else 0))
+        try:
+            info = os.fstat(fd)
+            valid_type = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+            require(valid_type and info.st_uid == info.st_gid == 0 and
+                    stat.S_IMODE(info.st_mode) == (0o700 if directory else 0o600), "invalid private OVS labeling inode")
+            fields = selinux_context_fields(os.getxattr(fd, SELINUX_TYPE_ATTR))
+            if fields[2] != labels[path]:
+                fields[2] = labels[path]
+                os.setxattr(fd, SELINUX_TYPE_ATTR, b":".join(fields) + b"\0")
+            observed = selinux_context_fields(os.getxattr(fd, SELINUX_TYPE_ATTR))
+            require(observed == fields, "private OVS label update was not verified")
+        finally:
+            os.close(fd)
+    except (OSError, RuntimeError):
+        report_category("fixture-selinux-file-label")
+        raise
+
+
+def require_alma_child(child, executable):
+    try:
+        require(child.poll() is None and child.pid > 1, "native OVS child exited")
+        proc = Path(f"/proc/{child.pid}")
+        require(os.path.samefile(proc / "exe", executable) and os.path.samefile(proc / "ns/net", "/proc/self/ns/net"),
+                "native OVS child executable or private namespace differs")
+        with (proc / "attr/current").open("rb") as security:
+            require(selinux_context_fields(security.read(256))[2] == b"openvswitch_t", "native OVS did not enter its SELinux domain")
+        require(child.poll() is None, "native OVS child changed during the label check")
+    except (OSError, RuntimeError):
+        report_category("fixture-selinux-process-domain")
+        raise
 
 
 def command(*args, check=True, timeout=20):
@@ -209,7 +281,7 @@ WantedBy=multi-user.target
 """
 
 
-def install(nonce):
+def install(nonce, *, confined_alma=False):
     interpreter = Path(sys.executable).resolve()
     unit = unit_text(str(interpreter), nonce)
     require(regular(interpreter) and regular(schema()), "use an installed root-owned Python and reviewed distro OVS schema")
@@ -218,6 +290,8 @@ def install(nonce):
     stage("ovs-fixture-inputs-verified")
     os.umask(0o077)
     DATABASE.parent.mkdir(mode=0o700)
+    if confined_alma:
+        label_new_alma_fixture_inode(DATABASE.parent)
     fd = os.open(UNIT_PATH, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as file:
         file.write(unit)
@@ -271,24 +345,47 @@ def ready(nonce):
             json.loads(witness.read_bytes()) == boot_witness(nonce), "wrong private OVS readiness witness")
 
 
-def serve(nonce):
+def serve(nonce, *, confined_alma=False):
     require(not os.path.samefile("/proc/self/ns/net", "/proc/1/ns/net"), "a separate fixture network namespace is required")
     schema_path = schema()
     require(private_dir(RUN.parent) and private_dir(DATABASE.parent) and regular(schema_path), "untrusted OVS fixture paths")
     stage("ovs-fixture-service-paths-verified")
     os.umask(0o077)
     RUN.mkdir(mode=0o700)
+    if confined_alma:
+        require_alma_inode_type(DATABASE.parent, b"openvswitch_rw_t")
+        label_new_alma_fixture_inode(RUN)
     new_database = not os.path.lexists(DATABASE)
     if new_database:
         command("ovsdb-tool", "create", str(DATABASE), str(schema_path))
     require(regular(DATABASE, 0o600), "untrusted private OVSDB")
+    if confined_alma:
+        if new_database:
+            label_new_alma_fixture_inode(DATABASE)
+        require_alma_inode_type(DATABASE, b"openvswitch_rw_t")
     stage("ovs-fixture-database-prepared")
     db_args, switch_args = daemon_commands()
     children = []
 
     def start(args):
-        args, env = runtime_command(args)
-        children.append(subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL))
+        argv, env = runtime_command(args)
+        executable = None
+        if confined_alma:
+            require(args[0] in ALMA_NATIVE_DAEMONS, "invalid native OVS fixture executable")
+            executable = Path("/usr/sbin") / args[0]
+            require(regular(executable), "untrusted native OVS fixture executable")
+            require_alma_inode_type(executable, b"openvswitch_exec_t")
+        try:
+            # Keep the precise argv used by the collector while binding the
+            # exec to the installed native inode instead of searching PATH.
+            child = subprocess.Popen(argv, executable=executable, env=env, stdin=subprocess.DEVNULL)
+        except PermissionError:
+            if confined_alma:
+                report_category("fixture-selinux-daemon-exec-denied")
+            raise
+        children.append(child)
+        if executable is not None:
+            require_alma_child(child, executable)
 
     def socket_ready(path):
         require(all(child.poll() is None for child in children), "private OVS child exited")
@@ -317,6 +414,12 @@ def serve(nonce):
         stage("ovs-fixture-config-verified")
         harness.ovs_identity()
         stage("ovs-fixture-processes-verified")
+        if confined_alma:
+            for name, child in zip(ALMA_NATIVE_DAEMONS, children):
+                require_alma_child(child, Path("/usr/sbin") / name)
+            for name in ALMA_SOCKET_NAMES:
+                require_alma_inode_type(RUN / name, b"openvswitch_var_run_t")
+            alma_enforcing()
         harness.forwarding()
         stage("ovs-fixture-forwarding-verified")
         evidence = RUN / ".ready.tmp"
@@ -348,9 +451,18 @@ def main():
         stage("ovs-fixture-guard-verified")
     elif args.action == "serve":
         stage("ovs-fixture-service-guard-verified")
-    if os.path.lexists(OFFLINE_OVS):
-        sys.path.insert(0, str(SCRIPT.parent))
-    {"install": install, "serve": serve, "ready": ready}[args.action](args.nonce)
+    sys.path.insert(0, str(SCRIPT.parent))
+    from guest_os_release import read_guest_os_release
+
+    platform_id = read_guest_os_release()
+    confined_alma = platform_id["ID"] == "almalinux"
+    if confined_alma:
+        require(platform_id["VERSION_ID"] == "9.9" and not os.path.lexists(OFFLINE_OVS), "reviewed native AlmaLinux 9.9 OVS is required")
+        alma_enforcing()
+    if args.action == "ready":
+        ready(args.nonce)
+    else:
+        {"install": install, "serve": serve}[args.action](args.nonce, confined_alma=confined_alma)
 
 
 if __name__ == "__main__":

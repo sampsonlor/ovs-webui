@@ -53,7 +53,7 @@ LIFECYCLE_STAGES = ("prior-installed", "operator-bootstrap-verified", "pre-upgra
                     "candidate-upgrade-verified", "manager-schema-admission-verified",
                     "default-removal-preserved-state", "reinstall-verified")
 POST_UPGRADE_RECOVERY = "worker-terminated-after-deb-commit"
-GUEST_ACTIONS = frozenset({"prepare", "upload-input", "stage-offline-ovs", "start-ovs-fixture",
+GUEST_ACTIONS = frozenset({"prepare", "upload-input", "stage-offline-ovs", "stage-native-ovs-rpms", "start-ovs-fixture", "observe-ovs-fixture",
                            "exercise", "reboot", "verify-reboot"})
 GUEST_FIXTURE_STAGES = (
     "ovs-fixture-guard-verified", "ovs-fixture-inputs-verified", "ovs-fixture-unit-prepared",
@@ -82,14 +82,20 @@ GUEST_EXERCISE_STAGES = (
     "schema-manager-read-verified", "schema-prior-probe-ready", "schema-prior-probe-version-verified",
     "schema-prior-probe-exec-denied", "schema-prior-probe-timeout", "schema-prior-probe-refusal-verified",
     "schema-prior-probe-bytes-unchanged", "schema-prior-pair-unchanged", "schema-forwarding-witness-clean",
+    "alma-ovs-collect-started", "alma-ovs-live-witness-verified", "alma-ovs-vendor-masks-verified",
 )
 GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
                        for stage in (*GUEST_FIXTURE_STAGES, *GUEST_EXERCISE_STAGES,
                                      *LIFECYCLE_STAGES, "ovs-baseline-verified",
                                      "reboot-identity-verified", "boot-forwarding-verified")}
+GUEST_STAGE_MARKERS.update({f"alma native RPM stage: {stage}".encode("ascii"): stage
+                            for stage in ("guest-guard", "staged-inputs", "vendor-units-masked",
+                                          "transaction-review", "transaction-returned")})
 GUEST_OVS_FAILURE_MARKERS = {f"package fixture category: {category}".encode("ascii"): category for category in (
     "fixture-tool-loader-missing-library", "fixture-tool-loader-abi", "fixture-unit-exec",
     "fixture-unit-namespace", "fixture-unit-timeout", "fixture-unit-failed", "fixture-ovsdb-temporary-storage",
+    "fixture-selinux-enforcing-unverified", "fixture-selinux-file-label", "fixture-selinux-process-domain",
+    "fixture-selinux-daemon-exec-denied",
 )}
 READINESS_MARKERS = {f"package fixture readiness: {stage}".encode("ascii"): stage for stage in (
     "root-user", "seeded-hostname", "systemd-pid1", "vm-detection", "container-exclusion", "reboot-fixture",
@@ -119,6 +125,7 @@ BOOT_CONSOLE_MARKERS = {
                   "nic-present", "nic-absent", "nic-unknown",
                   "ipv4-present", "ipv4-absent", "ipv4-unknown", "port22-listening", "port22-closed",
                   "port22-unknown", "ed25519-key-present", "ed25519-key-absent", "ed25519-key-unknown",
+                  "private-ssh-dropin-ready", "private-ssh-dropin-failed", "private-ssh-rebind-started",
                   "private-ssh-rebind-failed", "private-ssh-rebound", "private-ssh-banner-present",
                   "private-ssh-banner-unavailable")
 }
@@ -191,12 +198,13 @@ def collect_snapshot(mac, ipv4):
 if __name__ == "__main__":
     collect_snapshot(*sys.argv[1:])
 """
-GUEST_SEED_CONSOLE = GUEST_CONSOLE_WRITER + f"""
+def seed_console_program(snapshot=GUEST_BOOT_SNAPSHOT):
+    return GUEST_CONSOLE_WRITER + f"""
 import subprocess
 
 def launch_snapshot():
     emit_console({SEED_CONSOLE_MARKER!r})
-    args = ["/usr/bin/python3", "-I", "-B", "-c", {GUEST_BOOT_SNAPSHOT!r}, {GUEST_NETWORK_MAC!r}, {GUEST_SSH_IP!r}]
+    args = ["/usr/bin/python3", "-I", "-B", "-c", {snapshot!r}, {GUEST_NETWORK_MAC!r}, {GUEST_SSH_IP!r}]
     # bootcmd may run before the system bus. Avoid waiting on systemd or
     # retaining any pipes that cloud-init waits to close before continuing.
     try:
@@ -211,6 +219,8 @@ if __name__ == "__main__":
     launch_snapshot()
 """
 
+
+GUEST_SEED_CONSOLE = seed_console_program()
 NOBLE_ARM64_SSH_DROPIN = "/etc/systemd/system/ssh.socket.d/99-ovs-webui-package-ci.conf"
 NOBLE_ARM64_SSH_CONFIG = f"[Socket]\nListenStream=\nListenStream={GUEST_SSH_IP}:22\nFreeBind=yes\n"
 GUEST_PRIVATE_SSH_CHECK = f"""
@@ -226,35 +236,97 @@ def private_ssh_listening():
     rows = [line.split() for line in sockets.stdout.splitlines()]
     return len(rows) == 1 and len(rows[0]) >= 5 and rows[0][3] == {f'{GUEST_SSH_IP}:22'.encode('ascii')!r}
 """
-GUEST_NOBLE_ARM64_SSH_REBIND = GUEST_CONSOLE_WRITER + GUEST_PRIVATE_SSH_CHECK + f"""
-import socket, time
+GUEST_NOBLE_ARM64_SSH_REBIND = GUEST_BOOT_SNAPSHOT + GUEST_PRIVATE_SSH_CHECK + f"""
+from contextlib import ExitStack
+import socket
 
-try:
-    for command in (("daemon-reload",), ("stop", "ssh.socket", "ssh.service"), ("start", "ssh.socket")):
-        subprocess.run(["/usr/bin/systemctl", *command], capture_output=True, check=True, timeout=15)
-    if not private_ssh_listening():
-        raise RuntimeError("private SSH listener missing")
-except (OSError, RuntimeError, subprocess.SubprocessError):
-    emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-ssh-rebind-failed")
-    raise SystemExit(1) from None
-emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-ssh-rebound")
+def prepare_dropin():
+    config = {NOBLE_ARM64_SSH_CONFIG.encode('ascii')!r}
+    components = {NOBLE_ARM64_SSH_DROPIN.strip('/').split('/')!r}
+    flags = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+    with ExitStack() as stack:
+        parent = None
+        for name in ["/", *components[:-1]]:
+            try:
+                fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | flags, dir_fd=parent)
+            except FileNotFoundError:
+                if name != "ssh.socket.d":
+                    raise
+                try:
+                    os.mkdir(name, 0o755, dir_fd=parent)
+                except FileExistsError:
+                    pass
+                fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | flags, dir_fd=parent)
+            stack.callback(os.close, fd)
+            info = os.fstat(fd)
+            if info.st_uid != 0 or info.st_gid != 0 or info.st_mode & 0o022:
+                raise RuntimeError("untrusted private SSH drop-in directory")
+            parent = fd
+        try:
+            fd = os.open(components[-1], os.O_RDONLY | flags, dir_fd=parent)
+        except FileNotFoundError:
+            fd = os.open(components[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | flags, 0o644, dir_fd=parent)
+            try:
+                os.fchmod(fd, 0o644)
+                if os.write(fd, config) != len(config):
+                    raise OSError("short private SSH drop-in write")
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            fd = os.open(components[-1], os.O_RDONLY | flags, dir_fd=parent)
+        stack.callback(os.close, fd)
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o644 or os.read(fd, len(config) + 1) != config):
+            raise RuntimeError("untrusted private SSH drop-in")
 
-# This fixed guest-only pre-authentication probe helps distinguish sshd from
-# the QEMU relay. The host still requires its fresh pinned key and guest proof.
-try:
-    deadline = time.monotonic() + 3
-    banner = b""
-    with socket.create_connection(({GUEST_SSH_IP!r}, 22), timeout=3) as connection:
-        while len(banner) < 8 and time.monotonic() < deadline:
-            connection.settimeout(max(0.01, deadline - time.monotonic()))
-            part = connection.recv(8 - len(banner))
-            if not part:
-                break
-            banner += part
-    valid = banner == b"SSH-2.0-"
-except OSError:
-    valid = False
-emit_console({BOOT_CONSOLE_PREFIX!r} + (b"private-ssh-banner-present" if valid else b"private-ssh-banner-unavailable"))
+def ssh_systemctl(*args):
+    subprocess.run(["/usr/bin/systemctl", "--no-ask-password", *args], capture_output=True, check=True, timeout=6)
+
+def inspect_local_banner():
+    # This probe stays inside the isolated guest and reads only the protocol
+    # prefix. The host still requires its pinned key and the authenticated proof.
+    try:
+        deadline = time.monotonic() + 3
+        banner = b""
+        with socket.create_connection(({GUEST_SSH_IP!r}, 22), timeout=3) as connection:
+            while len(banner) < 8 and time.monotonic() < deadline:
+                connection.settimeout(max(0.01, deadline - time.monotonic()))
+                part = connection.recv(8 - len(banner))
+                if not part:
+                    break
+                banner += part
+        return banner == b"SSH-2.0-"
+    except OSError:
+        return False
+
+def rebind_private_ssh():
+    signal.alarm(40)
+    try:
+        prepare_dropin()
+    except (OSError, RuntimeError):
+        emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-ssh-dropin-failed")
+    else:
+        emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-ssh-dropin-ready")
+        emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-ssh-rebind-started")
+        try:
+            if not private_ssh_listening():
+                ssh_systemctl("daemon-reload")
+                try:
+                    ssh_systemctl("stop", "ssh.socket", "ssh.service")
+                finally:
+                    ssh_systemctl("start", "ssh.socket")
+                if not private_ssh_listening():
+                    raise RuntimeError("private SSH listener missing")
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-ssh-rebind-failed")
+        else:
+            emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-ssh-rebound")
+    valid = inspect_local_banner()
+    emit_console({BOOT_CONSOLE_PREFIX!r} + (b"private-ssh-banner-present" if valid else b"private-ssh-banner-unavailable"))
+
+if __name__ == "__main__":
+    rebind_private_ssh()
 """
 
 # Run only over the pinned, fresh guest SSH connection. Before producing an
@@ -434,7 +506,8 @@ def make_seed(work, nonce, port, *, package_network=False, private_ssh_socket=Fa
         # This boot uses a local CIDATA seed. Apply the seeded users and host
         # keys in cloud-init-local without waiting for network-online.
         metadata += "dsmode: local\n"
-        user_data["bootcmd"] = [["python3", "-I", "-B", "-c", GUEST_SEED_CONSOLE]]
+        snapshot = seed_console_program(GUEST_NOBLE_ARM64_SSH_REBIND) if private_ssh_socket else GUEST_SEED_CONSOLE
+        user_data["bootcmd"] = [["python3", "-I", "-B", "-c", snapshot]]
         # Give the one isolated NIC a route to the SLIRP SSH peer without
         # depending on image-specific DHCP or adding a default gateway.
         network = {"version": 1, "config": [{
@@ -446,10 +519,6 @@ def make_seed(work, nonce, port, *, package_network=False, private_ssh_socket=Fa
     if private_ssh_socket:
         user_data["write_files"] = [{"path": NOBLE_ARM64_SSH_DROPIN, "permissions": "0644",
                                      "owner": "root:root", "content": NOBLE_ARM64_SSH_CONFIG}]
-        # The first boot may have opened the vendor socket before cloud-init.
-        # Rebind after the seeded SSH keys are installed. The drop-in is
-        # persistent, so the next boot starts with the reviewed address.
-        user_data["runcmd"] = [["/usr/bin/python3", "-I", "-B", "-c", GUEST_NOBLE_ARM64_SSH_REBIND]]
     (work / "user-data").write_text("#cloud-config\n" + json.dumps(user_data) + "\n")
     (work / "meta-data").write_text(metadata)
     command(seed + ["seed.iso", "user-data", "meta-data"], work)
@@ -686,7 +755,7 @@ def stage_offline_ovs(work, port, args, nonce, before, packages):
             "guest did not verify the reviewed offline OVS inputs")
 
 
-def exercise(work, port, args, nonce, before, offline_ovs=None):
+def prepare_package_guest(work, port, args, nonce, before):
     interpreter = args.guest_python
     guest(work, port, [interpreter, "-I", "-B", "-c", GUEST_PREPARE, nonce, before["machine_id"], before["boot_id"]],
           action="prepare")
@@ -695,10 +764,23 @@ def exercise(work, port, args, nonce, before, offline_ovs=None):
            GUEST_ROOT + "/launcher/tests/packaging/guest_os_release.py", 1 << 20)
     upload(work, port, interpreter, REPO / "packaging/build_artifacts.py", GUEST_ROOT + "/launcher/packaging/build_artifacts.py", 1 << 20)
     upload(work, port, interpreter, REPO / "tests/packaging/provision_dummy_ovs.py", GUEST_OVS, 1 << 20)
+
+
+def exercise(work, port, args, nonce, before, offline_ovs=None):
+    prepare_package_guest(work, port, args, nonce, before)
     if offline_ovs:
         stage_offline_ovs(work, port, args, nonce, before, offline_ovs)
+    start_package_fixture(work, port, args.guest_python, nonce)
+    return exercise_installed_packages(work, port, args, nonce, before)
+
+
+def start_package_fixture(work, port, interpreter, nonce):
     guest(work, port, ["env", "OVS_WEBUI_PACKAGE_VM=1", interpreter, "-I", "-B", GUEST_OVS, "install", "--nonce", nonce],
           action="start-ovs-fixture", timeout=110)
+
+
+def exercise_installed_packages(work, port, args, nonce, before):
+    interpreter = args.guest_python
     prior = GUEST_ROOT + "/artifacts/prior." + args.format
     candidate = GUEST_ROOT + "/artifacts/candidate." + args.format
     upload(work, port, interpreter, work / "prior", prior, MAX_PACKAGE, args.prior_sha256)

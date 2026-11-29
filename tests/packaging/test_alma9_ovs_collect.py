@@ -1,0 +1,79 @@
+from contextlib import ExitStack, nullcontext
+from dataclasses import replace
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import alma9_ovs_collect as collect
+import test_alma9_ovs_witness as samples
+
+
+class AlmaOVSCollectorTests(unittest.TestCase):
+    def test_mountinfo_requires_the_effective_runtime_tmpfs(self):
+        info = b"1 0 8:1 / / rw - ext4 /dev/root rw\n2 1 0:21 / /run rw - tmpfs tmpfs rw\n"
+        target = "/run/ovs-webui-package-ci/ovs"
+        device = os.makedev(0, 21) if hasattr(os, "makedev") else 21
+        with patch.object(collect.os, "major", return_value=0, create=True), patch.object(collect.os, "minor", return_value=21, create=True):
+            self.assertEqual(collect.runtime_mount(info, target, device), "tmpfs")
+            hidden = info + b"3 2 8:1 / /run/ovs-webui-package-ci rw - ext4 /dev/root rw\n"
+            with self.assertRaisesRegex(ValueError, "not the exact tmpfs"):
+                collect.runtime_mount(hidden, target, device)
+
+    def test_collect_rejects_a_daemon_restart_and_does_not_inject_forwarding(self):
+        expected = samples.boot("amd64", samples.FIRST)
+        files = {item.path: item for item in (expected.state_directory, expected.runtime_directory, expected.database, *expected.sockets)}
+        ready = json.dumps({"nonce": expected.fixture_nonce, "boot_id": expected.boot_id}).encode()
+        marker = SimpleNamespace(st_dev=1, st_ino=101, st_mode=0o100600, st_uid=0, st_gid=0, st_nlink=1, st_size=len(ready),
+                                 st_mtime_ns=1, st_ctime_ns=1)
+        unit = (11, 15, "a" * 32, expected.fixture_netns)
+
+        def read(path, _limit, **_kwargs):
+            fixed = {str(collect.fixture.BOOT_ID): expected.boot_id.encode(), str(collect.fixture.MACHINE_ID): expected.machine_id.encode(),
+                     str(Path(collect.witness.RUN) / "ready.json"): ready, "mountinfo": b"fixture"}
+            return fixed[str(path)]
+
+        def stat(path, **_kwargs):
+            device, inode = expected.guest_netns if path == "/proc/1/ns/net" else files[path.removeprefix("root")].identity
+            return SimpleNamespace(st_dev=device, st_ino=inode)
+
+        def invoke():
+            return collect.collect_boot(expected.fixture_nonce, image_sha256=expected.image_sha256,
+                                        ovs_rpm_sha256=expected.ovs_rpm_sha256, policy_rpm_sha256=expected.policy_rpm_sha256,
+                                        executable_hashes=samples.DIGESTS)
+
+        with ExitStack() as isolated:
+            def mock(module, name, **options):
+                return isolated.enter_context(patch.object(module, name, **options))
+
+            mock(collect.fixture, "guard")
+            mock(collect.fixture, "regular", return_value=True)
+            mock(collect, "read_guest_os_release", return_value={"ID": "almalinux", "VERSION_ID": "9.9"})
+            mock(collect.platform, "machine", return_value="x86_64")
+            mock(collect.platform, "node", return_value=expected.hostname)
+            mock(collect.os.path, "lexists", return_value=False)
+            mock(collect, "enforcement", return_value=("Enforcing", 1))
+            mock(collect, "read_bytes", side_effect=read)
+            mock(collect.os, "stat", side_effect=stat)
+            mock(collect.Path, "lstat", return_value=marker)
+            mock(collect, "service_identity", return_value=unit)
+            mock(collect, "file_witness", side_effect=lambda path, _kind: files[path])
+            mock(collect, "proc_dir", side_effect=lambda _pid: nullcontext(10))
+            mock(collect, "runtime_mount", return_value="tmpfs")
+            mock(collect, "require_installed_roots")
+            mock(collect, "daemon_witness", side_effect=lambda name, *_: expected.processes[name])
+            forwarding = mock(collect.lifecycle, "forwarding")
+            mock(collect.lifecycle, "ovs_config", return_value=expected.configuration_sha256)
+            identities = mock(collect, "daemon_identity", side_effect=lambda _fd, _pid, _parent, name, _args: expected.processes[name].after)
+            self.assertEqual(invoke(), expected)
+            restarted = replace(expected.processes["ovs-vswitchd"].after, start_ticks=900)
+            identities.side_effect = (expected.processes["ovsdb-server"].after, restarted)
+            with self.assertRaisesRegex(ValueError, "daemon changed"):
+                invoke()
+            forwarding.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

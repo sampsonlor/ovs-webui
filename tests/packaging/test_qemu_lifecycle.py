@@ -4,11 +4,12 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import qemu_lifecycle as runner
 
@@ -330,7 +331,10 @@ class QEMULifecycleTests(unittest.TestCase):
                 "permissions": "0644", "owner": "root:root",
                 "content": "[Socket]\nListenStream=\nListenStream=10.0.2.15:22\nFreeBind=yes\n",
             }])
-            self.assertEqual(narrowed.pop("runcmd"), [["/usr/bin/python3", "-I", "-B", "-c", runner.GUEST_NOBLE_ARM64_SSH_REBIND]])
+            self.assertNotIn("runcmd", narrowed)
+            self.assertEqual(narrowed["bootcmd"], [["python3", "-I", "-B", "-c",
+                                                   runner.seed_console_program(runner.GUEST_NOBLE_ARM64_SSH_REBIND)]])
+            narrowed["bootcmd"] = payload["bootcmd"]
             self.assertEqual(narrowed, payload)
             with self.assertRaisesRegex(RuntimeError, "requires the isolated package network"):
                 runner.make_seed(work, "a" * 32, 35487, private_ssh_socket=True)
@@ -343,6 +347,48 @@ class QEMULifecycleTests(unittest.TestCase):
                                                 ("almalinux", "9.9", "arm64", False)):
             args = SimpleNamespace(distribution=distro, release=release, arch=arch)
             self.assertEqual(runner.narrow_noble_arm64_ssh(args), expected)
+
+    def test_delayed_private_rebind_checks_banner_even_if_bounded_stop_fails(self):
+        probe = {"__name__": "test_probe"}
+        exec(runner.GUEST_NOBLE_ARM64_SSH_REBIND, probe)
+        stop_error = subprocess.TimeoutExpired("systemctl", 6)
+        for dropin_error in (None, PermissionError("/private/symlink")):
+            observe = Mock(return_value=False)
+            ctl = Mock(side_effect=[None, stop_error, None])
+            messages = []
+            with patch.dict(probe, {"prepare_dropin": Mock(side_effect=dropin_error), "private_ssh_listening": observe,
+                                    "ssh_systemctl": ctl, "signal": SimpleNamespace(alarm=Mock()),
+                                    "emit_console": messages.append, "inspect_local_banner": Mock(return_value=True)}):
+                probe["rebind_private_ssh"]()
+            if dropin_error:
+                ctl.assert_not_called()
+                self.assertEqual(messages[0], runner.BOOT_CONSOLE_PREFIX + b"private-ssh-dropin-failed")
+            else:
+                self.assertEqual([call.args for call in ctl.call_args_list],
+                                 [("daemon-reload",), ("stop", "ssh.socket", "ssh.service"), ("start", "ssh.socket")])
+                self.assertEqual(messages[:-1], [runner.BOOT_CONSOLE_PREFIX + state for state in (
+                    b"private-ssh-dropin-ready", b"private-ssh-rebind-started", b"private-ssh-rebind-failed")])
+            self.assertEqual(messages[-1], runner.BOOT_CONSOLE_PREFIX + b"private-ssh-banner-present")
+
+    def test_delayed_private_dropin_uses_only_root_owned_nofollow_descriptors(self):
+        probe = {"__name__": "test_probe"}
+        exec(runner.GUEST_NOBLE_ARM64_SSH_REBIND, probe)
+        config = runner.NOBLE_ARM64_SSH_CONFIG.encode("ascii")
+        fake_os = SimpleNamespace(O_RDONLY=0, O_WRONLY=1, O_NOFOLLOW=2, O_CLOEXEC=4, O_NONBLOCK=8, O_DIRECTORY=16,
+                                  O_CREAT=32, O_EXCL=64, open=Mock(side_effect=[1, 2, 3, 4, 5, FileNotFoundError(), 6, 7]),
+                                  close=Mock(), fchmod=Mock(), write=Mock(return_value=len(config)), fsync=Mock(),
+                                  read=Mock(return_value=config))
+        directory = SimpleNamespace(st_uid=0, st_gid=0, st_mode=stat.S_IFDIR | 0o755)
+        target = SimpleNamespace(st_uid=0, st_gid=0, st_mode=stat.S_IFREG | 0o644, st_nlink=1)
+        fake_os.fstat = Mock(side_effect=[directory] * 5 + [target])
+        with patch.dict(probe, {"os": fake_os}):
+            probe["prepare_dropin"]()
+        self.assertEqual([str(call.args[0]) for call in fake_os.open.call_args_list[:5]],
+                         ["/", "etc", "systemd", "system", "ssh.socket.d"])
+        self.assertEqual(fake_os.open.call_args_list[6].args, ("99-ovs-webui-package-ci.conf", 111, 0o644))
+        self.assertEqual(fake_os.open.call_args_list[6].kwargs, {"dir_fd": 5})
+        fake_os.write.assert_called_once_with(6, config)
+        fake_os.read.assert_called_once_with(7, len(config) + 1)
 
     def test_private_ssh_listener_requires_active_exact_ipv4_and_excludes_other_binds(self):
         namespace = {}

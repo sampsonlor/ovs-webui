@@ -2,8 +2,10 @@ from contextlib import redirect_stderr
 import io
 import json
 from pathlib import Path
+import stat
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -88,6 +90,46 @@ class DummyOVSFixtureTests(unittest.TestCase):
         log = json.dumps({"MESSAGE": "ovsdb-server: failed to create temporary file (Read-only file system)"}).encode()
         self.assertEqual(fixture.unit_journal_evidence(log), (None, "fixture-ovsdb-temporary-storage"))
 
+    def test_alma_label_uses_only_pinned_new_private_inode_and_preserves_context(self):
+        old = b"system_u:object_r:var_lib_t:s0"
+        updated = b"system_u:object_r:openvswitch_rw_t:s0"
+        directory_flags = {"O_RDONLY": 0, "O_NOFOLLOW": 1, "O_CLOEXEC": 2, "O_NONBLOCK": 4, "O_DIRECTORY": 8}
+        with patch.multiple(fixture.os, create=True, **directory_flags), \
+                patch.object(fixture.os, "open", return_value=7) as opened, patch.object(fixture.os, "close") as close, \
+                patch.object(fixture.os, "fstat", return_value=SimpleNamespace(
+                    st_mode=stat.S_IFDIR | 0o700, st_uid=0, st_gid=0)), \
+                patch.object(fixture.os, "getxattr", side_effect=[old, updated], create=True) as getxattr, \
+                patch.object(fixture.os, "setxattr", create=True) as setxattr:
+            for unexpected in (fixture.STATE, fixture.RUN.parent, Path("/usr/sbin/ovs-vswitchd")):
+                with self.assertRaisesRegex(RuntimeError, "new private OVS fixture"):
+                    fixture.label_new_alma_fixture_inode(unexpected)
+            opened.assert_not_called()
+            fixture.label_new_alma_fixture_inode(fixture.DATABASE.parent)
+        opened.assert_called_once_with(fixture.DATABASE.parent, 15)
+        self.assertEqual(getxattr.call_count, 2)
+        setxattr.assert_called_once_with(7, "security.selinux", updated + b"\0")
+        close.assert_called_once_with(7)
+
+    def test_alma_process_requires_native_private_child_with_confined_selinux_type(self):
+        executable = Path("/usr/sbin/ovs-vswitchd")
+        child = Mock(pid=24, poll=Mock(return_value=None))
+        for expected, context in ((True, b"system_u:system_r:openvswitch_t:s0\n"),
+                                  (False, b"system_u:system_r:init_t:s0\n")):
+            captured = io.StringIO()
+            with redirect_stderr(captured), patch.object(Path, "open", return_value=io.BytesIO(context)), \
+                    patch.object(fixture.os.path, "samefile", return_value=True) as matches:
+                if expected:
+                    fixture.require_alma_child(child, executable)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "did not enter its SELinux domain"):
+                        fixture.require_alma_child(child, executable)
+            self.assertEqual(matches.call_args_list[0].args, (Path("/proc/24/exe"), executable))
+            self.assertEqual(matches.call_args_list[1].args, (Path("/proc/24/ns/net"), "/proc/self/ns/net"))
+            diagnostic = "" if expected else fixture.CATEGORY_PREFIX + "fixture-selinux-process-domain\n"
+            self.assertEqual(captured.getvalue(), diagnostic)
+        journal = json.dumps({"MESSAGE": fixture.CATEGORY_PREFIX + "fixture-selinux-process-domain"}).encode()
+        self.assertEqual(fixture.unit_journal_evidence(journal), (None, "fixture-selinux-process-domain"))
+
     def test_command_categorizes_loader_errors_from_checked_fixture_tools_only(self):
         error = b"/private/bin/tool: /private/lib/libc.so.6: version `GLIBC_2.41' not found (required by /private/bin/tool)"
         with patch.object(fixture, "runtime_command", side_effect=lambda args: (args, {})), patch.object(
@@ -105,6 +147,30 @@ class DummyOVSFixtureTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "separate fixture network namespace"):
                 fixture.serve("a" * 32)
             command.assert_not_called()
+
+    def test_alma_domain_refusal_stops_before_ovs_topology_or_readiness(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database, runtime = root / "db", root / "ovs"
+            database.write_text("existing fixture")
+            child = Mock(poll=Mock(return_value=1))
+            with (patch.object(fixture, "DATABASE", database), patch.object(fixture, "RUN", runtime),
+                  patch.object(fixture.os.path, "samefile", return_value=False),
+                  patch.object(fixture, "private_dir", return_value=True), patch.object(fixture, "regular", return_value=True),
+                  patch.object(fixture.os, "umask"), patch.object(fixture.signal, "signal"),
+                  patch.object(fixture, "label_new_alma_fixture_inode") as label_new,
+                  patch.object(fixture, "require_alma_inode_type"),
+                  patch.object(fixture, "require_alma_child", side_effect=RuntimeError("domain change denied")),
+                  patch.object(fixture, "vsctl") as vsctl, patch.object(fixture, "command") as command,
+                  patch.object(fixture.subprocess, "Popen", return_value=child) as execute):
+                with self.assertRaisesRegex(RuntimeError, "domain change denied"):
+                    fixture.serve("a" * 32, confined_alma=True)
+                self.assertEqual(execute.call_args.args, (fixture.daemon_commands()[0],))
+                self.assertEqual(execute.call_args.kwargs["executable"], Path("/usr/sbin/ovsdb-server"))
+            label_new.assert_called_once_with(runtime)
+            command.assert_not_called()
+            vsctl.assert_not_called()
+            self.assertFalse((runtime / "ready.json").exists())
 
     def test_only_first_boot_seeds_topology_and_each_boot_proves_the_flow(self):
         for new_database in (True, False):
