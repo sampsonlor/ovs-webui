@@ -80,6 +80,8 @@ GUEST_EXERCISE_STAGES = (
     "prior-app-account-ready", "prior-app-tls-created", "prior-app-unit-configured",
     "prior-app-manager-data-initialized", "prior-app-web-data-initialized", "prior-app-admin-initialized",
     "prior-app-services-started", "prior-app-tls-ipc-ready", "prior-app-credentials-seeded",
+    "prior-app-login-started", "prior-app-login-reply", "prior-app-elevation-started", "prior-app-elevation-reply",
+    "prior-app-token-started", "prior-app-token-reply",
     "prior-package-change-completed", "prior-unit-reload-completed",
     "prior-installed-files-verified", "prior-installed-versions-verified",
     "prior-application-state-absent", "prior-services-disabled", "prior-forwarding-witness-clean",
@@ -547,6 +549,7 @@ def ssh_arguments(port, *, readiness=False, boot_probe=False):
 
 
 APT_STATUS_MARKER = re.compile(rb"package fixture apt status: (-?[0-9]{1,3})")
+AUTH_STATUS_MARKER = re.compile(rb"package fixture auth status: ([1-5][0-9]{2})")
 APT_ERROR_MARKER = re.compile(rb"package fixture apt error: ([A-Za-z0-9 .,:;()!?=+_%\-\[\]]{1,160})")
 
 
@@ -566,6 +569,10 @@ def guest_failure(action, stderr, *, transport_timeout=False, exit_status=None):
         phase = ssh_readiness_phase(stderr)
         if phase >= 0:
             detail += ", ssh-progress: " + SSH_READINESS_PHASES[phase][0]
+    if action == "exercise" and stage in {"prior-app-login-reply", "prior-app-elevation-reply", "prior-app-token-reply"}:
+        status = next((match[1] for line in lines if (match := AUTH_STATUS_MARKER.fullmatch(line))), None)
+        if status is not None:
+            detail += ", auth HTTP status: " + status.decode("ascii")
     if action == "exercise" and stage.startswith("prior-apt-"):
         status = next((match for line in lines if (match := APT_STATUS_MARKER.fullmatch(line))), None)
         if status is not None and 0 < abs(int(status[1])) <= 255:

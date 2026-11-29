@@ -67,6 +67,8 @@ EXERCISE_PREFLIGHT_STAGES = frozenset({
     "prior-app-account-ready", "prior-app-tls-created", "prior-app-unit-configured",
     "prior-app-manager-data-initialized", "prior-app-web-data-initialized", "prior-app-admin-initialized",
     "prior-app-services-started", "prior-app-tls-ipc-ready", "prior-app-credentials-seeded",
+    "prior-app-login-started", "prior-app-login-reply", "prior-app-elevation-started", "prior-app-elevation-reply",
+    "prior-app-token-started", "prior-app-token-reply",
     "prior-package-change-completed", "prior-unit-reload-completed",
     "prior-installed-files-verified", "prior-installed-versions-verified",
     "prior-application-state-absent", "prior-services-disabled", "prior-forwarding-witness-clean",
@@ -629,7 +631,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def api(path, method="GET", body=None, cookie="", bearer="", csrf="", extra=None):
+def api(path, method="GET", body=None, cookie="", bearer="", csrf="", extra=None, *, timeout=5):
     headers = {"Accept": "application/json", **(extra or {})}
     if body is not None:
         headers.update({"Content-Type": "application/json", "Origin": ORIGIN})
@@ -644,7 +646,7 @@ def api(path, method="GET", body=None, cookie="", bearer="", csrf="", extra=None
     tls = ssl.create_default_context(cafile=str(CONFIG / "tls/server.crt"))
     client = urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=tls))
     try:
-        response = client.open(request, timeout=5)
+        response = client.open(request, timeout=timeout)
     except urllib.error.HTTPError as error:
         response = error
     with response:
@@ -663,22 +665,36 @@ def verify_ready():
     verify_daemons()
 
 
+def auth_fixture_reply(stage, status, expected):
+    exercise_stage(stage)
+    if status != expected:
+        print(f"package fixture auth status: {status}", file=sys.stderr, flush=True)
+        raise RuntimeError("fixture authentication request failed")
+
+
 def seed_management(password):
-    status, session, headers = api("/api/v1/sessions", "POST", {"provider": "local", "username": "admin", "password": password})
-    require(status == 201, "fixture login failed")
+    # Let the emulated HTTPS stack receive and classify the application's own bounded response.
+    exercise_stage("prior-app-login-started")
+    status, session, headers = api("/api/v1/sessions", "POST", {"provider": "local", "username": "admin", "password": password},
+                                   timeout=20)
+    auth_fixture_reply("prior-app-login-reply", status, 201)
     cookie = headers["Set-Cookie"].split(";", 1)[0]
-    status, elevated, _ = api("/api/v1/session/reauthentication", "POST", {"password": password}, cookie=cookie, csrf=session["csrf_token"])
-    require(status == 200, "fixture elevation failed")
+    exercise_stage("prior-app-elevation-started")
+    status, elevated, _ = api("/api/v1/session/reauthentication", "POST", {"password": password},
+                             cookie=cookie, csrf=session["csrf_token"], timeout=20)
+    auth_fixture_reply("prior-app-elevation-reply", status, 200)
     value = (int(time.time() * 1000) << 80) | secrets.randbits(80)
     value = (value & ~(15 << 76) & ~(3 << 62)) | (7 << 76) | (2 << 62)
     request = str(uuid.UUID(int=value))
     epoch = elevated["request_epochs"]["management"]
+    exercise_stage("prior-app-token-started")
     status, token, _ = api("/api/v1/tokens", "POST", {"request_id": request, "name": "synthetic-package-fixture",
                            "scopes": ["state.read", "requests.read", "access.tokens.self"],
                            "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()},
                            cookie=cookie, csrf=elevated["csrf_token"],
-                           extra={"Idempotency-Key": request, "X-OVS-Request-Epoch": epoch})
-    require(status == 201 and token.get("secret_available"), "fixture token creation failed")
+                           extra={"Idempotency-Key": request, "X-OVS-Request-Epoch": epoch}, timeout=20)
+    auth_fixture_reply("prior-app-token-reply", status, 201)
+    require(token.get("secret_available"), "fixture token creation failed")
     return {"cookie": cookie, "principal": session["principal_id"], "session_expires": session["expires_at"],
             "bearer": token["secret"], "request": request, "epoch": epoch}
 

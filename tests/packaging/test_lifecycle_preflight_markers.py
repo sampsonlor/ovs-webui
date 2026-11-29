@@ -70,6 +70,17 @@ class LifecyclePreflightMarkers(unittest.TestCase):
                 self.assertEqual(runner.guest_failure("exercise", stderr.getvalue().encode("ascii")),
                                  f"guest action exercise failed (last stage: {stage})")
 
+    def test_prior_auth_response_only_reports_status_and_does_not_retry(self):
+        error_reply = (503, {"detail": "private"}, {})
+        with (patch.object(lifecycle, "api", return_value=error_reply) as api,
+              redirect_stderr(io.StringIO()) as stderr,
+              self.assertRaisesRegex(RuntimeError, "fixture authentication request failed")):
+            lifecycle.seed_management("private")
+        api.assert_called_once()
+        self.assertEqual(api.call_args.kwargs["timeout"], 20)
+        problem = runner.guest_failure("exercise", stderr.getvalue().encode("ascii"))
+        self.assertEqual(problem, "guest action exercise failed (last stage: prior-app-login-reply, auth HTTP status: 503)")
+
     def test_unknown_stage_is_not_emitted(self):
         stderr = io.StringIO()
         with redirect_stderr(stderr), self.assertRaisesRegex(RuntimeError, "invalid package preflight stage"):
