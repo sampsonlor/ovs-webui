@@ -13,6 +13,7 @@ import unittest
 from unittest.mock import patch
 
 import lifecycle_vm as lifecycle
+import qemu_lifecycle as runner
 
 
 class LifecyclePreflightMarkers(unittest.TestCase):
@@ -59,6 +60,15 @@ class LifecyclePreflightMarkers(unittest.TestCase):
             "package fixture stage: ovs-configuration-verified",
             "package fixture stage: ovs-processes-verified",
         ])
+
+    def test_prior_application_stages_can_be_emitted_and_read_by_the_launcher(self):
+        stages = {stage for stage in runner.GUEST_EXERCISE_STAGES if stage.startswith("prior-app-")}
+        self.assertTrue(stages)
+        for stage in stages:
+            with self.subTest(stage=stage), redirect_stderr(io.StringIO()) as stderr:
+                lifecycle.exercise_stage(stage)
+                self.assertEqual(runner.guest_failure("exercise", stderr.getvalue().encode("ascii")),
+                                 f"guest action exercise failed (last stage: {stage})")
 
     def test_unknown_stage_is_not_emitted(self):
         stderr = io.StringIO()
