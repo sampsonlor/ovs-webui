@@ -44,9 +44,9 @@ class GitHub:
         self.token = token
         self.opener = build_opener(metadata.NoRedirect())
 
-    def request(self, path, media="application/vnd.github+json"):
+    def request(self, path):
         request = Request(f"https://api.github.com/repos/{REPOSITORY}" + path, headers={
-            "Accept": media, "Authorization": "Bearer " + self.token,
+            "Accept": "application/vnd.github+json", "Authorization": "Bearer " + self.token,
             "User-Agent": "ovs-webui-alma-fixture", "X-GitHub-Api-Version": "2022-11-28",
         })
         return self.opener.open(request, timeout=20)
@@ -59,11 +59,11 @@ class GitHub:
 
     def download(self, row, output):
         try:
-            with self.request(f"/actions/artifacts/{row['id']}/zip", "application/octet-stream"):
+            with self.request(f"/actions/artifacts/{row['id']}/zip"):
                 raise RuntimeError("GitHub artifact did not provide a temporary download URL")
         except HTTPError as error:
             with error:
-                assets.require(error.code == 302, "GitHub artifact download is unavailable")
+                assets.require(error.code == 302, f"GitHub artifact download returned HTTP {error.code}")
                 url = error.headers["Location"]
         parsed = urlsplit(url)
         host = parsed.hostname or ""
@@ -74,11 +74,14 @@ class GitHub:
         # Never send the Actions token to the temporary storage URL.
         request = Request(url, headers={"Accept-Encoding": "identity", "User-Agent": "ovs-webui-alma-fixture"})
         checksum, count = hashlib.sha256(), 0
-        bound, deadline = row["size_in_bytes"], time.monotonic() + 150
+        bound = row["size_in_bytes"]
+        budget = 360 if bound > 32 << 20 else 150
+        deadline = time.monotonic() + budget
         with self.opener.open(request, timeout=20) as reply, output.open("xb") as target:
             while block := reply.read1(min(metadata.CHUNK, bound + 1 - count)):
                 count += len(block)
-                assets.require(count <= bound and time.monotonic() <= deadline, "GitHub artifact transfer exceeds bound")
+                assets.require(count <= bound, "GitHub artifact exceeds its published byte count")
+                assets.require(time.monotonic() <= deadline, "GitHub artifact download reached its time limit")
                 target.write(block)
                 checksum.update(block)
             assets.require(reply.status == 200 and count == bound and time.monotonic() <= deadline and

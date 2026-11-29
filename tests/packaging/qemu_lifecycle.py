@@ -37,6 +37,7 @@ MAX_PACKAGE = 256 << 20
 MAX_FIRMWARE = 128 << 20
 QEMU_LOG_TAIL = 16 << 10
 GUEST_SSH_IP = "10.0.2.15"
+NOBLE_ARM64_SSH_PORT = 22022
 GUEST_NETWORK_MAC = "52:54:00:12:34:56"
 QEMU_ERROR_PREFIXES = (b"qemu-system-x86_64:", b"qemu-system-aarch64:", b"qemu:")
 QEMU_STARTUP_ERRORS = (
@@ -125,8 +126,8 @@ BOOT_CONSOLE_MARKERS = {
                   "nic-present", "nic-absent", "nic-unknown",
                   "ipv4-present", "ipv4-absent", "ipv4-unknown", "port22-listening", "port22-closed",
                   "port22-unknown", "ed25519-key-present", "ed25519-key-absent", "ed25519-key-unknown",
-                  "private-ssh-dropin-ready", "private-ssh-dropin-failed", "private-ssh-rebind-started",
-                  "private-ssh-rebind-failed", "private-ssh-rebound", "private-ssh-banner-present",
+                  "private-sshd-keys-unavailable", "private-sshd-config-invalid", "private-sshd-exec-failed",
+                  "private-sshd-config-verified", "private-sshd-start-failed", "private-sshd-listening", "private-ssh-banner-present",
                   "private-ssh-banner-unavailable")
 }
 GUEST_CONSOLE_WRITER = r"""
@@ -148,7 +149,7 @@ def emit_console(marker):
         except OSError:
             pass
 """
-GUEST_BOOT_SNAPSHOT = GUEST_CONSOLE_WRITER + r"""
+GUEST_SNAPSHOT_PROBES = GUEST_CONSOLE_WRITER + r"""
 import json, signal, subprocess, sys, time
 
 def observe_network(mac, ipv4):
@@ -194,17 +195,19 @@ def collect_snapshot(mac, ipv4):
     emit_console(b"package fixture console: snapshot-observing")
     for state in (*observe_network(mac, ipv4), observe_listener(), observe_key()):
         emit_console(b"package fixture console: " + state.encode("ascii"))
+"""
 
+GUEST_BOOT_SNAPSHOT = GUEST_SNAPSHOT_PROBES + """
 if __name__ == "__main__":
     collect_snapshot(*sys.argv[1:])
 """
-def seed_console_program(snapshot=GUEST_BOOT_SNAPSHOT):
+def seed_console_program(snapshot=GUEST_BOOT_SNAPSHOT, extra_args=()):
     return GUEST_CONSOLE_WRITER + f"""
 import subprocess
 
 def launch_snapshot():
     emit_console({SEED_CONSOLE_MARKER!r})
-    args = ["/usr/bin/python3", "-I", "-B", "-c", {snapshot!r}, {GUEST_NETWORK_MAC!r}, {GUEST_SSH_IP!r}]
+    args = ["/usr/bin/python3", "-I", "-B", "-c", {snapshot!r}, {GUEST_NETWORK_MAC!r}, {GUEST_SSH_IP!r}, *{extra_args!r}]
     # bootcmd may run before the system bus. Avoid waiting on systemd or
     # retaining any pipes that cloud-init waits to close before continuing.
     try:
@@ -221,75 +224,98 @@ if __name__ == "__main__":
 
 
 GUEST_SEED_CONSOLE = seed_console_program()
-NOBLE_ARM64_SSH_DROPIN = "/etc/systemd/system/ssh.socket.d/99-ovs-webui-package-ci.conf"
-NOBLE_ARM64_SSH_CONFIG = f"[Socket]\nListenStream=\nListenStream={GUEST_SSH_IP}:22\nFreeBind=yes\n"
+NOBLE_ARM64_SSH_RUNTIME = "/run/ovs-webui-package-ssh"
+NOBLE_ARM64_SSH_CONFIG_PATH = NOBLE_ARM64_SSH_RUNTIME + "/sshd_config"
+NOBLE_ARM64_HOST_KEY = "/etc/ssh/ssh_host_ed25519_key"
+NOBLE_ARM64_AUTHORIZED_KEYS = "/root/.ssh/authorized_keys"
+NOBLE_ARM64_SSH_CONFIG = f"""AddressFamily inet
+Port {NOBLE_ARM64_SSH_PORT}
+ListenAddress {GUEST_SSH_IP}:{NOBLE_ARM64_SSH_PORT}
+PidFile none
+HostKey {NOBLE_ARM64_HOST_KEY}
+HostKeyAlgorithms ssh-ed25519
+AuthorizedKeysFile {NOBLE_ARM64_AUTHORIZED_KEYS}
+PubkeyAcceptedAlgorithms ssh-ed25519
+AllowUsers root
+PermitRootLogin prohibit-password
+StrictModes yes
+UsePAM yes
+UseDNS no
+AuthenticationMethods publickey
+PubkeyAuthentication yes
+PasswordAuthentication no
+PermitEmptyPasswords no
+KbdInteractiveAuthentication no
+HostbasedAuthentication no
+GSSAPIAuthentication no
+DisableForwarding yes
+AllowTcpForwarding no
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+PermitTTY no
+PermitUserRC no
+PermitUserEnvironment no
+LoginGraceTime 10
+"""
 GUEST_PRIVATE_SSH_CHECK = f"""
 import subprocess
 
 def private_ssh_listening():
-    active = subprocess.run(["/usr/bin/systemctl", "is-active", "--quiet", "ssh.socket"],
-                            capture_output=True, timeout=3)
-    if active.returncode != 0:
-        return False
-    sockets = subprocess.run(["/usr/bin/ss", "-H", "-lnt", "sport = :22"],
+    sockets = subprocess.run(["/usr/bin/ss", "-H", "-lnt", "sport = :{NOBLE_ARM64_SSH_PORT}"],
                              capture_output=True, check=True, timeout=3)
     rows = [line.split() for line in sockets.stdout.splitlines()]
-    return len(rows) == 1 and len(rows[0]) >= 5 and rows[0][3] == {f'{GUEST_SSH_IP}:22'.encode('ascii')!r}
+    return len(rows) == 1 and len(rows[0]) >= 5 and rows[0][3] == {f'{GUEST_SSH_IP}:{NOBLE_ARM64_SSH_PORT}'.encode('ascii')!r}
 """
-GUEST_NOBLE_ARM64_SSH_REBIND = GUEST_BOOT_SNAPSHOT + GUEST_PRIVATE_SSH_CHECK + f"""
-from contextlib import ExitStack
+GUEST_NOBLE_ARM64_SSH_FIXTURE = GUEST_SNAPSHOT_PROBES + GUEST_PRIVATE_SSH_CHECK + f"""
 import socket
 
-def prepare_dropin():
-    config = {NOBLE_ARM64_SSH_CONFIG.encode('ascii')!r}
-    components = {NOBLE_ARM64_SSH_DROPIN.strip('/').split('/')!r}
-    flags = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
-    with ExitStack() as stack:
-        parent = None
-        for name in ["/", *components[:-1]]:
-            try:
-                fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | flags, dir_fd=parent)
-            except FileNotFoundError:
-                if name != "ssh.socket.d":
-                    raise
-                try:
-                    os.mkdir(name, 0o755, dir_fd=parent)
-                except FileExistsError:
-                    pass
-                fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | flags, dir_fd=parent)
-            stack.callback(os.close, fd)
-            info = os.fstat(fd)
-            if info.st_uid != 0 or info.st_gid != 0 or info.st_mode & 0o022:
-                raise RuntimeError("untrusted private SSH drop-in directory")
-            parent = fd
-        try:
-            fd = os.open(components[-1], os.O_RDONLY | flags, dir_fd=parent)
-        except FileNotFoundError:
-            fd = os.open(components[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | flags, 0o644, dir_fd=parent)
-            try:
-                os.fchmod(fd, 0o644)
-                if os.write(fd, config) != len(config):
-                    raise OSError("short private SSH drop-in write")
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-            fd = os.open(components[-1], os.O_RDONLY | flags, dir_fd=parent)
-        stack.callback(os.close, fd)
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or info.st_nlink != 1
-                or stat.S_IMODE(info.st_mode) != 0o644 or os.read(fd, len(config) + 1) != config):
-            raise RuntimeError("untrusted private SSH drop-in")
+def trusted(path, kind, private=False):
+    info = os.lstat(path)
+    if (os.path.realpath(path) != path or not kind(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+            or info.st_mode & (0o077 if private else 0o022)):
+        raise RuntimeError("untrusted private SSH fixture path")
+    if kind is stat.S_ISREG and (info.st_nlink != 1 or not 0 < info.st_size <= 4096):
+        raise RuntimeError("invalid private SSH fixture file size or identity")
 
-def ssh_systemctl(*args):
-    subprocess.run(["/usr/bin/systemctl", "--no-ask-password", *args], capture_output=True, check=True, timeout=6)
+def require_seed_keys(expected):
+    for directory in ("/etc", "/etc/ssh", "/root", "/root/.ssh"):
+        trusted(directory, stat.S_ISDIR)
+    trusted({NOBLE_ARM64_HOST_KEY!r}, stat.S_ISREG, private=True)
+    path = {NOBLE_ARM64_AUTHORIZED_KEYS!r}
+    trusted(path, stat.S_ISREG)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as key_file:
+        data = key_file.read(4097)
+    lines = [line.split()[:3] for line in data.splitlines() if line.strip() and not line.lstrip().startswith(b"#")]
+    key = expected.encode("ascii").split()[:3]
+    if len(data) > 4096 or len(key) != 3 or key[:2] != [b"restrict", b"ssh-ed25519"] or lines != [key]:
+        raise RuntimeError("the exact fixture client key is unavailable")
+
+def private_config():
+    trusted("/run", stat.S_ISDIR)
+    try:
+        os.mkdir("/run/sshd", 0o755)
+    except FileExistsError:
+        pass
+    trusted("/run/sshd", stat.S_ISDIR)
+    with os.scandir("/run/sshd") as entries:
+        if next(entries, None) is not None:
+            raise RuntimeError("unexpected SSH privilege separation directory content")
+    os.mkdir({NOBLE_ARM64_SSH_RUNTIME!r}, 0o700)
+    trusted({NOBLE_ARM64_SSH_RUNTIME!r}, stat.S_ISDIR, private=True)
+    path = {NOBLE_ARM64_SSH_CONFIG_PATH!r}
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    with os.fdopen(fd, "wb") as config:
+        config.write({NOBLE_ARM64_SSH_CONFIG.encode('ascii')!r})
+    trusted(path, stat.S_ISREG, private=True)
+    return path
 
 def inspect_local_banner():
-    # This probe stays inside the isolated guest and reads only the protocol
-    # prefix. The host still requires its pinned key and the authenticated proof.
     try:
         deadline = time.monotonic() + 3
         banner = b""
-        with socket.create_connection(({GUEST_SSH_IP!r}, 22), timeout=3) as connection:
+        with socket.create_connection(({GUEST_SSH_IP!r}, {NOBLE_ARM64_SSH_PORT}), timeout=3) as connection:
             while len(banner) < 8 and time.monotonic() < deadline:
                 connection.settimeout(max(0.01, deadline - time.monotonic()))
                 part = connection.recv(8 - len(banner))
@@ -300,34 +326,63 @@ def inspect_local_banner():
     except OSError:
         return False
 
-def rebind_private_ssh():
-    signal.alarm(40)
-    try:
-        prepare_dropin()
-    except (OSError, RuntimeError):
-        emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-ssh-dropin-failed")
-    else:
-        emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-ssh-dropin-ready")
-        emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-ssh-rebind-started")
+def start_private_sshd(expected_key):
+    signal.alarm(32)
+    key_deadline = time.monotonic() + 8
+    while True:
         try:
-            if not private_ssh_listening():
-                ssh_systemctl("daemon-reload")
-                try:
-                    ssh_systemctl("stop", "ssh.socket", "ssh.service")
-                finally:
-                    ssh_systemctl("start", "ssh.socket")
-                if not private_ssh_listening():
-                    raise RuntimeError("private SSH listener missing")
-        except (OSError, RuntimeError, subprocess.SubprocessError):
-            emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-ssh-rebind-failed")
-        else:
-            emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-ssh-rebound")
-    valid = inspect_local_banner()
+            require_seed_keys(expected_key)
+            break
+        except (OSError, RuntimeError):
+            if time.monotonic() >= key_deadline:
+                emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-keys-unavailable")
+                return
+            time.sleep(0.25)
+    executable = "/usr/sbin/sshd"
+    environment = {{"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}}
+    try:
+        path = private_config()
+    except (OSError, RuntimeError):
+        emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-config-invalid")
+        return
+    try:
+        result = subprocess.run([executable, "-t", "-f", path], capture_output=True, env=environment, timeout=5)
+    except OSError:
+        emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-exec-failed")
+        return
+    except subprocess.SubprocessError:
+        emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-config-invalid")
+        return
+    if result.returncode != 0:
+        emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-config-invalid")
+        return
+    emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-config-verified")
+    try:
+        daemon = subprocess.Popen([executable, "-D", "-e", "-f", path], start_new_session=True, close_fds=True,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment)
+    except OSError:
+        emit_console({BOOT_CONSOLE_PREFIX!r} + b"private-sshd-exec-failed")
+        return
+    listening = False
+    deadline = time.monotonic() + 7
+    while daemon.poll() is None and time.monotonic() < deadline:
+        try:
+            listening = private_ssh_listening()
+        except (OSError, subprocess.SubprocessError):
+            break
+        if listening:
+            break
+        time.sleep(0.2)
+    alive = listening and daemon.poll() is None
+    emit_console({BOOT_CONSOLE_PREFIX!r} + (b"private-sshd-listening" if alive else b"private-sshd-start-failed"))
+    valid = alive and inspect_local_banner()
     emit_console({BOOT_CONSOLE_PREFIX!r} + (b"private-ssh-banner-present" if valid else b"private-ssh-banner-unavailable"))
 
 if __name__ == "__main__":
-    rebind_private_ssh()
+    collect_snapshot(*sys.argv[1:3])
+    start_private_sshd(sys.argv[3])
 """
+
 
 # Run only over the pinned, fresh guest SSH connection. Before producing an
 # identity or allowing the marker, require the same isolation as the harness.
@@ -460,13 +515,15 @@ def command(args, work, *, timeout=30, stdin=None, check=True):
     return result
 
 
-def qemu_arguments(arch, port, firmware, *, distribution=None):
+def qemu_arguments(arch, port, firmware, *, distribution=None, private_ssh_socket=False):
     require(1024 <= port <= 65535 and (arch != "arm64" or firmware), "invalid QEMU port or missing arm64 firmware")
     binary, machine = ARCH[arch]
+    require(not private_ssh_socket or (distribution, arch) == ("ubuntu", "arm64"), "unsupported private SSH fixture guest")
+    guest_port = NOBLE_ARM64_SSH_PORT if private_ssh_socket else 22
     args = [binary, "-machine", machine, "-accel", "tcg,thread=multi", "-cpu", "max", "-smp", "2", "-m", "3072",
             "-nodefaults", "-no-user-config", "-display", "none", "-monitor", "none", "-serial", "file:serial.log",
             "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
-            "-netdev", f"user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:{port}-{GUEST_SSH_IP}:22",
+            "-netdev", f"user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:{port}-{GUEST_SSH_IP}:{guest_port}",
             "-device", f"virtio-net-pci,netdev=ssh,romfile=,mac={GUEST_NETWORK_MAC}",
             "-drive", "if=none,id=disk,file=overlay.qcow2,format=qcow2",
             "-device", "virtio-blk-pci,drive=disk,bootindex=1",
@@ -506,7 +563,8 @@ def make_seed(work, nonce, port, *, package_network=False, private_ssh_socket=Fa
         # This boot uses a local CIDATA seed. Apply the seeded users and host
         # keys in cloud-init-local without waiting for network-online.
         metadata += "dsmode: local\n"
-        snapshot = seed_console_program(GUEST_NOBLE_ARM64_SSH_REBIND) if private_ssh_socket else GUEST_SEED_CONSOLE
+        snapshot = (seed_console_program(GUEST_NOBLE_ARM64_SSH_FIXTURE, (client_public,))
+                    if private_ssh_socket else GUEST_SEED_CONSOLE)
         user_data["bootcmd"] = [["python3", "-I", "-B", "-c", snapshot]]
         # Give the one isolated NIC a route to the SLIRP SSH peer without
         # depending on image-specific DHCP or adding a default gateway.
@@ -516,9 +574,6 @@ def make_seed(work, nonce, port, *, package_network=False, private_ssh_socket=Fa
         }]}
         (work / "network-config").write_text(json.dumps(network) + "\n", encoding="ascii")
         seed.append("--network-config=network-config")
-    if private_ssh_socket:
-        user_data["write_files"] = [{"path": NOBLE_ARM64_SSH_DROPIN, "permissions": "0644",
-                                     "owner": "root:root", "content": NOBLE_ARM64_SSH_CONFIG}]
     (work / "user-data").write_text("#cloud-config\n" + json.dumps(user_data) + "\n")
     (work / "meta-data").write_text(metadata)
     command(seed + ["seed.iso", "user-data", "meta-data"], work)
@@ -845,8 +900,10 @@ def qualification(args):
             copy_verified(args.firmware_code, work / "firmware-code.fd", args.firmware_code_sha256, MAX_FIRMWARE)
             copy_verified(args.firmware_vars, work / "firmware-vars.fd", args.firmware_vars_sha256, MAX_FIRMWARE)
         command(["qemu-img", "create", "-f", "qcow2", "-F", "raw", "-b", "base.raw", "overlay.qcow2"], work)
-        make_seed(work, nonce, port, package_network=True, private_ssh_socket=narrow_noble_arm64_ssh(args))
-        qemu = qemu_arguments(args.arch, port, bool(args.firmware_code), distribution=args.distribution)
+        private_ssh_socket = narrow_noble_arm64_ssh(args)
+        make_seed(work, nonce, port, package_network=True, private_ssh_socket=private_ssh_socket)
+        qemu = qemu_arguments(args.arch, port, bool(args.firmware_code), distribution=args.distribution,
+                              private_ssh_socket=private_ssh_socket)
         with launched(qemu, work) as vm:
             before = wait_guest(vm, work, port, args, nonce)
             prefix = exercise(work, port, args, nonce, before, offline_ovs)

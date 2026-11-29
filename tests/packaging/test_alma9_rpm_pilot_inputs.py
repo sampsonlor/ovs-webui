@@ -86,6 +86,7 @@ class AlmaRPMPilotInputsTests(unittest.TestCase):
             initial, redirected = [call.args[0] for call in api.opener.open.call_args_list]
             self.assertTrue(initial.full_url.startswith("https://api.github.com/repos/" + inputs.REPOSITORY))
             self.assertEqual(initial.get_header("Authorization"), "Bearer local-test-only")
+            self.assertEqual(initial.get_header("Accept"), "application/vnd.github+json")
             self.assertEqual(redirected.full_url, location)
             self.assertIsNone(redirected.get_header("Authorization"))
             self.assertEqual(output.read_bytes(), contents)
