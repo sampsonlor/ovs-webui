@@ -25,7 +25,8 @@ class QEMULifecycleTests(unittest.TestCase):
                                                     b"package fixture readiness: seeded-hostname\n" + private)]
             with patch.object(runner, "guest", side_effect=attempts), patch.object(runner.time, "sleep"), \
                     patch.object(runner.time, "monotonic", side_effect=[0, 1, 2, 3]), self.assertRaises(RuntimeError) as error:
-                runner.wait_guest(vm, work, 35487, SimpleNamespace(boot_timeout=3, guest_python="/usr/bin/python3"), "ignored")
+                args = SimpleNamespace(boot_timeout=3, guest_python="/usr/bin/python3", distribution="debian", release="13", arch="arm64")
+                runner.wait_guest(vm, work, 35487, args, "ignored")
             self.assertEqual(str(error.exception), "did not observe a pinned guest SSH and systemd identity within the boot budget "
                              "(readiness=seeded-hostname,ssh-host-key, serial=cloud-init-nocloud)")
 
@@ -60,7 +61,7 @@ class QEMULifecycleTests(unittest.TestCase):
             serial = work / "serial.log"
             marker = runner.SEED_CONSOLE_MARKER
             vm = SimpleNamespace(poll=lambda: None)
-            params = SimpleNamespace(boot_timeout=3, guest_python="python3")
+            params = SimpleNamespace(boot_timeout=3, guest_python="python3", distribution="debian", release="13", arch="arm64")
             for previous in (None, {"boot_id": "previous"}):
                 with self.subTest(previous=previous):
                     serial.write_bytes(marker + b"\r\n" + runner.BOOT_CONSOLE_PREFIX + b"snapshot-observing\n" +
@@ -223,7 +224,8 @@ class QEMULifecycleTests(unittest.TestCase):
                     runner.read_guest_os_release(release)
 
     def test_generic_guest_code_uses_python_39_syntax(self):
-        sources = [runner.GUEST_PROBE, runner.GUEST_PREPARE, runner.GUEST_PUT, runner.GUEST_SEED_CONSOLE]
+        sources = [runner.GUEST_PROBE, runner.GUEST_PREPARE, runner.GUEST_PUT, runner.GUEST_SEED_CONSOLE,
+                   runner.GUEST_NOBLE_ARM64_SSH_REBIND]
         sources.extend((runner.REPO / path).read_text(encoding="utf-8") for path in (
             "tests/packaging/lifecycle_vm.py", "tests/packaging/guest_os_release.py",
             "tests/packaging/provision_dummy_ovs.py", "packaging/build_artifacts.py"))
@@ -318,6 +320,42 @@ class QEMULifecycleTests(unittest.TestCase):
             for option in ("StrictHostKeyChecking=yes", "IdentityAgent=none", "ProxyCommand=none", "ForwardAgent=no"):
                 self.assertIn(option, options)
             self.assertEqual(options[-1], "root@127.0.0.1")
+            self.assertNotIn("write_files", payload)
+            self.assertNotIn("runcmd", payload)
+            with patch.object(runner, "command", side_effect=fake_command):
+                runner.make_seed(work, "a" * 32, 35487, package_network=True, private_ssh_socket=True)
+            narrowed = json.loads((work / "user-data").read_text().split("\n", 1)[1])
+            self.assertEqual(narrowed.pop("write_files"), [{
+                "path": "/etc/systemd/system/ssh.socket.d/99-ovs-webui-package-ci.conf",
+                "permissions": "0644", "owner": "root:root",
+                "content": "[Socket]\nListenStream=\nListenStream=10.0.2.15:22\nFreeBind=yes\n",
+            }])
+            self.assertEqual(narrowed.pop("runcmd"), [["/usr/bin/python3", "-I", "-B", "-c", runner.GUEST_NOBLE_ARM64_SSH_REBIND]])
+            self.assertEqual(narrowed, payload)
+            with self.assertRaisesRegex(RuntimeError, "requires the isolated package network"):
+                runner.make_seed(work, "a" * 32, 35487, private_ssh_socket=True)
+
+    def test_private_listener_applies_only_to_noble_arm64(self):
+        for distro, release, arch, expected in (("ubuntu", "24.04", "arm64", True),
+                                                ("ubuntu", "24.04", "amd64", False),
+                                                ("ubuntu", "26.04", "arm64", False),
+                                                ("debian", "13", "arm64", False),
+                                                ("almalinux", "9.9", "arm64", False)):
+            args = SimpleNamespace(distribution=distro, release=release, arch=arch)
+            self.assertEqual(runner.narrow_noble_arm64_ssh(args), expected)
+
+    def test_private_ssh_listener_requires_active_exact_ipv4_and_excludes_other_binds(self):
+        namespace = {}
+        exec(runner.GUEST_PRIVATE_SSH_CHECK, namespace)
+        expected_row = b"LISTEN 0 4096 10.0.2.15:22 0.0.0.0:*\n"
+        any_row = b"LISTEN 0 4096 [::]:22 [::]:*\n"
+        for socket_state, output, expected in ((0, expected_row, True), (1, expected_row, False),
+                                               (0, any_row, False), (0, expected_row + any_row, False),
+                                               (0, b"", False)):
+            with self.subTest(socket_state=socket_state, output=output), patch.object(
+                    runner.subprocess, "run", side_effect=[subprocess.CompletedProcess([], socket_state),
+                                                          subprocess.CompletedProcess([], 0, stdout=output)]):
+                self.assertEqual(namespace["private_ssh_listening"](), expected)
 
     def test_guest_witness_demands_same_machine_and_changed_boot(self):
         nonce = "a" * 32
