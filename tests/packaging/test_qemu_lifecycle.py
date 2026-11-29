@@ -263,6 +263,14 @@ class QEMULifecycleTests(unittest.TestCase):
                     else:
                         self.assertEqual(args, baseline)
 
+    def test_launched_qemu_creates_only_owner_accessible_transport_files(self):
+        vm = Mock(poll=Mock(return_value=0))
+        with tempfile.TemporaryDirectory() as directory, patch.object(runner.subprocess, "Popen", return_value=vm) as start:
+            with runner.launched(["qemu-system-aarch64"], Path(directory)) as launched_vm:
+                self.assertIs(launched_vm, vm)
+        self.assertEqual(start.call_args.kwargs["umask"], 0o077)
+        vm.terminate.assert_not_called()
+
     def test_startup_classification_discards_truncated_line_preceding_tail(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)

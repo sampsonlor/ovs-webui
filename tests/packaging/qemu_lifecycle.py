@@ -711,7 +711,7 @@ def require_qemu_running(vm, work, readiness):
 @contextmanager
 def launched(vm_args, work):
     with (work / "qemu.log").open("xb") as log:
-        vm = subprocess.Popen(vm_args, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+        vm = subprocess.Popen(vm_args, cwd=work, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log, umask=0o077,
                               env={"PATH": os.environ.get("PATH", os.defpath), "HOME": str(work), "LC_ALL": "C"})
         try:
             yield vm
