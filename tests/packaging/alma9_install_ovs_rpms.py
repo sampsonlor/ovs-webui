@@ -27,6 +27,8 @@ MACHINE = Path("/etc/machine-id")
 BOOT = Path("/proc/sys/kernel/random/boot_id")
 UNIT_NAMES = ("openvswitch.service", "ovsdb-server.service", "ovs-vswitchd.service", "ovs-delete-transient-ports.service")
 NATIVE_DAEMONS = ("ovsdb-server", "ovs-vswitchd")
+# Signed NFV binaries report a downstream runtime version distinct from the RPM NEVRA.
+NATIVE_OVS_VERSION = "3.3.5-107.el9"
 NATIVE_SBIN = Path("/usr/sbin")
 PERSISTENT_UNITS = Path("/etc/systemd/system")
 RUNTIME_UNITS = Path("/run/systemd/system")
@@ -165,9 +167,26 @@ def require_ovs_inactive(masked):
         require(run(["/usr/bin/pgrep", "-x", "--", daemon]).returncode == 1, "native OVS process already present")
 
 
+def report_stage(stage):
+    print(f"alma native RPM stage: {stage}", file=sys.stderr, flush=True)
+
+
+def version_failure(result):
+    if result.returncode < 0:
+        return "signalled"
+    detail = result.stderr[:4096]
+    if b"error while loading shared libraries:" in detail:
+        return "library-missing"
+    if b"symbol lookup error:" in detail or (b"version `" in detail and b"not found" in detail):
+        return "loader-abi"
+    return "nonzero-exit"
+
+
 def verify_native_loader(arch):
     machine = {"amd64": b"\x3e\x00", "arm64": b"\xb7\x00"}[arch]
     for daemon in NATIVE_DAEMONS:
+        stage = f"post-{daemon}"
+        report_stage(stage + "-file")
         path = NATIVE_SBIN / daemon
         info = path.lstat()
         require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_mode & 0o111 and not info.st_mode & 0o022,
@@ -176,9 +195,20 @@ def verify_native_loader(arch):
             header = stream.read(20)
         require(len(header) == 20 and header.startswith(b"\x7fELF\x02\x01") and header[18:20] == machine,
                 "native OVS executable architecture differs")
-        result = run([str(path), "--version"], bind_now=True)
-        require(result.returncode == 0 and result.stdout.split(b"\n", 1)[0].strip() ==
-                f"{daemon} (Open vSwitch) 3.3.4".encode("ascii"), "native OVS loader or version check failed")
+        report_stage(stage + "-version")
+        try:
+            result = run([str(path), "--version"], bind_now=True)
+        except subprocess.TimeoutExpired:
+            report_stage(stage + "-timeout")
+            raise
+        except OSError:
+            report_stage(stage + "-launch")
+            raise
+        if result.returncode != 0:
+            report_stage(stage + "-" + version_failure(result))
+            raise ValueError("native OVS --version did not complete successfully")
+        require(result.stdout.split(b"\n", 1)[0].strip() == f"{daemon} (Open vSwitch) {NATIVE_OVS_VERSION}".encode("ascii"),
+                "reviewed native OVS runtime version differs")
 
 
 def install_only(base, state, paths, expected, install_action, before_commit):
@@ -237,10 +267,13 @@ def install(args):
     print("alma native RPM stage: transaction-review", file=sys.stderr, flush=True)
     with tempfile.TemporaryDirectory(dir=ROOT, prefix="alma-rpm-install-") as state, dnf.Base() as base:
         install_only(base, Path(state), paths, expected, TransactionItemAction_INSTALL, before_commit)
-    print("alma native RPM stage: transaction-returned", file=sys.stderr, flush=True)
+    report_stage("transaction-returned")
     verify_native_loader(args.arch)
+    report_stage("post-selinux")
     require_enforcing()
+    report_stage("post-vendor-units")
     require_ovs_inactive(True)
+    report_stage("post-rpmdb")
     actual = installed_rpms(args.arch)
     require(BOOT.read_text().strip() == args.boot_id and actual == initial | expected,
             "native RPM inventory changed beyond reviewed dependencies")

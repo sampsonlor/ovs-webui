@@ -30,6 +30,36 @@ class QEMULifecycleTests(unittest.TestCase):
             self.assertEqual(str(error.exception), "did not observe a pinned guest SSH and systemd identity within the boot budget "
                              "(readiness=seeded-hostname,ssh-host-key, serial=cloud-init-nocloud)")
 
+    def test_noble_arm64_ssh_probe_uses_bounded_handshake_and_redacts_progress(self):
+        private = runner.NobleARM64SSH(35487)
+        options = runner.ssh_arguments(private)
+        self.assertIn("KexAlgorithms=curve25519-sha256", options)
+        self.assertIn("ConnectTimeout=12", options)
+        self.assertIn("StrictHostKeyChecking=yes", options)
+        self.assertIn("HostKeyAlgorithms=ssh-ed25519", options)
+        self.assertNotIn("-v", options)
+        self.assertIn("-v", runner.ssh_arguments(private, readiness=True))
+        self.assertIn("ConnectTimeout=4", runner.ssh_arguments(35487, readiness=True))
+        self.assertNotIn("-v", runner.ssh_arguments(35487, readiness=True))
+
+        result = subprocess.CompletedProcess([], 255, b"",
+            b"debug1: Connection established.\ndebug1: Remote protocol version 2.0, remote software version private-version\n"
+            b"debug1: SSH2_MSG_KEXINIT received\ndebug1: Host 'private-host' is known and matches the ED25519 host key.\n"
+            b"debug1: SSH2_MSG_NEWKEYS received\nConnection timed out /private/path\n")
+        timed_out = subprocess.TimeoutExpired("ssh", 1, stderr=b"debug1: Connection established.\n"
+                                                                       b"Authenticated to partial using \"publickey\".")
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(runner, "guest", side_effect=[result, timed_out]) as guest, patch.object(runner.time, "sleep"), \
+                patch.object(runner.time, "monotonic", side_effect=[0, 1, 2, 22, 23, 24, 25, 25]), \
+                self.assertRaises(RuntimeError) as error:
+            args = SimpleNamespace(distribution="ubuntu", release="24.04", arch="arm64", boot_timeout=25, guest_python="python3")
+            runner.wait_guest(SimpleNamespace(poll=lambda: None), Path(directory), private, args, "ignored")
+        self.assertEqual([call.kwargs["timeout"] for call in guest.call_args_list], [20, 1])
+        self.assertTrue(all(call.kwargs["readiness"] for call in guest.call_args_list))
+        self.assertTrue(all(call.args[2][-1] == "private-ssh-socket" for call in guest.call_args_list))
+        self.assertIn("ssh-progress=newkeys-received", str(error.exception))
+        self.assertNotIn("private", str(error.exception))
+
     def test_exercise_host_timeout_surfaces_exact_schema_stage_without_guest_text(self):
         raw = (b"package fixture stage: schema-prior-probe-ready\n"
                b"package fixture stage: schema-prior-probe-refusal-verified /private/probe\n"
@@ -343,12 +373,17 @@ class QEMULifecycleTests(unittest.TestCase):
             args = SimpleNamespace(distribution=distro, release=release, arch=arch)
             self.assertEqual(runner.narrow_noble_arm64_ssh(args), expected)
 
-    def test_noble_arm64_qemu_loopback_forward_is_the_only_topology_change(self):
+    def test_noble_arm64_qemu_changes_only_the_private_forward_and_fixture_nic_offloads(self):
         ordinary = runner.qemu_arguments("arm64", 35487, True, distribution="ubuntu")
         dedicated = runner.qemu_arguments("arm64", 35487, True, distribution="ubuntu", private_ssh_socket=True)
         self.assertEqual([(before, after) for before, after in zip(ordinary, dedicated) if before != after], [(
             "user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:35487-10.0.2.15:22",
             "user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:35487-10.0.2.15:22022",
+        ), (
+            "virtio-net-pci,netdev=ssh,romfile=,mac=52:54:00:12:34:56",
+            "virtio-net-pci,netdev=ssh,romfile=,mac=52:54:00:12:34:56"
+            ",csum=off,guest_csum=off,gso=off,guest_tso4=off,guest_tso6=off,guest_ecn=off,guest_ufo=off,"
+            "host_tso4=off,host_tso6=off,host_ecn=off,host_ufo=off,guest_uso4=off,guest_uso6=off,host_uso=off",
         )])
         for arch, distribution in (("arm64", "debian"), ("amd64", "ubuntu"), ("arm64", "almalinux")):
             with self.assertRaisesRegex(RuntimeError, "unsupported private SSH fixture guest"):
@@ -358,6 +393,7 @@ class QEMULifecycleTests(unittest.TestCase):
         config = dict(line.split(" ", 1) for line in runner.NOBLE_ARM64_SSH_CONFIG.splitlines())
         self.assertEqual(config["ListenAddress"], "10.0.2.15:22022")
         self.assertEqual(config["HostKey"], "/etc/ssh/ssh_host_ed25519_key")
+        self.assertEqual(config["KexAlgorithms"], "curve25519-sha256")
         self.assertEqual(config["AuthorizedKeysFile"], "/root/.ssh/authorized_keys")
         self.assertNotIn("Include", config)
         self.assertEqual(config["UsePAM"], "yes")
@@ -413,7 +449,7 @@ class QEMULifecycleTests(unittest.TestCase):
                     self.assertEqual(validate.call_args.args[0], ["/usr/sbin/sshd", "-t", "-f", expected_path])
                 if b"private-sshd-listening" in expected:
                     self.assertEqual(launcher.call_args.args[0], ["/usr/sbin/sshd", "-D", "-e", "-f", expected_path])
-                    self_banner.assert_called_once_with()
+                    self.assertEqual(self_banner.call_count, 1 if banner else 3)
                 else:
                     self_banner.assert_not_called()
 
@@ -522,6 +558,14 @@ class QEMULifecycleTests(unittest.TestCase):
                          "E: Sub-process returned an error code)")
         self.assertEqual(runner.guest_failure("verify-reboot", log),
                          "guest action verify-reboot failed (last stage: prior-apt-failed)")
+
+    def test_native_rpm_guest_failure_retains_only_reviewed_post_transaction_stage(self):
+        log = (b"alma native RPM stage: transaction-returned\n"
+               b"alma native RPM stage: post-ovsdb-server-loader-abi\n"
+               b"alma native RPM stage: /private/unreviewed\n"
+               b"private native loader stderr\n")
+        self.assertEqual(runner.guest_failure("stage-native-ovs-rpms", log),
+                         "guest action stage-native-ovs-rpms failed (last stage: post-ovsdb-server-loader-abi)")
 
     def test_exercise_transfers_exact_inputs_and_reboots_only_after_guest_evidence(self):
         args = SimpleNamespace(format="rpm", guest_python="python3.11", prior_sha256="prior-digest", candidate_sha256="candidate-digest",

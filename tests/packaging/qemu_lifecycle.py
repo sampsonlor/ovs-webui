@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+from dataclasses import dataclass
 import hashlib
 import inspect
 import json
@@ -38,6 +39,11 @@ MAX_FIRMWARE = 128 << 20
 QEMU_LOG_TAIL = 16 << 10
 GUEST_SSH_IP = "10.0.2.15"
 NOBLE_ARM64_SSH_PORT = 22022
+NOBLE_ARM64_KEX = "curve25519-sha256"
+NOBLE_ARM64_VIRTIO_DISABLED_OFFLOADS = (
+    ",csum=off,guest_csum=off,gso=off,guest_tso4=off,guest_tso6=off,guest_ecn=off,guest_ufo=off,"
+    "host_tso4=off,host_tso6=off,host_ecn=off,host_ufo=off,guest_uso4=off,guest_uso6=off,host_uso=off"
+)
 GUEST_NETWORK_MAC = "52:54:00:12:34:56"
 QEMU_ERROR_PREFIXES = (b"qemu-system-x86_64:", b"qemu-system-aarch64:", b"qemu:")
 QEMU_STARTUP_ERRORS = (
@@ -91,7 +97,11 @@ GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
                                      "reboot-identity-verified", "boot-forwarding-verified")}
 GUEST_STAGE_MARKERS.update({f"alma native RPM stage: {stage}".encode("ascii"): stage
                             for stage in ("guest-guard", "staged-inputs", "vendor-units-masked",
-                                          "transaction-review", "transaction-returned")})
+                                          "transaction-review", "transaction-returned", "post-selinux", "post-vendor-units",
+                                          "post-rpmdb",
+                                          *(f"post-{daemon}-{detail}" for daemon in ("ovsdb-server", "ovs-vswitchd")
+                                            for detail in ("file", "version", "timeout", "launch", "signalled", "library-missing",
+                                                           "loader-abi", "nonzero-exit")))})
 GUEST_OVS_FAILURE_MARKERS = {f"package fixture category: {category}".encode("ascii"): category for category in (
     "fixture-tool-loader-missing-library", "fixture-tool-loader-abi", "fixture-unit-exec",
     "fixture-unit-namespace", "fixture-unit-timeout", "fixture-unit-failed", "fixture-ovsdb-temporary-storage",
@@ -103,11 +113,21 @@ READINESS_MARKERS = {f"package fixture readiness: {stage}".encode("ascii"): stag
     "guest-os-release", "private-ssh-listener", "machine-identity", "guest-identity-report")}
 SSH_READINESS_ERRORS = (
     ("ssh-host-key", (b"host key verification failed", b"remote host identification has changed", b"no matching host key type")),
+    ("ssh-kex-no-agreement", (b"no matching key exchange method found",)),
     ("ssh-public-key-authentication", (b"permission denied (publickey",)),
     ("ssh-connection-refused", (b"connection refused",)),
     ("ssh-transport-closed", (b"connection reset", b"connection closed", b"kex_exchange_identification")),
     ("ssh-transport-timeout", (b"connection timed out", b"operation timed out")),
 )
+SSH_READINESS_PHASES = tuple((phase, re.compile(pattern)) for phase, pattern in (
+    ("tcp-connected", rb"debug1: Connection established\."),
+    ("remote-identification", rb"debug1: Remote protocol version 2\.0, remote software version [^\r\n]{1,256}"),
+    ("kex-proposal", rb"debug1: SSH2_MSG_KEXINIT received"),
+    ("host-key-matched", rb"debug1: Host '[^'\r\n]{1,256}' is known and matches the ED25519 host key\."),
+    ("newkeys-received", rb"debug1: SSH2_MSG_NEWKEYS received"),
+    ("public-key-authenticated", rb'Authenticated to [^\r\n]{1,256} using "publickey"\.'),
+    ("remote-command-request", rb"debug1: Sending command: [^\r\n]{1,4096}"),
+))
 SERIAL_READINESS_MARKERS = (
     ("kernel-panic", (b"kernel panic - not syncing",)),
     ("firmware-no-bootable-device", (b"no bootable device", b"no bootable medium", b"not a bootable disk")),
@@ -234,6 +254,7 @@ ListenAddress {GUEST_SSH_IP}:{NOBLE_ARM64_SSH_PORT}
 PidFile none
 HostKey {NOBLE_ARM64_HOST_KEY}
 HostKeyAlgorithms ssh-ed25519
+KexAlgorithms {NOBLE_ARM64_KEX}
 AuthorizedKeysFile {NOBLE_ARM64_AUTHORIZED_KEYS}
 PubkeyAcceptedAlgorithms ssh-ed25519
 AllowUsers root
@@ -327,7 +348,7 @@ def inspect_local_banner():
         return False
 
 def start_private_sshd(expected_key):
-    signal.alarm(32)
+    signal.alarm(40)
     key_deadline = time.monotonic() + 8
     while True:
         try:
@@ -375,7 +396,16 @@ def start_private_sshd(expected_key):
         time.sleep(0.2)
     alive = listening and daemon.poll() is None
     emit_console({BOOT_CONSOLE_PREFIX!r} + (b"private-sshd-listening" if alive else b"private-sshd-start-failed"))
-    valid = alive and inspect_local_banner()
+    valid = False
+    if alive:
+        for attempt in range(3):
+            if daemon.poll() is not None:
+                break
+            if inspect_local_banner():
+                valid = True
+                break
+            if attempt < 2:
+                time.sleep(0.3)
     emit_console({BOOT_CONSOLE_PREFIX!r} + (b"private-ssh-banner-present" if valid else b"private-ssh-banner-unavailable"))
 
 if __name__ == "__main__":
@@ -520,11 +550,14 @@ def qemu_arguments(arch, port, firmware, *, distribution=None, private_ssh_socke
     binary, machine = ARCH[arch]
     require(not private_ssh_socket or (distribution, arch) == ("ubuntu", "arm64"), "unsupported private SSH fixture guest")
     guest_port = NOBLE_ARM64_SSH_PORT if private_ssh_socket else 22
+    nic = f"virtio-net-pci,netdev=ssh,romfile=,mac={GUEST_NETWORK_MAC}"
+    if private_ssh_socket:
+        nic += NOBLE_ARM64_VIRTIO_DISABLED_OFFLOADS
     args = [binary, "-machine", machine, "-accel", "tcg,thread=multi", "-cpu", "max", "-smp", "2", "-m", "3072",
             "-nodefaults", "-no-user-config", "-display", "none", "-monitor", "none", "-serial", "file:serial.log",
             "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
             "-netdev", f"user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:{port}-{GUEST_SSH_IP}:{guest_port}",
-            "-device", f"virtio-net-pci,netdev=ssh,romfile=,mac={GUEST_NETWORK_MAC}",
+            "-device", nic,
             "-drive", "if=none,id=disk,file=overlay.qcow2,format=qcow2",
             "-device", "virtio-blk-pci,drive=disk,bootindex=1",
             "-drive", "if=none,id=seed,file=seed.iso,format=raw,readonly=on",
@@ -579,13 +612,26 @@ def make_seed(work, nonce, port, *, package_network=False, private_ssh_socket=Fa
     command(seed + ["seed.iso", "user-data", "meta-data"], work)
 
 
-def ssh_arguments(port):
-    return ["ssh", "-F", "/dev/null", "-T", "-p", str(port), "-i", "client-key",
+@dataclass(frozen=True)
+class NobleARM64SSH:
+    port: int
+
+
+def ssh_arguments(port, *, readiness=False):
+    private = isinstance(port, NobleARM64SSH)
+    args = ["ssh", "-F", "/dev/null", "-T", "-p", str(port.port if private else port), "-i", "client-key",
             "-o", "UserKnownHostsFile=known-hosts", "-o", "GlobalKnownHostsFile=/dev/null",
             "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "UpdateHostKeys=no",
             "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
             "-o", "ProxyCommand=none", "-o", "ProxyJump=none", "-o", "ClearAllForwardings=yes",
-            "-o", "ForwardAgent=no", "-o", "ControlMaster=no", "-o", "ConnectTimeout=4", "root@127.0.0.1"]
+            "-o", "ForwardAgent=no", "-o", "ControlMaster=no"]
+    if private:
+        args += ["-o", f"KexAlgorithms={NOBLE_ARM64_KEX}", "-o", "ConnectTimeout=12"]
+        if readiness:
+            args.append("-v")
+    else:
+        args += ["-o", "ConnectTimeout=4"]
+    return args + ["root@127.0.0.1"]
 
 
 APT_STATUS_MARKER = re.compile(rb"package fixture apt status: (-?[0-9]{1,3})")
@@ -616,10 +662,10 @@ def guest_failure(action, stderr, *, transport_timeout=False):
     return f"guest action {action} failed ({detail})"
 
 
-def guest(work, port, args, *, action=None, timeout=30, stdin=None, check=True):
+def guest(work, port, args, *, action=None, timeout=30, stdin=None, check=True, readiness=False):
     require(action is None or action in GUEST_ACTIONS, "invalid guest action")
     try:
-        result = command(ssh_arguments(port) + [shlex.join(args)], work, timeout=timeout, stdin=stdin, check=False)
+        result = command(ssh_arguments(port, readiness=readiness) + [shlex.join(args)], work, timeout=timeout, stdin=stdin, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         if not check and action is None:
             raise
@@ -645,7 +691,9 @@ def check_guest(info, nonce, arch, distribution, release, previous):
 
 def wait_guest(vm, work, port, args, nonce, previous=None):
     deadline = time.monotonic() + args.boot_timeout
+    private = isinstance(port, NobleARM64SSH)
     observed = set()
+    furthest_ssh_phase = -1
     saw_seed = False
     boot_snapshot = set()
     while time.monotonic() < deadline:
@@ -661,10 +709,15 @@ def wait_guest(vm, work, port, args, nonce, previous=None):
             probe = [args.guest_python, "-I", "-B", "-c", GUEST_PROBE, nonce, mode]
             if narrow_noble_arm64_ssh(args):
                 probe.append("private-ssh-socket")
-            result = guest(work, port, probe, timeout=10, check=False)
+            attempt = min(20, deadline - time.monotonic()) if private else 10
+            if attempt <= 0:
+                break
+            result = guest(work, port, probe, timeout=attempt, check=False, readiness=private)
         except subprocess.TimeoutExpired as error:
             observed.add(readiness_category(error.stderr, "ssh-or-probe-timeout"))
+            stderr = error.stderr
         else:
+            stderr = result.stderr
             if result.returncode == 0:
                 info = json.loads(result.stdout)
                 if check_guest(info, nonce, args.arch, args.distribution, args.release, previous):
@@ -673,11 +726,17 @@ def wait_guest(vm, work, port, args, nonce, previous=None):
             else:
                 fallback = "ssh-unclassified" if result.returncode == 255 else "probe-before-marker"
                 observed.add(readiness_category(result.stderr, fallback))
-        time.sleep(2)
+        if private:
+            furthest_ssh_phase = max(furthest_ssh_phase, ssh_readiness_phase(stderr))
+            time.sleep(max(0, min(2, deadline - time.monotonic())))
+        else:
+            time.sleep(2)
     require_qemu_running(vm, work, "guest readiness")
     which = "a new boot" if previous else "a pinned guest SSH and systemd identity"
     categories = ",".join(sorted(observed)) or "no-attempt"
     detail = f"readiness={categories}, serial={serial_readiness(work)}"
+    if furthest_ssh_phase >= 0:
+        detail += ", ssh-progress=" + SSH_READINESS_PHASES[furthest_ssh_phase][0]
     if not previous:
         markers = console_lines(work)
         if saw_seed or SEED_CONSOLE_MARKER in markers:
@@ -698,6 +757,16 @@ def readiness_category(stderr, fallback):
             return READINESS_MARKERS[line]
     tail = tail.lower()
     return next((category for category, markers in SSH_READINESS_ERRORS if any(marker in tail for marker in markers)), fallback)
+
+
+def ssh_readiness_phase(stderr):
+    stderr = stderr or b""
+    tail = stderr[-QEMU_LOG_TAIL:]
+    if len(tail) < len(stderr):
+        tail = tail.partition(b"\n")[2]
+    lines = tail.rpartition(b"\n")[0].splitlines()
+    return max((index for index, (_, pattern) in enumerate(SSH_READINESS_PHASES)
+                if any(pattern.fullmatch(line) for line in lines)), default=-1)
 
 
 def console_lines(work):
@@ -904,11 +973,12 @@ def qualification(args):
         make_seed(work, nonce, port, package_network=True, private_ssh_socket=private_ssh_socket)
         qemu = qemu_arguments(args.arch, port, bool(args.firmware_code), distribution=args.distribution,
                               private_ssh_socket=private_ssh_socket)
+        ssh_port = NobleARM64SSH(port) if private_ssh_socket else port
         with launched(qemu, work) as vm:
-            before = wait_guest(vm, work, port, args, nonce)
-            prefix = exercise(work, port, args, nonce, before, offline_ovs)
-            after = wait_guest(vm, work, port, args, nonce, before)
-            result = guest(work, port, prefix + ["verify-reboot", "--nonce", nonce], action="verify-reboot", timeout=300)
+            before = wait_guest(vm, work, ssh_port, args, nonce)
+            prefix = exercise(work, ssh_port, args, nonce, before, offline_ovs)
+            after = wait_guest(vm, work, ssh_port, args, nonce, before)
+            result = guest(work, ssh_port, prefix + ["verify-reboot", "--nonce", nonce], action="verify-reboot", timeout=300)
             report = accept_report(args, before, after, json.loads(result.stdout))
             if offline_ovs:
                 report[f"{args.distribution}_ovs_debs_sha256"] = args.offline_ovs_debs_sha256

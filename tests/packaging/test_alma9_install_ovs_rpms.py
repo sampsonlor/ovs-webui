@@ -98,8 +98,8 @@ class AlmaNativeInstallTests(unittest.TestCase):
             executable.write_bytes(b"\x7fELF\x02\x01" + b"\0" * 12 + b"\x3e\x00")
         mode = SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o755)
         with patch.object(guest, "NATIVE_SBIN", self.root), patch.object(Path, "lstat", return_value=mode), \
-                patch.object(guest, "run") as command:
-            command.side_effect = [subprocess.CompletedProcess([], 0, f"{daemon} (Open vSwitch) 3.3.4\n".encode("ascii"))
+                patch.object(guest, "run") as command, redirect_stderr(io.StringIO()) as stderr:
+            command.side_effect = [subprocess.CompletedProcess([], 0, f"{daemon} (Open vSwitch) 3.3.5-107.el9\n".encode("ascii"))
                                    for daemon in guest.NATIVE_DAEMONS]
             guest.verify_native_loader("amd64")
             self.assertEqual(command.call_args_list, [call([str(self.root / daemon), "--version"], bind_now=True)
@@ -108,6 +108,25 @@ class AlmaNativeInstallTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "executable architecture differs"):
                 guest.verify_native_loader("arm64")
             command.assert_not_called()
+            command.side_effect = None
+            command.return_value = subprocess.CompletedProcess([], 0, b"ovsdb-server (Open vSwitch) 3.3.4\n")
+            with self.assertRaisesRegex(ValueError, "runtime version differs"):
+                guest.verify_native_loader("amd64")
+            self.assertTrue(stderr.getvalue().endswith("alma native RPM stage: post-ovsdb-server-version\n"))
+            command.return_value = subprocess.CompletedProcess([], 127, b"private stdout",
+                                                                b"error while loading shared libraries: /private/path")
+            with self.assertRaisesRegex(ValueError, "--version did not complete"):
+                guest.verify_native_loader("amd64")
+            self.assertTrue(stderr.getvalue().endswith("alma native RPM stage: post-ovsdb-server-library-missing\n"))
+            self.assertNotIn("private", stderr.getvalue())
+
+    def test_native_version_failure_is_classified_without_echoing_command_output(self):
+        cases = [(-9, b"", "signalled"), (127, b"error while loading shared libraries: /not/retained", "library-missing"),
+                 (127, b"symbol lookup error: hidden", "loader-abi"), (1, b"version `GLIBC_PRIVATE' not found", "loader-abi"),
+                 (1, b"unreviewed failure", "nonzero-exit"), (126, b"", "nonzero-exit")]
+        for code, stderr, expected in cases:
+            with self.subTest(code=code, expected=expected):
+                self.assertEqual(guest.version_failure(subprocess.CompletedProcess([], code, b"", stderr)), expected)
 
     def test_post_install_requires_each_persistent_mask_and_no_running_daemon(self):
         def system_state(argv):
