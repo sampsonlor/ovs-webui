@@ -247,7 +247,7 @@ jobs:
           mkdir -m 0700 "$report_dir"
           transport=()
           if test "$PILOT_DISTRIBUTION:$PILOT_ARCH" = ubuntu:arm64; then
-            transport+=(--virtio-serial-ssh)
+            transport+=(--virtio-serial-ssh --readonly-inputs)
           fi
           python3 -B tests/packaging/ubuntu_qemu_pilot.py --distribution "$PILOT_DISTRIBUTION" --arch "$PILOT_ARCH" --format "$PILOT_FORMAT" \
             --pair "$RUNNER_TEMP/ovs-package-pair" --candidate "$CANDIDATE_COMMIT" "${transport[@]}" > "$report_dir/pilot.tmp"

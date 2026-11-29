@@ -1,9 +1,11 @@
 """Check the private serial SSH transport without launching a guest or SSH daemon."""
 from contextlib import suppress
+import json
 import os
 from pathlib import Path
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -37,18 +39,63 @@ class SerialSSHTests(unittest.TestCase):
         self.assertIn("ProxyCommand=none", runner.ssh_arguments(relay.HOST_KEY_PORT))
 
     def test_fixed_proxy_preserves_host_key_and_client_authentication(self):
-        args = runner.ssh_arguments(runner.SerialEndpoint(relay.HOST_KEY_PORT, 1234), readiness=True)
+        endpoint = runner.SerialEndpoint(relay.HOST_KEY_PORT, 1234, runner.SERIAL_BEFORE_BOOT)
+        args = runner.ssh_arguments(endpoint, readiness=True, boot_probe=True)
         for option in ("ProxyCommand=/usr/bin/python3 -I -B serial-ssh-proxy.py 1234", "ProxyUseFdpass=yes",
                        "UserKnownHostsFile=known-hosts", "HostKeyAlgorithms=ssh-ed25519",
                        "StrictHostKeyChecking=yes", "IdentityAgent=none", "ClearAllForwardings=yes",
                        "GlobalKnownHostsFile=/dev/null", "UpdateHostKeys=no", "ProxyJump=none", "BatchMode=yes",
-                       "IdentitiesOnly=yes", "ControlMaster=no"):
+                       "IdentitiesOnly=yes", "ControlMaster=auto", "ControlPersist=90s",
+                       runner.SERIAL_BEFORE_BOOT + ".log"):
             self.assertIn(option, args)
+        self.assertEqual(args[args.index("-E") + 1], runner.SERIAL_BEFORE_BOOT + ".log")
+        self.assertNotIn("ControlMaster=no", args)
+        self.assertEqual(args[args.index("-S") + 1], runner.SERIAL_BEFORE_BOOT)
         self.assertEqual(args[args.index("-p") + 1], str(relay.HOST_KEY_PORT))
         self.assertEqual(args[-1], "root@127.0.0.1")
         for invalid in ("123; something", 0, 1):
             with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
                 runner.ssh_arguments(runner.SerialEndpoint(relay.HOST_KEY_PORT, invalid))
+
+    def test_serial_actions_fail_closed_after_one_mux_call(self):
+        endpoint = runner.SerialEndpoint(relay.HOST_KEY_PORT, 1234, runner.SERIAL_BEFORE_BOOT)
+        lost_reply = subprocess.CompletedProcess([], 255, b"", b"read from master failed\n")
+        with patch.object(runner, "command", return_value=lost_reply) as command:
+            with self.assertRaisesRegex(RuntimeError, "guest action exercise failed"):
+                runner.guest(Path("work"), endpoint, ["trusted-exercise"], action="exercise")
+            command.assert_called_once()
+            argv = command.call_args.args[0]
+            self.assertIn("ProxyCommand=/usr/bin/false", argv)
+            self.assertIn("ProxyUseFdpass=no", argv)
+            self.assertIn("ControlMaster=no", argv)
+            self.assertNotIn("ControlMaster=auto", argv)
+            self.assertNotIn("ControlPersist=90s", argv)
+        with patch.object(runner, "command") as command:
+            with self.assertRaisesRegex(RuntimeError, "read-only boot probe"):
+                runner.guest(Path("work"), endpoint, ["trusted-exercise"], action="exercise", readiness=True,
+                             boot_probe=True)
+            command.assert_not_called()
+
+    def test_next_boot_requires_same_machine_different_boot_and_running_separate_master(self):
+        nonce = "a" * 32
+        before = dict(hostname="ovs-webui-package-ci-aaaaaaaa", arch="arm64", distribution="ubuntu", release="24.04",
+                      machine_id="1" * 32, boot_id="11111111-1111-4111-a111-111111111111")
+        after = {**before, "boot_id": "22222222-2222-4222-b222-222222222222"}
+        base = runner.SerialEndpoint(relay.HOST_KEY_PORT, 1234)
+        options = SimpleNamespace(arch="arm64", distribution="ubuntu", release="24.04", boot_timeout=450, guest_python="python3")
+        replies = [subprocess.CompletedProcess([], 0, json.dumps(info).encode(), b"") for info in (before, after, after)]
+        with tempfile.TemporaryDirectory() as temp, patch.object(runner, "guest", side_effect=replies) as guest, \
+                patch.object(runner, "serial_master_control", side_effect=[True, False, True, True]) as control, \
+                patch.object(runner.time, "sleep"):
+            work = Path(temp)
+            with runner.boot_endpoint(work, base) as initial:
+                self.assertEqual(initial.control_path, runner.SERIAL_BEFORE_BOOT)
+            with runner.boot_endpoint(work, base, after=True) as rebooted:
+                self.assertEqual(rebooted.control_path, runner.SERIAL_AFTER_BOOT)
+                result = runner.wait_guest(SimpleNamespace(poll=lambda: None), work, rebooted, options, nonce, before)
+        self.assertEqual(result, after)
+        self.assertEqual([call.args[2] for call in control.call_args_list], ["exit", "check", "check", "exit"])
+        self.assertTrue(all(call.args[1] == rebooted and call.kwargs["boot_probe"] for call in guest.call_args_list))
 
     def test_guest_only_opens_sideband_after_the_real_loopback_banner(self):
         helper = {"__name__": "test_probe"}

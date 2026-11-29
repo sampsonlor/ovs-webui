@@ -152,9 +152,17 @@ OpenSSH over an isolated VirtIO serial port.
 The runner checks the private Unix socket belongs to its QEMU process. The guest
 opens the relay only after seeing the stock OpenSSH server respond locally.
 It forwards only to that guest loopback service. The host still authenticates
-the pinned Ed25519 key and verifies the new boot of the same guest. Each of
-these results records `ssh_transport=qemu-virtio-serial`.
+the pinned Ed25519 key and verifies the new boot of the same guest. A new
+OpenSSH control socket is authenticated on each boot. Lifecycle commands
+use that socket and fail if it is lost. Each result records the serial
+transport and the per-boot SSH session mode.
 [QEMU VirtIO serial PCI device](https://github.com/qemu/qemu/blob/v8.2.2/hw/virtio/virtio-serial-pci.c)
+
+Ubuntu arm64 also reads the thirteen reviewed fixture and package inputs
+from a separate read-only VirtIO block device. The launcher binds the
+device to the authenticated guest and the current boot. The guest checks
+each file’s length and SHA-256 before the OVS fixture or app is installed.
+The report records the verified input count and the block transport.
 
 Each job retains a sanitized report as
 `ubuntu-24.04-<architecture>-<format>-pilot` or

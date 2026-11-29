@@ -578,6 +578,7 @@ def configure_application():
     run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", "/nonexistent",
         "--shell", "/usr/sbin/nologin", ACCOUNT)
     account = pwd.getpwnam(ACCOUNT)
+    exercise_stage("prior-app-account-ready")
     (CONFIG / "tls").mkdir(parents=True, mode=0o750)
     for directory in (CONFIG, CONFIG / "tls"):
         directory.chmod(0o750)
@@ -588,6 +589,7 @@ def configure_application():
     os.chown(key, 0, account.pw_gid)
     key.chmod(0o640)
     cert.chmod(0o644)
+    exercise_stage("prior-app-tls-created")
     runtime = CONFIG / "runtime.env"
     runtime.write_text(f"WEBD_UID={account.pw_uid}\nWEBD_GID={account.pw_gid}\nMANAGER_SOCKET={IPC}\n"
                        f"MANAGER_DATABASE={DATABASES}/manager/manager.db\nWEB_DATABASE={DATABASES}/web/web.db\n"
@@ -598,19 +600,24 @@ def configure_application():
     start = next(line for line in mgr_unit.splitlines() if line.startswith("ExecStart="))
     OVERRIDE.write_text(f"[Service]\nExecStart=\n{start} --ovsdb-socket={OVS_RUN}/db.sock --ovsdb-file={OVS_DB}\n")
     run("systemctl", "daemon-reload")
+    exercise_stage("prior-app-unit-configured")
     manager, web = DATABASES / "manager", DATABASES / "web"
     manager.mkdir(parents=True, mode=0o700)
     web.mkdir(mode=0o700)
     os.chown(web, account.pw_uid, account.pw_gid)
     mgrd = "/usr/libexec/ovs-mgrd"
     webd = ("runuser", "-u", ACCOUNT, "--", "/usr/libexec/ovs-webd")
-    for cli, database, keys in (((mgrd,), manager / "manager.db", "--init-auth-key"),
-                                (webd, web / "web.db", "--init-session-key")):
+    for cli, database, keys, milestone in (
+            ((mgrd,), manager / "manager.db", "--init-auth-key", "prior-app-manager-data-initialized"),
+            (webd, web / "web.db", "--init-session-key", "prior-app-web-data-initialized")):
         run(*cli, "--init-database", "--database", database)
         run(*cli, keys, "--database", database)
+        exercise_stage(milestone)
     password = "package-ci-" + secrets.token_hex(20)
     run(mgrd, "--bootstrap-admin", "admin", "--database", manager / "manager.db", input_data=(password + "\n").encode())
+    exercise_stage("prior-app-admin-initialized")
     run("systemctl", "enable", "--now", *UNITS)
+    exercise_stage("prior-app-services-started")
     return password
 
 
@@ -816,7 +823,9 @@ def exercise(args, arch, host):
 
         password = configure_application()
         verify_ready()
+        exercise_stage("prior-app-tls-ipc-ready")
         credentials = seed_management(password)
+        exercise_stage("prior-app-credentials-seeded")
         original_token = verify_management(credentials)
         original_config = configuration_files()
         account = pwd.getpwnam(ACCOUNT)

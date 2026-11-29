@@ -69,17 +69,24 @@ class QEMULifecycleTests(unittest.TestCase):
         self.assertEqual(str(error.exception), "guest action exercise failed (last stage: schema-prior-probe-ready, "
                          "deadline: host-ssh-command)")
 
-    def test_serial_upload_identifies_stage_and_enforces_disconnect_interval(self):
+    def test_serial_upload_reports_timeout_and_never_reconnects_or_replays(self):
         raw = (b'Authenticated to fixture using "publickey".\n'
                b'debug1: Sending command: private-path\npackage fixture stage: upload-opened\n')
-        port = runner.SerialEndpoint(22222, 1234)
-        with (patch.object(runner, "command", side_effect=subprocess.TimeoutExpired(["ssh"], 180, stderr=raw)),
+        port = runner.SerialEndpoint(22222, 1234, runner.SERIAL_BEFORE_BOOT)
+        with (patch.object(runner, "command", side_effect=subprocess.TimeoutExpired(["ssh"], 180, stderr=raw)) as cmd,
               patch.object(runner.time, "sleep") as wait):
             with self.assertRaises(RuntimeError) as error:
                 runner.guest(Path("work"), port, ["private-path"], action="upload-input")
         self.assertEqual(str(error.exception), "guest action upload-input failed (last stage: upload-opened, "
                          "deadline: host-ssh-command, ssh-progress: remote-command-request)")
-        wait.assert_called_once_with(0.75)
+        wait.assert_not_called()
+        cmd.assert_called_once()
+        argv = cmd.call_args.args[0]
+        self.assertIn("ProxyCommand=/usr/bin/false", argv)
+        self.assertIn("ProxyUseFdpass=no", argv)
+        self.assertIn(runner.SERIAL_BEFORE_BOOT, argv)
+        self.assertNotIn("ControlMaster=auto", argv)
+        self.assertNotIn("-E", argv)
 
     def test_readiness_categories_only_report_complete_allowlisted_information(self):
         prefix = b"package fixture readiness: root-user\n"
@@ -465,7 +472,7 @@ class QEMULifecycleTests(unittest.TestCase):
         with patch.object(runner, "command", return_value=failure) as command:
             with self.assertRaises(RuntimeError) as error:
                 runner.guest(Path("work"), 35487, ["/private/guest-command"], action="exercise")
-            self.assertEqual(str(error.exception), "guest action exercise failed (last stage: prior-installed)")
+            self.assertEqual(str(error.exception), "guest action exercise failed (last stage: prior-installed, exit: 7)")
             with self.assertRaisesRegex(RuntimeError, "^invalid guest action$"):
                 runner.guest(Path("work"), 35487, ["private"], action="private action")
             self.assertEqual(command.call_count, 1)

@@ -41,6 +41,8 @@ MAX_FIRMWARE = 128 << 20
 QEMU_LOG_TAIL = 16 << 10
 GUEST_SSH_IP = "10.0.2.15"
 NOBLE_ARM64_PROBE_SECONDS = 30
+SERIAL_BEFORE_BOOT = "serial-before.sock"
+SERIAL_AFTER_BOOT = "serial-after.sock"
 GUEST_NETWORK_MAC = "52:54:00:12:34:56"
 QEMU_ERROR_PREFIXES = (b"qemu-system-x86_64:", b"qemu-system-aarch64:", b"qemu:")
 QEMU_STARTUP_ERRORS = (
@@ -57,7 +59,7 @@ LIFECYCLE_STAGES = ("prior-installed", "operator-bootstrap-verified", "pre-upgra
                     "candidate-upgrade-verified", "manager-schema-admission-verified",
                     "default-removal-preserved-state", "reinstall-verified")
 POST_UPGRADE_RECOVERY = "worker-terminated-after-deb-commit"
-GUEST_ACTIONS = frozenset({"prepare", "upload-input", "stage-offline-ovs", "stage-native-ovs-rpms", "start-ovs-fixture", "observe-ovs-fixture",
+GUEST_ACTIONS = frozenset({"prepare", "upload-input", "readonly-inputs", "stage-offline-ovs", "stage-native-ovs-rpms", "start-ovs-fixture", "observe-ovs-fixture",
                            "exercise", "reboot", "verify-reboot"})
 GUEST_FIXTURE_STAGES = (
     "ovs-fixture-guard-verified", "ovs-fixture-inputs-verified", "ovs-fixture-unit-prepared",
@@ -75,6 +77,9 @@ GUEST_EXERCISE_STAGES = (
     "exercise-runtime-directory-verified", "exercise-db-socket-verified", "exercise-control-socket-verified",
     "exercise-management-socket-verified", "exercise-database-file-verified",
     "prior-report-ready", "prior-install-started",
+    "prior-app-account-ready", "prior-app-tls-created", "prior-app-unit-configured",
+    "prior-app-manager-data-initialized", "prior-app-web-data-initialized", "prior-app-admin-initialized",
+    "prior-app-services-started", "prior-app-tls-ipc-ready", "prior-app-credentials-seeded",
     "prior-package-change-completed", "prior-unit-reload-completed",
     "prior-installed-files-verified", "prior-installed-versions-verified",
     "prior-application-state-absent", "prior-services-disabled", "prior-forwarding-witness-clean",
@@ -92,7 +97,8 @@ GUEST_EXERCISE_STAGES = (
 )
 GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
                        for stage in (*GUEST_FIXTURE_STAGES, *GUEST_EXERCISE_STAGES,
-                                     *LIFECYCLE_STAGES, "ovs-baseline-verified",
+                                     *LIFECYCLE_STAGES, "ovs-baseline-verified", "readonly-inputs-guest-verified",
+                                     "readonly-inputs-device-verified",
                                      "reboot-identity-verified", "boot-forwarding-verified")}
 GUEST_STAGE_MARKERS.update({f"alma native RPM stage: {stage}".encode("ascii"): stage
                             for stage in ("guest-guard", "staged-inputs", "vendor-units-masked",
@@ -425,6 +431,7 @@ def command(args, work, *, timeout=30, stdin=None, check=True):
 class SerialEndpoint:
     host_key_port: int
     qemu_pid: int
+    control_path: str = ""
 
 
 def qemu_arguments(arch, port, firmware, *, distribution=None, serial_ssh=False):
@@ -508,23 +515,32 @@ def make_seed(work, nonce, port, *, package_network=False, loopback_banner=False
     command(seed + ["seed.iso", "user-data", "meta-data"], work)
 
 
-def ssh_arguments(port, *, readiness=False):
+def ssh_arguments(port, *, readiness=False, boot_probe=False):
     serial = isinstance(port, SerialEndpoint)
-    proxy = "none"
+    require(not boot_probe or serial and readiness, "serial master admission requires a boot probe")
     if serial:
         require(type(port.qemu_pid) is int and port.qemu_pid > 1, "invalid serial guest process")
+        require(port.control_path in (SERIAL_BEFORE_BOOT, SERIAL_AFTER_BOOT), "invalid serial boot control socket")
+    proxy = "/usr/bin/false" if serial else "none"
+    if boot_probe:
         proxy = f"/usr/bin/python3 -I -B serial-ssh-proxy.py {port.qemu_pid}"
     args = ["ssh", "-F", "/dev/null", "-T", "-p", str(port.host_key_port if serial else port), "-i", "client-key",
             "-o", "UserKnownHostsFile=known-hosts", "-o", "GlobalKnownHostsFile=/dev/null",
             "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "UpdateHostKeys=no",
             "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
             "-o", f"ProxyCommand={proxy}", "-o", "ProxyJump=none", "-o", "ClearAllForwardings=yes",
-            "-o", "ForwardAgent=no", "-o", "ControlMaster=no"]
+            "-o", "ForwardAgent=no", "-o", "ControlMaster=auto" if boot_probe else "ControlMaster=no"]
     args += ["-o", "ConnectTimeout=12" if readiness or serial else "ConnectTimeout=4"]
     if serial:
         # Socket chardev stays alive across a guest reset. SSH keepalives bound
         # connection loss without resubmitting an already authenticated command.
-        args += ["-o", "ProxyUseFdpass=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2"]
+        args += ["-S", port.control_path, "-o", "ProxyUseFdpass=yes" if boot_probe else "ProxyUseFdpass=no",
+                 "-o", "ControlPersist=90s" if boot_probe else "ControlPersist=no",
+                 "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2"]
+        if boot_probe:
+            # A daemonized OpenSSH master would otherwise retain the captured
+            # stderr pipe when -v is set, even after the probe command exits.
+            args += ["-E", port.control_path + ".log"]
     if readiness:
         args.append("-v")
     return args + ["root@127.0.0.1"]
@@ -544,7 +560,7 @@ def guest_failure(action, stderr, *, transport_timeout=False, exit_status=None):
     detail = f"last stage: {stage}"
     if transport_timeout:
         detail += ", deadline: host-ssh-command"
-    if action == "upload-input":
+    if action in {"upload-input", "exercise"}:
         if exit_status is not None:
             detail += f", exit: {exit_status}"
         phase = ssh_readiness_phase(stderr)
@@ -564,10 +580,14 @@ def guest_failure(action, stderr, *, transport_timeout=False, exit_status=None):
     return f"guest action {action} failed ({detail})"
 
 
-def guest(work, port, args, *, action=None, timeout=30, stdin=None, check=True, readiness=False):
+def guest(work, port, args, *, action=None, timeout=30, stdin=None, check=True, readiness=False, boot_probe=False):
     require(action is None or action in GUEST_ACTIONS, "invalid guest action")
+    if boot_probe:
+        require(action is None and not check and stdin is None and args[1:5] == ["-I", "-B", "-c", GUEST_PROBE],
+                "SSH master admission is restricted to the read-only boot probe")
     try:
-        result = command(ssh_arguments(port, readiness=readiness) + [shlex.join(args)], work, timeout=timeout, stdin=stdin, check=False)
+        result = command(ssh_arguments(port, readiness=readiness, boot_probe=boot_probe) + [shlex.join(args)],
+                         work, timeout=timeout, stdin=stdin, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         if not check and action is None:
             raise
@@ -575,8 +595,8 @@ def guest(work, port, args, *, action=None, timeout=30, stdin=None, check=True, 
         raise RuntimeError(guest_failure(action or "remote-command", getattr(error, "stderr", None),
                                          transport_timeout=transport_timeout)) from None
     finally:
-        if isinstance(port, SerialEndpoint):
-            # Leave the port disconnected long enough for the guest relay to reset between sessions.
+        if boot_probe:
+            # Failed fresh handshakes may have disconnected the relay.
             time.sleep(0.75)
     if check and result.returncode != 0:
         raise RuntimeError(guest_failure(action or "remote-command", result.stderr, exit_status=result.returncode))
@@ -595,9 +615,44 @@ def check_guest(info, nonce, arch, distribution, release, previous):
     return True
 
 
+def serial_master_control(work, endpoint, operation, timeout=3):
+    require(operation in ("check", "exit"), "invalid serial master control operation")
+    if timeout <= 0 or not os.path.lexists(work / endpoint.control_path):
+        return False
+    args = ssh_arguments(endpoint)
+    try:
+        result = command(args[:-1] + ["-O", operation, args[-1]], work, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+@contextmanager
+def boot_endpoint(work, port, *, after=False):
+    if not isinstance(port, SerialEndpoint):
+        yield port
+        return
+    endpoint = SerialEndpoint(port.host_key_port, port.qemu_pid, SERIAL_AFTER_BOOT if after else SERIAL_BEFORE_BOOT)
+    require(not os.path.lexists(work / endpoint.control_path), "serial control socket already exists")
+    try:
+        yield endpoint
+    finally:
+        serial_master_control(work, endpoint, "exit")
+        time.sleep(0.75)
+
+
+def serial_readiness_stderr(work, endpoint, stderr):
+    if not isinstance(endpoint, SerialEndpoint):
+        return stderr
+    # Keep only bounded diagnostic tails; the file never becomes an artifact.
+    log = bounded_log_tail(work / (endpoint.control_path + ".log")) or b""
+    return log + b"\n" + (stderr or b"")[-QEMU_LOG_TAIL:]
+
+
 def wait_guest(vm, work, port, args, nonce, previous=None):
     deadline = time.monotonic() + args.boot_timeout
     trace = trace_ssh_readiness(args)
+    serial = isinstance(port, SerialEndpoint)
     observed = set()
     furthest_ssh_phase = -1
     saw_seed = False
@@ -616,20 +671,23 @@ def wait_guest(vm, work, port, args, nonce, previous=None):
             attempt = min(NOBLE_ARM64_PROBE_SECONDS, deadline - time.monotonic()) if trace else 10
             if attempt <= 0:
                 break
-            result = guest(work, port, probe, timeout=attempt, check=False, readiness=trace)
+            result = guest(work, port, probe, timeout=attempt, check=False, readiness=trace, boot_probe=serial)
         except subprocess.TimeoutExpired as error:
-            observed.add(readiness_category(error.stderr, "ssh-or-probe-timeout"))
-            stderr = error.stderr
+            stderr = serial_readiness_stderr(work, port, error.stderr)
+            observed.add(readiness_category(stderr, "ssh-or-probe-timeout"))
         else:
-            stderr = result.stderr
+            stderr = serial_readiness_stderr(work, port, result.stderr)
             if result.returncode == 0:
                 info = json.loads(result.stdout)
-                if check_guest(info, nonce, args.arch, args.distribution, args.release, previous):
+                if not check_guest(info, nonce, args.arch, args.distribution, args.release, previous):
+                    observed.add("previous-boot-still-active")
+                elif not serial or serial_master_control(work, port, "check", min(3, deadline - time.monotonic())):
                     return info
-                observed.add("previous-boot-still-active")
+                else:
+                    observed.add("serial-master-unavailable")
             else:
                 fallback = "ssh-unclassified" if result.returncode == 255 else "probe-before-marker"
-                observed.add(readiness_category(result.stderr, fallback))
+                observed.add(readiness_category(stderr, fallback))
         if trace:
             furthest_ssh_phase = max(furthest_ssh_phase, ssh_readiness_phase(stderr))
             time.sleep(max(0, min(2, deadline - time.monotonic())))
@@ -780,15 +838,16 @@ def prepare_offline_inputs(work, args):
     return packages
 
 
-def stage_offline_ovs(work, port, args, nonce, before, packages):
+def stage_offline_ovs(work, port, args, nonce, before, packages, *, inputs_staged=False):
     interpreter = args.guest_python
-    upload(work, port, interpreter, REPO / "tests/packaging/ubuntu_ovs_debs.py", GUEST_OFFLINE_OVS, 1 << 20)
-    guest_inputs = GUEST_ROOT + "/artifacts/"
-    upload(work, port, interpreter, work / f"{args.distribution}-ovs.json", guest_inputs + f"{args.distribution}-ovs.json", MAX_MANIFEST,
-           args.offline_ovs_debs_sha256)
-    for name, details in packages.items():
-        filename = name + ".deb"
-        upload(work, port, interpreter, work / filename, guest_inputs + filename, MAX_DEB, details["sha256"])
+    if not inputs_staged:
+        upload(work, port, interpreter, REPO / "tests/packaging/ubuntu_ovs_debs.py", GUEST_OFFLINE_OVS, 1 << 20)
+        guest_inputs = GUEST_ROOT + "/artifacts/"
+        upload(work, port, interpreter, work / f"{args.distribution}-ovs.json", guest_inputs + f"{args.distribution}-ovs.json", MAX_MANIFEST,
+               args.offline_ovs_debs_sha256)
+        for name, details in packages.items():
+            filename = name + ".deb"
+            upload(work, port, interpreter, work / filename, guest_inputs + filename, MAX_DEB, details["sha256"])
     result = guest(work, port, ["env", "OVS_WEBUI_PACKAGE_VM=1", interpreter, "-I", "-B", GUEST_OFFLINE_OVS,
                                  nonce, before["boot_id"], args.arch, args.offline_ovs_debs_sha256, args.distribution],
                    action="stage-offline-ovs", timeout=300)
@@ -796,10 +855,18 @@ def stage_offline_ovs(work, port, args, nonce, before, packages):
             "guest did not verify the reviewed offline OVS inputs")
 
 
-def prepare_package_guest(work, port, args, nonce, before):
+def prepare_package_guest(work, port, args, nonce, before, *, readonly_rows=None):
     interpreter = args.guest_python
     guest(work, port, [interpreter, "-I", "-B", "-c", GUEST_PREPARE, nonce, before["machine_id"], before["boot_id"]],
           action="prepare")
+    if readonly_rows is not None:
+        script = Path(__file__).with_name("qemu_readonly_inputs.py").read_text(encoding="ascii")
+        result = guest(work, port, [interpreter, "-I", "-B", "-c", script, nonce, before["machine_id"], before["boot_id"],
+                                    args.format, json.dumps(readonly_rows, separators=(",", ":"))],
+                       action="readonly-inputs", timeout=360)
+        require(json.loads(result.stdout) == {"readonly_inputs_verified": len(readonly_rows)},
+                "read-only guest input proof differs")
+        return
     upload(work, port, interpreter, REPO / "tests/packaging/lifecycle_vm.py", GUEST_HARNESS, 1 << 20)
     upload(work, port, interpreter, REPO / "tests/packaging/guest_os_release.py",
            GUEST_ROOT + "/launcher/tests/packaging/guest_os_release.py", 1 << 20)
@@ -807,12 +874,13 @@ def prepare_package_guest(work, port, args, nonce, before):
     upload(work, port, interpreter, REPO / "tests/packaging/provision_dummy_ovs.py", GUEST_OVS, 1 << 20)
 
 
-def exercise(work, port, args, nonce, before, offline_ovs=None):
-    prepare_package_guest(work, port, args, nonce, before)
+def exercise(work, port, args, nonce, before, offline_ovs=None, *, readonly_rows=None):
+    prepare_package_guest(work, port, args, nonce, before, readonly_rows=readonly_rows)
+    staged = readonly_rows is not None
     if offline_ovs:
-        stage_offline_ovs(work, port, args, nonce, before, offline_ovs)
+        stage_offline_ovs(work, port, args, nonce, before, offline_ovs, inputs_staged=staged)
     start_package_fixture(work, port, args.guest_python, nonce)
-    return exercise_installed_packages(work, port, args, nonce, before)
+    return exercise_installed_packages(work, port, args, nonce, before, inputs_staged=staged)
 
 
 def start_package_fixture(work, port, interpreter, nonce):
@@ -820,12 +888,13 @@ def start_package_fixture(work, port, interpreter, nonce):
           action="start-ovs-fixture", timeout=110)
 
 
-def exercise_installed_packages(work, port, args, nonce, before, *, schema_checker_sha256=None):
+def exercise_installed_packages(work, port, args, nonce, before, *, schema_checker_sha256=None, inputs_staged=False):
     interpreter = args.guest_python
     prior = GUEST_ROOT + "/artifacts/prior." + args.format
     candidate = GUEST_ROOT + "/artifacts/candidate." + args.format
-    upload(work, port, interpreter, work / "prior", prior, MAX_PACKAGE, args.prior_sha256)
-    upload(work, port, interpreter, work / "candidate", candidate, MAX_PACKAGE, args.candidate_sha256)
+    if not inputs_staged:
+        upload(work, port, interpreter, work / "prior", prior, MAX_PACKAGE, args.prior_sha256)
+        upload(work, port, interpreter, work / "candidate", candidate, MAX_PACKAGE, args.candidate_sha256)
     prefix = ["env", "OVS_WEBUI_PACKAGE_VM=1", interpreter, "-I", "-B", GUEST_HARNESS]
     operation = prefix + ["exercise", "--nonce", nonce, "--format", args.format, "--prior", prior,
                           "--prior-sha256", args.prior_sha256, "--candidate", candidate, "--candidate-sha256", args.candidate_sha256]
@@ -878,6 +947,9 @@ def qualification(args):
         nonce = secrets.token_hex(16)
         serial_ssh = getattr(args, "virtio_serial_ssh", False)
         require(not serial_ssh or trace_ssh_readiness(args), "serial SSH requires Ubuntu 24.04 arm64")
+        readonly_inputs = getattr(args, "readonly_inputs", False)
+        require(not readonly_inputs or (serial_ssh and args.offline_ovs_debs is not None),
+                "read-only package inputs require reviewed Ubuntu arm64 serial SSH")
         if serial_ssh:
             from qemu_serial_ssh import HOST_KEY_PORT, SOCKET_NAME
 
@@ -904,18 +976,31 @@ def qualification(args):
         make_seed(work, nonce, port, package_network=True, loopback_banner=trace_ssh_readiness(args),
                   serial_ssh=serial_ssh)
         qemu = qemu_arguments(args.arch, port, bool(args.firmware_code), distribution=args.distribution, serial_ssh=serial_ssh)
+        readonly_rows = None
+        if readonly_inputs:
+            import qemu_readonly_inputs as media
+
+            readonly_rows = media.build(work, REPO, args.format, args.prior_sha256, args.candidate_sha256,
+                                        args.offline_ovs_debs_sha256, offline_ovs)
+            qemu.extend(media.qemu_args())
         with launched(qemu, work) as vm:
             if serial_ssh:
                 port = SerialEndpoint(port, vm.pid)
-            before = wait_guest(vm, work, port, args, nonce)
-            prefix = exercise(work, port, args, nonce, before, offline_ovs)
-            after = wait_guest(vm, work, port, args, nonce, before)
-            result = guest(work, port, prefix + ["verify-reboot", "--nonce", nonce], action="verify-reboot", timeout=300)
+            with boot_endpoint(work, port) as first:
+                before = wait_guest(vm, work, first, args, nonce)
+                prefix = exercise(work, first, args, nonce, before, offline_ovs, readonly_rows=readonly_rows)
+            with boot_endpoint(work, port, after=True) as second:
+                after = wait_guest(vm, work, second, args, nonce, before)
+                result = guest(work, second, prefix + ["verify-reboot", "--nonce", nonce], action="verify-reboot", timeout=300)
             report = accept_report(args, before, after, json.loads(result.stdout))
             if offline_ovs:
                 report[f"{args.distribution}_ovs_debs_sha256"] = args.offline_ovs_debs_sha256
             if serial_ssh:
                 report["ssh_transport"] = "qemu-virtio-serial"
+                report["ssh_session"] = "per-boot-control"
+            if readonly_rows is not None:
+                report["input_transport"] = "qemu-readonly-block"
+                report["readonly_inputs_verified"] = len(readonly_rows)
             return report
 
 
@@ -933,6 +1018,7 @@ def main():
         parser.add_argument("--" + key + "-sha256", required=required)
     parser.add_argument("--boot-timeout", type=int, default=300, help="limit in seconds for each of the two boots (60-900)")
     parser.add_argument("--virtio-serial-ssh", action="store_true", help="opt in to private Ubuntu 24.04 arm64 serial SSH")
+    parser.add_argument("--readonly-inputs", action="store_true", help="use a read-only block for reviewed serial SSH pilot inputs")
     parser.add_argument("--verify-post-upgrade-recovery", action="store_true", help="exercise worker loss after a native Deb upgrade commits")
     parser.add_argument("--offline-ovs-debs", "--ubuntu-ovs-debs", type=Path,
                         help="reviewed Ubuntu 24.04 or Debian 13 OVS DEB manifest next to its exact packages")
