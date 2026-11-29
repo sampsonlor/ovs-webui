@@ -77,6 +77,11 @@ GUEST_EXERCISE_STAGES = (
     "prior-apt-removal-disabled", "prior-apt-lock-unavailable", "prior-apt-dependency-error",
     "prior-apt-local-access-error", "prior-apt-dpkg-error", "prior-apt-archives-unavailable",
     "prior-apt-timeout", "prior-apt-exec-error", "prior-apt-failed",
+    "schema-services-stopping", "schema-services-stop-timeout", "schema-services-stopped",
+    "schema-manager-source-verified", "schema-manager-sidecars-clear", "schema-manager-snapshot-verified",
+    "schema-manager-read-verified", "schema-prior-probe-ready", "schema-prior-probe-version-verified",
+    "schema-prior-probe-exec-denied", "schema-prior-probe-timeout", "schema-prior-probe-refusal-verified",
+    "schema-prior-probe-bytes-unchanged", "schema-prior-pair-unchanged", "schema-forwarding-witness-clean",
 )
 GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
                        for stage in (*GUEST_FIXTURE_STAGES, *GUEST_EXERCISE_STAGES,
@@ -110,7 +115,8 @@ SEED_CONSOLE_MARKER = b"package fixture console: seed-consumed"
 BOOT_CONSOLE_PREFIX = b"package fixture console: "
 BOOT_CONSOLE_MARKERS = {
     BOOT_CONSOLE_PREFIX + state.encode("ascii"): state
-    for state in ("snapshot-scheduled", "snapshot-unavailable", "nic-present", "nic-absent", "nic-unknown",
+    for state in ("snapshot-scheduled", "snapshot-unavailable", "snapshot-observing",
+                  "nic-present", "nic-absent", "nic-unknown",
                   "ipv4-present", "ipv4-absent", "ipv4-unknown", "port22-listening", "port22-closed",
                   "port22-unknown", "ed25519-key-present", "ed25519-key-absent", "ed25519-key-unknown")
 }
@@ -134,7 +140,7 @@ def emit_console(marker):
             pass
 """
 GUEST_BOOT_SNAPSHOT = GUEST_CONSOLE_WRITER + r"""
-import json, subprocess, sys
+import json, signal, subprocess, sys, time
 
 def observe_network(mac, ipv4):
     try:
@@ -173,22 +179,34 @@ def observe_key():
     except OSError:
         return "ed25519-key-unknown"
 
-if __name__ == "__main__":
-    for state in (*observe_network(*sys.argv[1:]), observe_listener(), observe_key()):
+def collect_snapshot(mac, ipv4):
+    time.sleep(55)
+    signal.alarm(12)
+    emit_console(b"package fixture console: snapshot-observing")
+    for state in (*observe_network(mac, ipv4), observe_listener(), observe_key()):
         emit_console(b"package fixture console: " + state.encode("ascii"))
+
+if __name__ == "__main__":
+    collect_snapshot(*sys.argv[1:])
 """
 GUEST_SEED_CONSOLE = GUEST_CONSOLE_WRITER + f"""
 import subprocess
 
-emit_console({SEED_CONSOLE_MARKER!r})
-timer = ["/usr/bin/systemd-run", "--quiet", "--no-block", "--collect", "--on-active=55s",
-         "--timer-property=AccuracySec=1s", "--property=RuntimeMaxSec=12s",
-         "/usr/bin/python3", "-I", "-B", "-c", {GUEST_BOOT_SNAPSHOT!r}, {GUEST_NETWORK_MAC!r}, {GUEST_SSH_IP!r}]
-try:
-    scheduled = subprocess.run(timer, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3).returncode == 0
-except (OSError, subprocess.TimeoutExpired):
-    scheduled = False
-emit_console({BOOT_CONSOLE_PREFIX!r} + (b"snapshot-scheduled" if scheduled else b"snapshot-unavailable"))
+def launch_snapshot():
+    emit_console({SEED_CONSOLE_MARKER!r})
+    args = ["/usr/bin/python3", "-I", "-B", "-c", {GUEST_BOOT_SNAPSHOT!r}, {GUEST_NETWORK_MAC!r}, {GUEST_SSH_IP!r}]
+    # bootcmd may run before the system bus. Avoid waiting on systemd or
+    # retaining any pipes that cloud-init waits to close before continuing.
+    try:
+        subprocess.Popen(args, start_new_session=True, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        emit_console({BOOT_CONSOLE_PREFIX!r} + b"snapshot-unavailable")
+    else:
+        emit_console({BOOT_CONSOLE_PREFIX!r} + b"snapshot-scheduled")
+
+if __name__ == "__main__":
+    launch_snapshot()
 """
 
 # Run only over the pinned, fresh guest SSH connection. Before producing an
@@ -386,14 +404,16 @@ APT_STATUS_MARKER = re.compile(rb"package fixture apt status: (-?[0-9]{1,3})")
 APT_ERROR_MARKER = re.compile(rb"package fixture apt error: ([A-Za-z0-9 .,:;()!?=+_%\-\[\]]{1,160})")
 
 
-def guest_failure(action, stderr):
+def guest_failure(action, stderr, *, transport_timeout=False):
     stderr = stderr or b""
     tail = stderr[-(16 << 10):]
     if len(tail) < len(stderr):
         tail = tail.partition(b"\n")[2]
-    lines = list(reversed(tail.split(b"\n")))
+    lines = list(reversed(tail.rpartition(b"\n")[0].split(b"\n")))
     stage = next((GUEST_STAGE_MARKERS[line] for line in lines if line in GUEST_STAGE_MARKERS), "unreported")
     detail = f"last stage: {stage}"
+    if transport_timeout:
+        detail += ", deadline: host-ssh-command"
     if action == "exercise" and stage.startswith("prior-apt-"):
         status = next((match for line in lines if (match := APT_STATUS_MARKER.fullmatch(line))), None)
         if status is not None and 0 < abs(int(status[1])) <= 255:
@@ -415,7 +435,9 @@ def guest(work, port, args, *, action=None, timeout=30, stdin=None, check=True):
     except (OSError, subprocess.TimeoutExpired) as error:
         if not check and action is None:
             raise
-        raise RuntimeError(guest_failure(action or "remote-command", getattr(error, "stderr", None))) from None
+        transport_timeout = action == "exercise" and isinstance(error, subprocess.TimeoutExpired)
+        raise RuntimeError(guest_failure(action or "remote-command", getattr(error, "stderr", None),
+                                         transport_timeout=transport_timeout)) from None
     if check and result.returncode != 0:
         raise RuntimeError(guest_failure(action or "remote-command", result.stderr))
     require(len(result.stdout) < 128 << 10, "guest report exceeds its limit")

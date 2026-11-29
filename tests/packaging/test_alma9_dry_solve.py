@@ -1,5 +1,6 @@
 from pathlib import Path
 import ast
+import errno
 import gzip
 import json
 import stat
@@ -110,7 +111,10 @@ def package(root, repo, key, sha256):
 
 class AlmaDrySolveTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path("/metadata").resolve()
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        (self.root / "work").mkdir()
         self.stock = [("rpm", 0, "4.16.1.3", "43.el9_9", "x86_64")]
         self.selected = [package(self.root, "nfv", key, value) for key, value in solve.reviewed_roots("amd64").items()]
         self.selected += [package(self.root, "BaseOS", ("unbound-libs", 0, "1.26.1", "1.el9_9", "x86_64"), "f" * 64)]
@@ -182,10 +186,18 @@ class AlmaDrySolveTests(unittest.TestCase):
                 result = subprocess.CompletedProcess([], code, stdout, stderr)
                 self.assertEqual(solve.guest_solver_failure(result), reason)
 
-    def resolve(self):
-        return solve.resolve_only(self.base, "amd64", self.root / "work", self.root / "copied-stock", self.root, self.stock, 3)
+    def resolve(self, **options):
+        return solve.resolve_only(self.base, "amd64", self.root / "work", self.root / "copied-stock", self.root, self.stock, 3,
+                                  **options)
 
     def test_resolve_only_reads_private_stock_and_locked_local_repos_without_transaction(self):
+        def open_sack_log(**_options):
+            log = Path(self.base.conf.logdir) / "hawkey.log"
+            self.assertEqual(log.parent, self.root / "work" / "logs")
+            with log.open("a", encoding="ascii") as stream:
+                stream.write("opened\n")
+
+        self.base.fill_sack.side_effect = open_sack_log
         rows = self.resolve()
         self.assertEqual([row["name"] for row in rows], sorted(pkg.name for pkg in self.selected))
         self.assertTrue(all(row["url"].startswith("https://") for row in rows))
@@ -199,6 +211,29 @@ class AlmaDrySolveTests(unittest.TestCase):
         self.assertEqual(sources, [(self.root / repo).as_uri() + "/" for repo in metadata.PINS["amd64"]])
         self.assertFalse(self.base.conf.plugins)
         self.assertFalse(self.base.conf.install_weak_deps)
+
+    def test_dnf_load_failure_uses_only_bounded_stage_codes(self):
+        class RepoError(Exception):
+            pass
+
+        for error, reason in (
+            (OSError("Failed to open log file: /private/a"), "io-log-open"),
+            (OSError(errno.EACCES, "private", "/private/a"), "io-permission"),
+            (RepoError("Failed to download metadata: no such file or directory /private/a"), "metadata-missing"),
+            (RepoError("Failed to download metadata for repo private"), "metadata-fetch"),
+            (RepoError("Loading repository private has failed"), "metadata-load"),
+            (RuntimeError("/private/a"), "native-error"),
+        ):
+            self.base.fill_sack.side_effect = error
+            with self.subTest(reason=reason), patch.object(solve, "report_stage") as marker:
+                with self.assertRaises((type(error), ValueError)):
+                    self.resolve(repo_errors=(RepoError,))
+                stage = "dnf-repository-" + reason
+                self.assertEqual(marker.call_args.args, (stage,))
+                raw = f"alma dry solve stage: {stage}\n".encode("ascii")
+                self.assertEqual(solve.guest_solver_failure(subprocess.CompletedProcess([], 1, b"", raw)),
+                                 "native-solver-" + stage + "-unavailable")
+        self.base.resolve.assert_not_called()
 
     def test_refuses_removals_changed_root_identity_and_external_package_source(self):
         self.base.transaction.remove_set = (self.selected[0],)

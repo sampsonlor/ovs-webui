@@ -1,6 +1,7 @@
 """Resolve the exact AlmaLinux 9.9 OVS dependency set without a package transaction."""
 
 import argparse
+import errno
 import hashlib
 from inspect import getsource
 import json
@@ -46,9 +47,14 @@ RPMDB_LOCK_ERRNO = {b"Permission denied": "denied", b"Operation not permitted": 
 RPMDB_NATIVE_REASONS = ("timeout", "launch", "signal", "default-lock", "private-lock", "transaction-lock", "unclassified",
                         *("private-lock-" + reason for reason in sorted({*RPMDB_LOCK_ERRNO.values(), "other"})),
                         *(reason for reason, _ in RPMDB_NATIVE_ERRORS))
+DNF_LOAD_IO = {errno.ENOENT: "io-missing", errno.EACCES: "io-permission", errno.EPERM: "io-permission",
+               errno.EROFS: "io-read-only", errno.ENOSPC: "io-no-space"}
+DNF_LOAD_REASONS = (*sorted(set(DNF_LOAD_IO.values())), "io-log-open", "io-other",
+                    "metadata-missing", "metadata-fetch", "metadata-load", "native-error")
 SOLVER_STAGES = ("guest-privilege", "guest-work-label", "code-bootstrap", "native-environment", "stock-evidence", "metadata-evidence",
                  "native-bindings", "rpmdb-path", "rpmdb-replay", *rpmdb.REPLAY_STAGES, "dnf-configuration", "dnf-repository-load",
                  "dnf-system-sack", "dnf-reviewed-targets", "dnf-resolve", "dnf-selection", "native-receipt",
+                 *("dnf-repository-" + reason for reason in DNF_LOAD_REASONS),
                  *(f"rpmdb-{action}-{reason}" for action in RPMDB_OPERATIONS.values() for reason in RPMDB_NATIVE_REASONS))
 SOLVER_MARKERS = {f"alma dry solve stage: {stage}".encode("ascii"): f"native-solver-{stage}-unavailable"
                   for stage in SOLVER_STAGES}
@@ -311,11 +317,14 @@ def selection_row(pkg, arch, root, checksum_id):
             "signer": signer, "url": prefix + relative}
 
 
-def resolve_only(base, arch, work, install_root, repository_root, installed_keys, checksum_id):
+def resolve_only(base, arch, work, install_root, repository_root, installed_keys, checksum_id, *,
+                 repo_errors=(), native_errors=(RuntimeError,)):
     report_stage("dnf-configuration")
     conf = base.conf
     conf.installroot = str(install_root)
     conf.cachedir, conf.persistdir, conf.logdir = (str(work / name) for name in ("cache", "persist", "logs"))
+    # The DNF sack creates its cache directory and opens hawkey.log directly.
+    Path(conf.logdir).mkdir(mode=0o700, exist_ok=True)
     conf.plugins = False
     conf.install_weak_deps = False
     if hasattr(conf, "optional_metadata_types"):
@@ -330,7 +339,26 @@ def resolve_only(base, arch, work, install_root, repository_root, installed_keys
         base.repos.add_new_repo(name, conf, baseurl=[(repository_root / name).as_uri() + "/"],
                                 skip_if_unavailable=False, deltarpm=False)
     report_stage("dnf-repository-load")
-    base.fill_sack(load_system_repo=True, load_available_repos=True)
+    try:
+        base.fill_sack(load_system_repo=True, load_available_repos=True)
+    except OSError as error:
+        reason = ("io-log-open" if error.errno is None and str(error).startswith("Failed to open log file: ")
+                  else DNF_LOAD_IO.get(error.errno, "io-other"))
+        report_stage("dnf-repository-" + reason)
+        raise
+    except repo_errors as error:
+        detail = str(error)[:4096].lower()
+        if "no such file or directory" in detail or "missing metadata" in detail:
+            reason = "metadata-missing"
+        elif "failed to download metadata" in detail:
+            reason = "metadata-fetch"
+        else:
+            reason = "metadata-load"
+        report_stage("dnf-repository-" + reason)
+        raise
+    except native_errors as error:
+        report_stage("dnf-repository-native-error")
+        raise ValueError("native DNF load failed") from error
     report_stage("dnf-system-sack")
     actual = sorted(native_key(pkg) for pkg in base.sack.query().installed() if pkg.name != "gpg-pubkey")
     assets.require(actual == installed_keys, "native DNF system sack differs from observed stock packages")
@@ -446,7 +474,9 @@ def main():
         installed = [stock.nevra_key(row) for row in rows["nevra"]]
         try:
             with dnf.Base() as base:
-                selection = resolve_only(base, args.arch, work, install_root, repository_root, installed, hawkey.CHKSUM_SHA256)
+                selection = resolve_only(base, args.arch, work, install_root, repository_root, installed, hawkey.CHKSUM_SHA256,
+                                         repo_errors=(dnf.exceptions.RepoError,),
+                                         native_errors=(RuntimeError, hawkey.Exception, dnf.exceptions.Error))
         except dnf.exceptions.DepsolveError as error:
             raise ValueError("native DNF could not resolve the exact local inputs") from error
         except dnf.exceptions.Error as error:

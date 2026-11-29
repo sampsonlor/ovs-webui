@@ -66,6 +66,34 @@ class LifecyclePreflightMarkers(unittest.TestCase):
             lifecycle.exercise_stage("untrusted guest text\npackage fixture stage: exercise-started")
         self.assertEqual(stderr.getvalue(), "")
 
+    def test_schema_progress_attributes_probe_exec_denial_without_private_detail(self):
+        stderr = io.StringIO()
+        prior = {"version": "0.1.0", "commit": "1" * 40, "files": {"usr/libexec/ovs-mgrd": b"prior fixture"}}
+        with TemporaryDirectory() as directory, redirect_stderr(stderr), \
+                patch.object(lifecycle, "snapshot_stopped_database", return_value="test-hash"), \
+                patch.object(lifecycle, "checked_fixture_schema", return_value=2), \
+                patch.object(lifecycle, "output", side_effect=PermissionError("/private/probe")), \
+                patch.object(lifecycle, "run") as run, self.assertRaises(PermissionError):
+            lifecycle.verify_prior_manager_schema(prior, Path("test-source.db"), 1, Path(directory))
+        run.assert_not_called()
+        self.assertEqual(stderr.getvalue().splitlines(), [
+            "package fixture stage: schema-manager-snapshot-verified",
+            "package fixture stage: schema-manager-read-verified",
+            "package fixture stage: schema-prior-probe-ready",
+            "package fixture stage: schema-prior-probe-exec-denied",
+        ])
+
+    def test_schema_snapshot_sidecars_leave_source_verified_only(self):
+        stages = []
+        source = Path("/private/fixture.db")
+        with patch.object(Path, "lstat", return_value=SimpleNamespace(st_mode=stat.S_IFREG | 0o600, st_size=1)), \
+                patch.object(lifecycle.os.path, "lexists", return_value=True), \
+                patch.object(Path, "read_bytes") as read, \
+                self.assertRaisesRegex(RuntimeError, "database still has a recovery sidecar"):
+            lifecycle.snapshot_stopped_database(source, Path("test-dest.db"), progress=stages.append)
+        read.assert_not_called()
+        self.assertEqual(stages, ["schema-manager-source-verified"])
+
     def test_guard_reports_only_verified_boundaries_before_a_wrong_socket(self):
         stderr, stdout = io.StringIO(), io.StringIO()
         nonce, machine = "4" * 32, "5" * 32

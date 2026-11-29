@@ -68,6 +68,11 @@ EXERCISE_PREFLIGHT_STAGES = frozenset({
     "prior-apt-removal-disabled", "prior-apt-lock-unavailable", "prior-apt-dependency-error",
     "prior-apt-local-access-error", "prior-apt-dpkg-error", "prior-apt-archives-unavailable",
     "prior-apt-timeout", "prior-apt-exec-error", "prior-apt-failed",
+    "schema-services-stopping", "schema-services-stop-timeout", "schema-services-stopped",
+    "schema-manager-source-verified", "schema-manager-sidecars-clear", "schema-manager-snapshot-verified",
+    "schema-manager-read-verified", "schema-prior-probe-ready", "schema-prior-probe-version-verified",
+    "schema-prior-probe-exec-denied", "schema-prior-probe-timeout", "schema-prior-probe-refusal-verified",
+    "schema-prior-probe-bytes-unchanged", "schema-prior-pair-unchanged", "schema-forwarding-witness-clean",
 })
 
 
@@ -464,12 +469,16 @@ def data_files():
     return {str(path): file_identity(path) for path in paths}
 
 
-def snapshot_stopped_database(source, destination):
+def snapshot_stopped_database(source, destination, *, progress=None):
     info = source.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_mode & 0o077 == 0 and 0 < info.st_size <= 64 << 20,
             "unexpected stopped fixture database")
+    if progress:
+        progress("schema-manager-source-verified")
     require(not any(os.path.lexists(str(source) + suffix) for suffix in ("-wal", "-shm", "-journal")),
             "database still has a recovery sidecar after stopping")
+    if progress:
+        progress("schema-manager-sidecars-clear")
     original = source.read_bytes()
     fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as file:
@@ -491,23 +500,36 @@ def checked_fixture_schema(path):
 
 
 def verify_prior_manager_schema(prior, current, previous_schema, directory):
-    checksum = snapshot_stopped_database(current, directory / "manager.db")
+    checksum = snapshot_stopped_database(current, directory / "manager.db", progress=exercise_stage)
+    exercise_stage("schema-manager-snapshot-verified")
     current_schema = checked_fixture_schema(directory / "manager.db")
+    exercise_stage("schema-manager-read-verified")
     require(current_schema >= previous_schema, "upgrade regressed the manager schema")
     if current_schema == previous_schema:
         return "schema-unchanged"
     binary = directory / "prior-mgrd"
     binary.write_bytes(prior["files"]["usr/libexec/ovs-mgrd"])
     binary.chmod(0o700)
-    require(output(binary, "--version") == f"{prior['version']}+{prior['commit']}", "prior probe build differs")
     keys = directory / "probe-keys"
-    result = run(binary, "--init-secret-store", "--database", directory / "manager.db",
-                 "--secret-key-directory", keys, check=False)
+    exercise_stage("schema-prior-probe-ready")
+    try:
+        require(output(binary, "--version") == f"{prior['version']}+{prior['commit']}", "prior probe build differs")
+        exercise_stage("schema-prior-probe-version-verified")
+        result = run(binary, "--init-secret-store", "--database", directory / "manager.db",
+                     "--secret-key-directory", keys, check=False)
+    except PermissionError:
+        exercise_stage("schema-prior-probe-exec-denied")
+        raise
+    except subprocess.TimeoutExpired:
+        exercise_stage("schema-prior-probe-timeout")
+        raise
     require(result.returncode == 1 and b"STORAGE_SCHEMA_MISMATCH" in result.stderr and
             b"STORAGE_UNAVAILABLE" in result.stderr and not os.path.lexists(keys),
             "prior manager did not refuse the newer schema before writing keys")
+    exercise_stage("schema-prior-probe-refusal-verified")
     require(file_identity(directory / "manager.db")[3] == checksum and file_identity(current)[3] == checksum,
             "the incompatible-schema probe changed database bytes")
+    exercise_stage("schema-prior-probe-bytes-unchanged")
     return "prior-refused-newer-schema"
 
 
@@ -755,6 +777,8 @@ def exercise(args, arch, host):
         require(not witness["errors"], "package lifecycle altered OVS")
         if stage == "prior-installed":
             exercise_stage("prior-forwarding-witness-clean")
+        if stage == "manager-schema-admission-verified":
+            exercise_stage("schema-forwarding-witness-clean")
         require(ovs_config() == config and ovs_identity() == processes, "package lifecycle altered OVS")
         report["stages"].append(stage)
         print(f"package fixture stage: {stage}", file=sys.stderr, flush=True)
@@ -804,13 +828,20 @@ def exercise(args, arch, host):
         require(verify_management(credentials) == original_token, "upgrade changed token identity")
         checkpoint("candidate-upgrade-verified", witness)
 
-        run("systemctl", "stop", *reversed(UNITS))
+        exercise_stage("schema-services-stopping")
+        try:
+            run("systemctl", "stop", *reversed(UNITS))
+        except subprocess.TimeoutExpired:
+            exercise_stage("schema-services-stop-timeout")
+            raise
+        exercise_stage("schema-services-stopped")
         compatibility = state / "compatibility-probe"
         compatibility.mkdir(mode=0o700)
         report["manager_schema_compatibility"] = verify_prior_manager_schema(
             prior, DATABASES / "manager/manager.db", prior_schema, compatibility)
         require(all(file_identity(path) == [0, 0, 0o600, checksum] for path, checksum in prior_hashes.items()),
                 "package upgrade changed the sealed prior fixture copies")
+        exercise_stage("schema-prior-pair-unchanged")
         checkpoint("manager-schema-admission-verified", witness)
         saved = data_files()
         package_change(kind, "remove", candidate)

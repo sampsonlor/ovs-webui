@@ -29,6 +29,16 @@ class QEMULifecycleTests(unittest.TestCase):
             self.assertEqual(str(error.exception), "did not observe a pinned guest SSH and systemd identity within the boot budget "
                              "(readiness=seeded-hostname,ssh-host-key, serial=cloud-init-nocloud)")
 
+    def test_exercise_host_timeout_surfaces_exact_schema_stage_without_guest_text(self):
+        raw = (b"package fixture stage: schema-prior-probe-ready\n"
+               b"package fixture stage: schema-prior-probe-refusal-verified /private/probe\n"
+               b"package fixture stage: schema-forwarding-witness-clean")
+        with patch.object(runner, "command", side_effect=subprocess.TimeoutExpired(["/private/ssh"], 900, stderr=raw)), \
+                self.assertRaises(RuntimeError) as error:
+            runner.guest(Path("work"), 35487, ["/private/guest-command"], action="exercise")
+        self.assertEqual(str(error.exception), "guest action exercise failed (last stage: schema-prior-probe-ready, "
+                         "deadline: host-ssh-command)")
+
     def test_readiness_categories_only_report_complete_allowlisted_information(self):
         prefix = b"package fixture readiness: root-user\n"
         later = b"package fixture readiness: guest-os-release\n"
@@ -53,7 +63,8 @@ class QEMULifecycleTests(unittest.TestCase):
             params = SimpleNamespace(boot_timeout=3, guest_python="python3")
             for previous in (None, {"boot_id": "previous"}):
                 with self.subTest(previous=previous):
-                    serial.write_bytes(marker + b"\r\n" + runner.BOOT_CONSOLE_PREFIX + b"nic-present\n" +
+                    serial.write_bytes(marker + b"\r\n" + runner.BOOT_CONSOLE_PREFIX + b"snapshot-observing\n" +
+                                       runner.BOOT_CONSOLE_PREFIX + b"nic-present\n" +
                                        runner.BOOT_CONSOLE_PREFIX + b"ipv4-absent\n" +
                                        runner.BOOT_CONSOLE_PREFIX + b"port22-unknown /private/address\n")
 
@@ -67,7 +78,8 @@ class QEMULifecycleTests(unittest.TestCase):
                         runner.wait_guest(vm, work, 35487, params, "ignored", previous=previous)
                     self.assertIn("readiness=ssh-transport-timeout, serial=cloud-init", str(error.exception))
                     self.assertEqual("seed=seed-consumed" in str(error.exception), previous is None)
-                    self.assertEqual("guest-snapshot=ipv4-absent,nic-present" in str(error.exception), previous is None)
+                    self.assertEqual("guest-snapshot=ipv4-absent,nic-present,snapshot-observing" in str(error.exception),
+                                     previous is None)
                     self.assertNotIn("port22-unknown", str(error.exception))
                     self.assertNotIn("/private", str(error.exception))
 
@@ -106,6 +118,35 @@ class QEMULifecycleTests(unittest.TestCase):
                                  ((b"x" * ((64 << 10) + 1), header), "port22-unknown")):
             with patch.dict(probe, {"open": lambda path, _mode: io.BytesIO(tables[path.endswith("6")])}):
                 self.assertEqual(probe["observe_listener"](), expected)
+
+    def test_bootcmd_launch_closes_all_standard_streams_and_reports_spawn_errors(self):
+        seed = {"__name__": "test_seed"}
+        exec(runner.GUEST_SEED_CONSOLE, seed)
+        for error, state in ((None, b"snapshot-scheduled"), (PermissionError("/private/python"), b"snapshot-unavailable")):
+            observed = []
+            with patch.dict(seed, {"emit_console": observed.append}), patch.object(subprocess, "Popen", side_effect=error) as spawn:
+                seed["launch_snapshot"]()
+            spawn.assert_called_once_with(
+                ["/usr/bin/python3", "-I", "-B", "-c", runner.GUEST_BOOT_SNAPSHOT, runner.GUEST_NETWORK_MAC, runner.GUEST_SSH_IP],
+                start_new_session=True, close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            self.assertEqual(observed, [runner.SEED_CONSOLE_MARKER, runner.BOOT_CONSOLE_PREFIX + state])
+
+    def test_guest_snapshot_marks_observation_only_after_delay_and_arms_deadline(self):
+        probe = {"__name__": "test_probe"}
+        exec(runner.GUEST_BOOT_SNAPSHOT, probe)
+        order = []
+        fake = {"emit_console": order.append,
+                "time": SimpleNamespace(sleep=lambda seconds: order.append(("sleep", seconds))),
+                "signal": SimpleNamespace(alarm=lambda seconds: order.append(("alarm", seconds))),
+                "observe_network": lambda *_: ("nic-present", "ipv4-absent"),
+                "observe_listener": lambda: "port22-closed",
+                "observe_key": lambda: "ed25519-key-present"}
+        with patch.dict(probe, fake):
+            probe["collect_snapshot"](runner.GUEST_NETWORK_MAC, runner.GUEST_SSH_IP)
+        self.assertEqual(order, [("sleep", 55), ("alarm", 12), *(
+            runner.BOOT_CONSOLE_PREFIX + state for state in (
+                b"snapshot-observing", b"nic-present", b"ipv4-absent", b"port22-closed", b"ed25519-key-present"))])
 
     def test_qemu_early_exit_uses_only_allowlisted_stderr_and_status(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -261,7 +302,7 @@ class QEMULifecycleTests(unittest.TestCase):
                 runner.make_seed(work, "a" * 32, 35487, package_network=True)
             payload = json.loads((work / "user-data").read_text().split("\n", 1)[1])
             self.assertEqual(payload["bootcmd"], [["python3", "-I", "-B", "-c", runner.GUEST_SEED_CONSOLE]])
-            self.assertIn('"--on-active=55s"', payload["bootcmd"][0][-1])
+            self.assertNotIn("systemd-run", payload["bootcmd"][0][-1])
             self.assertEqual(calls[-1], ["cloud-localds", "--filesystem", "iso9660", "--network-config=network-config",
                                          "seed.iso", "user-data", "meta-data"])
             self.assertEqual((work / "meta-data").read_text().splitlines(), [
