@@ -135,21 +135,16 @@ Each Ubuntu job pins the Canonical cloud build and image SHA-256 in
 `ubuntu_qemu_pilot.py`, checks Canonical's manifest signature, and obtains
 the five OVS packages from a fixed authenticated Noble Archive snapshot.
 Package versions and SHA-256 values are retained with the guest evidence.
-[Pinned image build](https://cloud-images.ubuntu.com/releases/noble/release-20261017/)
+The amd64 runner uses the 20261017 Standard cloud image. The arm64 runner
+uses the 20260926 Standard cloud image and its stock SSH service.
+[amd64 image](https://cloud-images.ubuntu.com/releases/noble/release-20261017/)
+· [arm64 image](https://cloud-images.ubuntu.com/releases/noble/release-20260926/)
 
 Each arm64 job reads `AAVMF_CODE.fd` and the pristine `AAVMF_VARS.fd` from
 the same archive-authenticated `qemu-efi-aarch64` package. The report
 records the package hash and separate hashes for both firmware files.
 The launcher gives QEMU a read-only code image and a writable private copy of
 the variable store. Both architectures use TCG. [Canonical ARM QEMU firmware layout](https://ubuntu.com/hardware/docs/boards/how-to/ubuntu_supported/qemu-arm64/)
-
-For Ubuntu 24.04 arm64 only, the local cloud-init seed prepares a separate
-SSH listener as a transient systemd service in the disposable guest. PID 1
-owns the listener so it can serve commands after cloud-init exits. The host
-verifies its pinned Ed25519 key, and guest readiness checks the unit-owned
-daemon and exact listening address. The listener uses the same required PAM
-rules and a private read-only view that omits three optional session hooks.
-[systemd transient services](https://www.freedesktop.org/software/systemd/man/255/systemd-run.html)
 
 Each job retains a sanitized report as
 `ubuntu-24.04-<architecture>-<format>-pilot` or

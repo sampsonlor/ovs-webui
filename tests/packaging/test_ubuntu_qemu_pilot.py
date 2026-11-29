@@ -10,12 +10,18 @@ import ubuntu_qemu_pilot as pilot
 class UbuntuPilotInputTests(unittest.TestCase):
     def test_cloud_signature_and_dated_image_digest_are_both_required(self):
         sums = "".join(f"{checksum} *{pilot.image_name(arch)}\n" for arch, checksum in pilot.IMAGE_SHA256.items())
-        status = f"[GNUPG:] VALIDSIG {pilot.CLOUD_KEY} 2026-10-17 1792269190 0 4 0 1 10 00 {pilot.CLOUD_KEY}\n"
+        statuses = {arch: f"[GNUPG:] VALIDSIG {pilot.CLOUD_KEY} {day} 1792269190 0 4 0 1 10 00 {pilot.CLOUD_KEY}\n"
+                    for arch, day in (("amd64", "2026-10-17"), ("arm64", "2026-09-26"))}
         for arch, checksum in pilot.IMAGE_SHA256.items():
+            status = statuses[arch]
             pilot.verify_cloud_metadata(sums, status, arch)
+            other = "amd64" if arch == "arm64" else "arm64"
+            with self.assertRaisesRegex(RuntimeError, "signer or signature date differs"):
+                pilot.verify_cloud_metadata(sums, statuses[other], arch)
             for bad in (sums + sums, sums.replace(checksum, "b" * 64), sums.replace(pilot.image_name(arch), "wrong.img")):
                 with self.subTest(arch=arch), self.assertRaisesRegex(RuntimeError, "dated image digest"):
                     pilot.verify_cloud_metadata(bad, status, arch)
+        status = statuses["amd64"]
         for bad in (status + status, "", status.replace(pilot.CLOUD_KEY, "A" * 40),
                     status.replace("2026-10-17", "2026-10-18")):
             with self.assertRaisesRegex(RuntimeError, "signer or signature date differs"):

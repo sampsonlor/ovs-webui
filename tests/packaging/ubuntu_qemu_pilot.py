@@ -16,12 +16,12 @@ from ubuntu_ovs_debs import MAX_DEB, RELEASES, SHA256
 
 
 REPO = Path(__file__).resolve().parents[2]
-IMAGE_DATE = "20261017"
-SIGNATURE_DATE = "2026-10-17"
-IMAGE_BASE = f"https://cloud-images.ubuntu.com/releases/noble/release-{IMAGE_DATE}"
+IMAGE_DATE = {"amd64": "20261017", "arm64": "20260926"}
+SIGNATURE_DATE = {"amd64": "2026-10-17", "arm64": "2026-09-26"}
+IMAGE_BASE = "https://cloud-images.ubuntu.com/releases/noble"
 IMAGE_SHA256 = {
     "amd64": "04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94",
-    "arm64": "50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e",
+    "arm64": "1d6bffe64b848468ac97f821d369a4846d983de1800ccf6b5ec8853e85cefc55",
 }
 NATIVE_MACHINE = {"amd64": "x86_64", "arm64": "aarch64"}
 CLOUD_KEY = "D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81"
@@ -102,7 +102,7 @@ def fetch(url, destination, maximum):
 
 def verify_cloud_metadata(manifest, gpg_status, arch):
     signatures = [line.split()[2:4] for line in gpg_status.splitlines() if line.startswith("[GNUPG:] VALIDSIG ")]
-    require(signatures == [[CLOUD_KEY, SIGNATURE_DATE]],
+    require(signatures == [[CLOUD_KEY, SIGNATURE_DATE[arch]]],
             "Ubuntu image signer or signature date differs")
     filename = image_name(arch)
     entries = [line for line in manifest.splitlines() if line.endswith(f" *{filename}") or line.endswith(f"  {filename}")]
@@ -126,12 +126,14 @@ def prepare_ubuntu_image_manifest(work, arch):
     keyring.mkdir(mode=0o700)
     lookup = f"https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x{CLOUD_KEY}"
     fetch(lookup, work / "cloud-key.asc", 128 << 10)
-    fetch(IMAGE_BASE + "/SHA256SUMS", work / "SHA256SUMS", 64 << 10)
-    fetch(IMAGE_BASE + "/SHA256SUMS.gpg", work / "SHA256SUMS.gpg", 16 << 10)
+    base = f"{IMAGE_BASE}/release-{IMAGE_DATE[arch]}"
+    fetch(base + "/SHA256SUMS", work / "SHA256SUMS", 64 << 10)
+    fetch(base + "/SHA256SUMS.gpg", work / "SHA256SUMS.gpg", 16 << 10)
     gpg = ["gpg", "--no-options", "--batch", "--homedir", str(keyring)]
     command(gpg + ["--import", "cloud-key.asc"], work)
     status = command(gpg + ["--no-auto-key-retrieve", "--status-fd=1", "--verify", "SHA256SUMS.gpg", "SHA256SUMS"], work)
     verify_cloud_metadata((work / "SHA256SUMS").read_text(encoding="ascii"), status, arch)
+    return base
 
 
 def prepare_image(work, arch, distribution="ubuntu"):
@@ -142,8 +144,8 @@ def prepare_image(work, arch, distribution="ubuntu"):
         verify_debian_cloud_metadata(manifest.read_text(encoding="ascii"), arch)
         filename, base, algorithm, checksum = debian_image_name(arch), DEBIAN_IMAGE_BASE, "sha512", DEBIAN_IMAGE_SHA512[arch]
     else:
-        prepare_ubuntu_image_manifest(work, arch)
-        filename, base, algorithm, checksum = image_name(arch), IMAGE_BASE, "sha256", IMAGE_SHA256[arch]
+        base = prepare_ubuntu_image_manifest(work, arch)
+        filename, algorithm, checksum = image_name(arch), "sha256", IMAGE_SHA256[arch]
     qcow = work / filename
     fetch(f"{base}/{filename}", qcow, 768 << 20)
     require(digest(qcow, algorithm) == checksum, f"{distribution} cloud image bytes differ")
@@ -389,7 +391,7 @@ def pilot(pair_root, commit, temp, arch, kind, distribution="ubuntu"):
                                             "approved_key_fingerprints": list(DEBIAN_KEYS.values()),
                                             "inrelease_sha256": DEBIAN_RELEASE_SHA256}
         else:
-            report["cloud_image"] = {"build": IMAGE_DATE, "filename": image_name(arch), "sha256": IMAGE_SHA256[arch], "signer": CLOUD_KEY}
+            report["cloud_image"] = {"build": IMAGE_DATE[arch], "filename": image_name(arch), "sha256": IMAGE_SHA256[arch], "signer": CLOUD_KEY}
             report["ubuntu_ovs_archive"] = {"snapshot": SNAPSHOT, "packages": packages}
         if firmware is not None:
             report["uefi"] = firmware_evidence

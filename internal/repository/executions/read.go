@@ -185,7 +185,8 @@ func safeView(ctx context.Context, q evidence.Query, r execution.Record, c authn
 	}
 	actions := []string{}
 	if configured && !safety.Terminal(s.State) {
-		if s.State == "awaiting-confirmation" && fresh && s.Confirmation != nil && !s.Confirmation.Expired(tlscontrol.Now()) && slices.Contains(c.Capabilities, "configuration.confirm") {
+		if s.State == "awaiting-confirmation" && s.Trigger != explicitRollbackTrigger && fresh &&
+			s.Confirmation != nil && !s.Confirmation.Expired(tlscontrol.Now()) && slices.Contains(c.Capabilities, "configuration.confirm") {
 			actions = append(actions, "confirm")
 		}
 		if s.Rollback == nil && s.State != "rollback-conflict" && slices.Contains(c.Capabilities, "configuration.rollback") {

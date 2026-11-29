@@ -31,16 +31,14 @@ class QEMULifecycleTests(unittest.TestCase):
                              "(readiness=seeded-hostname,ssh-host-key, serial=cloud-init-nocloud)")
 
     def test_noble_arm64_ssh_probe_uses_bounded_handshake_and_redacts_progress(self):
-        private = runner.NobleARM64SSH(35487)
-        options = runner.ssh_arguments(private)
-        self.assertIn("KexAlgorithms=curve25519-sha256", options)
-        self.assertIn("ConnectTimeout=12", options)
+        options = runner.ssh_arguments(35487)
+        self.assertIn("ConnectTimeout=4", options)
         self.assertIn("StrictHostKeyChecking=yes", options)
         self.assertIn("HostKeyAlgorithms=ssh-ed25519", options)
         self.assertNotIn("-v", options)
-        self.assertIn("-v", runner.ssh_arguments(private, readiness=True))
-        self.assertIn("ConnectTimeout=4", runner.ssh_arguments(35487, readiness=True))
-        self.assertNotIn("-v", runner.ssh_arguments(35487, readiness=True))
+        traced = runner.ssh_arguments(35487, readiness=True)
+        self.assertIn("-v", traced)
+        self.assertIn("ConnectTimeout=12", traced)
 
         result = subprocess.CompletedProcess([], 255, b"",
             b"debug1: Connection established.\ndebug1: Remote protocol version 2.0, remote software version private-version\n"
@@ -53,10 +51,10 @@ class QEMULifecycleTests(unittest.TestCase):
                 patch.object(runner.time, "monotonic", side_effect=[0, 1, 2, 67, 68, 69, 70, 70]), \
                 self.assertRaises(RuntimeError) as error:
             args = SimpleNamespace(distribution="ubuntu", release="24.04", arch="arm64", boot_timeout=70, guest_python="python3")
-            runner.wait_guest(SimpleNamespace(poll=lambda: None), Path(directory), private, args, "ignored")
-        self.assertEqual([call.kwargs["timeout"] for call in guest.call_args_list], [65, 1])
+            runner.wait_guest(SimpleNamespace(poll=lambda: None), Path(directory), 35487, args, "ignored")
+        self.assertEqual([call.kwargs["timeout"] for call in guest.call_args_list], [30, 1])
         self.assertTrue(all(call.kwargs["readiness"] for call in guest.call_args_list))
-        self.assertTrue(all(call.args[2][-1] == "private-ssh-socket" for call in guest.call_args_list))
+        self.assertTrue(all(call.args[2][-1] == "fresh-guest" for call in guest.call_args_list))
         self.assertIn("ssh-progress=newkeys-received", str(error.exception))
         self.assertNotIn("private", str(error.exception))
 
@@ -201,7 +199,7 @@ class QEMULifecycleTests(unittest.TestCase):
                     log.write_bytes(stderr)
                 with self.subTest(expected=expected), self.assertRaises(RuntimeError) as error:
                     runner.wait_guest(SimpleNamespace(poll=lambda: status), work, 35487,
-                                      SimpleNamespace(boot_timeout=1), "ignored")
+                                      SimpleNamespace(boot_timeout=1, distribution="ubuntu", release="24.04", arch="arm64"), "ignored")
                 self.assertEqual(str(error.exception), f"QEMU exited before guest readiness ({expected})")
 
     def test_debian_grub_boot_title_remains_distinct_from_linux_readiness(self):
@@ -254,8 +252,7 @@ class QEMULifecycleTests(unittest.TestCase):
                     runner.read_guest_os_release(release)
 
     def test_generic_guest_code_uses_python_39_syntax(self):
-        sources = [runner.GUEST_PROBE, runner.GUEST_PREPARE, runner.GUEST_PUT, runner.GUEST_SEED_CONSOLE,
-                   runner.GUEST_NOBLE_ARM64_SSH_FIXTURE]
+        sources = [runner.GUEST_PROBE, runner.GUEST_PREPARE, runner.GUEST_PUT, runner.GUEST_SEED_CONSOLE]
         sources.extend((runner.REPO / path).read_text(encoding="utf-8") for path in (
             "tests/packaging/lifecycle_vm.py", "tests/packaging/guest_os_release.py",
             "tests/packaging/provision_dummy_ovs.py", "packaging/build_artifacts.py"))
@@ -352,193 +349,6 @@ class QEMULifecycleTests(unittest.TestCase):
             self.assertEqual(options[-1], "root@127.0.0.1")
             self.assertNotIn("write_files", payload)
             self.assertNotIn("runcmd", payload)
-            with patch.object(runner, "command", side_effect=fake_command):
-                runner.make_seed(work, "a" * 32, 35487, package_network=True, private_ssh_socket=True)
-            narrowed = json.loads((work / "user-data").read_text().split("\n", 1)[1])
-            self.assertNotIn("write_files", narrowed)
-            self.assertNotIn("runcmd", narrowed)
-            self.assertEqual(narrowed["bootcmd"], [["python3", "-I", "-B", "-c", runner.seed_console_program(
-                runner.GUEST_NOBLE_ARM64_SSH_FIXTURE, ("restrict ssh-ed25519 client-key-public",))]])
-            narrowed["bootcmd"] = payload["bootcmd"]
-            self.assertEqual(narrowed, payload)
-            with self.assertRaisesRegex(RuntimeError, "requires the isolated package network"):
-                runner.make_seed(work, "a" * 32, 35487, private_ssh_socket=True)
-
-    def test_private_listener_applies_only_to_noble_arm64(self):
-        for distro, release, arch, expected in (("ubuntu", "24.04", "arm64", True),
-                                                ("ubuntu", "24.04", "amd64", False),
-                                                ("ubuntu", "26.04", "arm64", False),
-                                                ("debian", "13", "arm64", False),
-                                                ("almalinux", "9.9", "arm64", False)):
-            args = SimpleNamespace(distribution=distro, release=release, arch=arch)
-            self.assertEqual(runner.narrow_noble_arm64_ssh(args), expected)
-
-    def test_noble_arm64_qemu_changes_only_the_private_forward_and_fixture_nic_offloads(self):
-        ordinary = runner.qemu_arguments("arm64", 35487, True, distribution="ubuntu")
-        dedicated = runner.qemu_arguments("arm64", 35487, True, distribution="ubuntu", private_ssh_socket=True)
-        self.assertEqual([(before, after) for before, after in zip(ordinary, dedicated) if before != after], [(
-            "user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:35487-10.0.2.15:22",
-            "user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:35487-10.0.2.15:22022",
-        ), (
-            "virtio-net-pci,netdev=ssh,romfile=,mac=52:54:00:12:34:56",
-            "virtio-net-pci,netdev=ssh,romfile=,mac=52:54:00:12:34:56"
-            ",csum=off,guest_csum=off,gso=off,guest_tso4=off,guest_tso6=off,guest_ecn=off,guest_ufo=off,"
-            "host_tso4=off,host_tso6=off,host_ecn=off,host_ufo=off,guest_uso4=off,guest_uso6=off,host_uso=off",
-        )])
-        for arch, distribution in (("arm64", "debian"), ("amd64", "ubuntu"), ("arm64", "almalinux")):
-            with self.assertRaisesRegex(RuntimeError, "unsupported private SSH fixture guest"):
-                runner.qemu_arguments(arch, 35487, arch == "arm64", distribution=distribution, private_ssh_socket=True)
-
-    def test_private_ssh_configuration_uses_only_seed_public_key_and_no_forwarding(self):
-        config = dict(line.split(" ", 1) for line in runner.NOBLE_ARM64_SSH_CONFIG.splitlines())
-        self.assertEqual(config["ListenAddress"], "10.0.2.15:22022")
-        self.assertEqual(config["HostKey"], "/etc/ssh/ssh_host_ed25519_key")
-        self.assertEqual(config["KexAlgorithms"], "curve25519-sha256")
-        self.assertEqual(config["AuthorizedKeysFile"], "/root/.ssh/authorized_keys")
-        self.assertNotIn("Include", config)
-        self.assertEqual(config["UsePAM"], "yes")
-        self.assertEqual(config["AuthenticationMethods"], "publickey")
-        for key in ("PasswordAuthentication", "KbdInteractiveAuthentication", "AllowTcpForwarding",
-                    "AllowAgentForwarding", "X11Forwarding", "PermitTunnel", "PermitTTY"):
-            self.assertEqual(config[key], "no")
-        probe = {"__name__": "test_probe"}
-        exec(runner.GUEST_NOBLE_ARM64_SSH_FIXTURE, probe)
-        key = "restrict ssh-ed25519 synthetic-public"
-        for contents, valid in ((b"# comment\n" + key.encode() + b" fixture\n", True),
-                                (key.encode() + b"\nssh-ed25519 second-key\n", False),
-                                (b"ssh-ed25519 synthetic-public\n", False), (b"x" * 4097, False)):
-            os_api = SimpleNamespace(O_RDONLY=0, O_NOFOLLOW=1, O_CLOEXEC=2, O_NONBLOCK=4,
-                                     open=Mock(return_value=7), fdopen=Mock(return_value=io.BytesIO(contents)))
-            with patch.dict(probe, {"os": os_api, "trusted": Mock()}):
-                if valid:
-                    probe["require_seed_keys"](key)
-                else:
-                    with self.assertRaisesRegex(RuntimeError, "exact fixture client key"):
-                        probe["require_seed_keys"](key)
-            os_api.open.assert_called_once_with("/root/.ssh/authorized_keys", 7)
-
-    def test_private_sshd_starts_a_systemd_owned_listener_with_bounded_diagnostics(self):
-        probe = {"__name__": "test_probe"}
-        exec(runner.GUEST_NOBLE_ARM64_SSH_FIXTURE, probe)
-        prefix = runner.BOOT_CONSOLE_PREFIX
-        expected_path = runner.NOBLE_ARM64_SSH_CONFIG_PATH
-        verified = (b"private-sshd-config-verified",)
-        accepted = verified + (b"private-sshd-unit-accepted",)
-        listening = accepted + (b"private-sshd-listening",)
-        for key_error, config_status, startup, running, banner, expected in (
-                (OSError("/private/key"), 0, None, True, True, (b"private-sshd-keys-unavailable",)),
-                (None, 1, None, True, True, (b"private-sshd-config-invalid",)),
-                (None, 0, OSError("/private/exe"), True, True, verified + (b"private-sshd-exec-failed",)),
-                (None, 0, subprocess.TimeoutExpired("private service", 23), True, True,
-                 verified + (b"private-sshd-unit-start-failed",)),
-                (None, 0, None, False, True, accepted + (b"private-sshd-start-failed", b"private-ssh-banner-unavailable")),
-                (None, 0, None, True, False, listening + (b"private-ssh-banner-unavailable",)),
-                (None, 0, None, True, True, listening + (b"private-ssh-banner-present",))):
-            with self.subTest(expected=expected):
-                messages = []
-                clock = SimpleNamespace(monotonic=Mock(side_effect=[0, 9, 10, 38]), sleep=Mock())
-                validate = subprocess.CompletedProcess([], config_status)
-                run_result = startup if startup is not None else subprocess.CompletedProcess([], 0)
-                self_banner = Mock(return_value=banner)
-                with (patch.dict(probe, {"time": clock, "signal": SimpleNamespace(alarm=Mock()), "emit_console": messages.append,
-                                         "require_seed_keys": Mock(side_effect=key_error), "private_config": Mock(return_value=expected_path),
-                                         "prepare_private_pam": Mock(), "private_sshd_running": Mock(return_value=running),
-                                         "private_ssh_listening": Mock(return_value=True), "inspect_local_banner": self_banner}),
-                      patch.object(subprocess, "run", side_effect=[validate, run_result]) as command):
-                    probe["start_private_sshd"]("synthetic")
-                self.assertEqual(messages, [prefix + marker for marker in expected])
-                if not key_error:
-                    self.assertEqual(command.call_args_list[0].args[0], ["/usr/sbin/sshd", "-t", "-f", expected_path])
-                if b"private-sshd-unit-accepted" in expected:
-                    launch = command.call_args_list[1]
-                    self.assertEqual(launch.args[0][:6], [
-                        "/usr/bin/systemd-run", "--quiet", "--no-ask-password", "--expand-environment=no",
-                        "--unit=ovs-webui-package-ssh.service", "--service-type=exec",
-                    ])
-                    self.assertEqual(launch.args[0][-11:], [
-                        "--", "/usr/bin/unshare", "--mount", "--propagation", "private", "--", "/usr/bin/python3",
-                        "-I", "-B", "-c", runner.GUEST_NOBLE_ARM64_PAM_EXEC,
-                    ])
-                    self.assertTrue(launch.kwargs["check"])
-                if b"private-sshd-listening" in expected:
-                    self.assertEqual(self_banner.call_count, 1 if banner else 3)
-                else:
-                    self_banner.assert_not_called()
-
-    def test_noble_listener_requires_the_exact_daemon_owned_by_its_unit(self):
-        probe = {}
-        exec(runner.GUEST_PRIVATE_SSH_CHECK, probe)
-        for pid, owned, expected in ((b"187\n", True, True), (b"187\n", False, False),
-                                     (b"0\n", True, False), (b"1\n", True, False),
-                                     (b"2\n5\n", True, False)):
-            with self.subTest(pid=pid, owned=owned):
-                result = subprocess.CompletedProcess([], 0, stdout=pid)
-                with (patch.object(subprocess, "run", return_value=result) as query,
-                      patch.object(runner.os.path, "samefile", return_value=owned) as file):
-                    self.assertEqual(probe["private_sshd_running"](), expected)
-                query.assert_called_once_with(
-                    ["/usr/bin/systemctl", "show", "--property=MainPID", "--value", runner.NOBLE_ARM64_SSH_UNIT],
-                    capture_output=True, check=True, timeout=5,
-                )
-                if pid == b"187\n":
-                    file.assert_called_once_with("/proc/187/exe", "/usr/sbin/sshd")
-                else:
-                    file.assert_not_called()
-
-    def test_noble_private_pam_retains_auth_account_and_required_session_lines(self):
-        probe = {"__name__": "test_probe"}
-        exec(runner.GUEST_NOBLE_ARM64_SSH_FIXTURE, probe)
-        prune = probe["private_pam_profile"]
-        required = (b"# unchanged comments\n@include common-auth\n@include common-account\n@include common-session\n"
-                    b"account required pam_nologin.so\nsession required pam_loginuid.so\nsession required pam_limits.so\n")
-        first = b"session    optional pam_motd.so motd=/run/motd.dynamic\n"
-        second = b"session\toptional\tpam_motd.so noupdate\n"
-        self.assertEqual(prune("sshd", required + first + second), required)
-        with self.assertRaisesRegex(RuntimeError, "callbacks differ"):
-            prune("sshd", required + first.replace(b"optional", b"required") + second)
-        with self.assertRaisesRegex(RuntimeError, "includes differ"):
-            prune("sshd", required.replace(b"@include common-auth\n", b"") + first + second)
-        session = b"session [default=1] pam_permit.so\nsession requisite pam_deny.so\nsession required pam_unix.so\n"
-        self.assertEqual(prune("common-session", session + b"session optional pam_systemd.so\n"), session)
-        with self.assertRaisesRegex(RuntimeError, "callbacks differ"):
-            prune("common-session", session + b"session optional pam_systemd.so debug\n")
-
-    def test_private_pam_copy_cannot_mount_in_default_namespace_or_start_writable(self):
-        probe = {"__name__": "test_probe"}
-        exec(runner.GUEST_NOBLE_ARM64_PAM_EXEC, probe)
-        for shared, read_only in ((True, True), (False, False), (False, True)):
-            messages = []
-            def same_file(first, _second):
-                return shared if first == "/proc/self/ns/mnt" else True
-            os_api = SimpleNamespace(geteuid=lambda: 0, path=SimpleNamespace(samefile=same_file), ST_RDONLY=1,
-                                     statvfs=lambda _path: SimpleNamespace(f_flag=int(read_only)), execv=Mock())
-            with patch.dict(probe, {"os": os_api, "emit_console": messages.append}), patch.object(subprocess, "run") as mount:
-                status = probe["run_bound_sshd"]()
-            if shared or not read_only:
-                self.assertEqual(status, 1)
-                self.assertEqual(messages, [runner.BOOT_CONSOLE_PREFIX + b"private-sshd-pam-mount-failed"])
-                os_api.execv.assert_not_called()
-                self.assertEqual(mount.call_count, 0 if shared else 2)
-            else:
-                self.assertEqual(mount.call_count, 4)
-                self.assertEqual(messages, [runner.BOOT_CONSOLE_PREFIX + b"private-sshd-pam-isolated"])
-                self.assertEqual(mount.call_args_list[0].args[0], ["/usr/bin/mount", "--bind", "--",
-                                                                runner.NOBLE_ARM64_SSH_RUNTIME + "/pam-sshd", "/etc/pam.d/sshd"])
-                self.assertEqual(mount.call_args.args[0], ["/usr/bin/mount", "-o", "remount,bind,ro", "--",
-                                                           "/etc/pam.d/common-session"])
-                os_api.execv.assert_called_once_with("/usr/sbin/sshd", ["/usr/sbin/sshd", "-D", "-e", "-f",
-                                                                       runner.NOBLE_ARM64_SSH_CONFIG_PATH])
-
-    def test_private_ssh_listener_requires_active_exact_ipv4_and_excludes_other_binds(self):
-        namespace = {}
-        exec(runner.GUEST_PRIVATE_SSH_CHECK, namespace)
-        expected_row = b"LISTEN 0 4096 10.0.2.15:22022 0.0.0.0:*\n"
-        any_row = b"LISTEN 0 4096 [::]:22022 [::]:*\n"
-        for output, expected in ((expected_row, True), (any_row, False), (expected_row + any_row, False), (b"", False)):
-            with self.subTest(output=output), patch.object(
-                    runner.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=output)) as query:
-                self.assertEqual(namespace["private_ssh_listening"](), expected)
-                self.assertIn("sport = :22022", query.call_args.args[0])
 
     def test_guest_witness_demands_same_machine_and_changed_boot(self):
         nonce = "a" * 32

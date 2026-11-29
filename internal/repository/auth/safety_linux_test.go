@@ -21,11 +21,12 @@ import (
 )
 
 type safeTestProvider struct {
-	sends    atomic.Int32
-	applied  atomic.Bool
-	conflict atomic.Bool
-	unknown  atomic.Bool
-	gate     atomic.Pointer[safeObservationGate]
+	sends                   atomic.Int32
+	applied                 atomic.Bool
+	conflict                atomic.Bool
+	unknown                 atomic.Bool
+	gate                    atomic.Pointer[safeObservationGate]
+	failRollbackPreparation atomic.Bool
 }
 
 type safeObservationGate struct{ entered, release chan struct{} }
@@ -36,6 +37,9 @@ func (p *safeTestProvider) Prepare(_ context.Context, id, marker string, e plan.
 func (p *safeTestProvider) PrepareRollback(_ context.Context, original execution.Plan, marker string) (execution.Plan, error) {
 	if p.conflict.Load() {
 		return execution.Plan{}, apitypes.Fail(409, "ROLLBACK_CONFLICT")
+	}
+	if p.failRollbackPreparation.Swap(false) {
+		return execution.Plan{}, apitypes.Fail(503, "ROLLBACK_PROVIDER_UNAVAILABLE")
 	}
 	original.Marker = "rollback"
 	return original, nil
@@ -150,6 +154,72 @@ func safeTick(t *testing.T, e *executions.Engine) {
 	t.Helper()
 	if err := e.SafetyTick(testContext); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSafeApplyAcceptedRollbackSurvivesPreparationFailure(t *testing.T) {
+	r, _ := fixture(t)
+	g := login(t, r, "admin", false)
+	in := safeTestRequest(t, r, g)
+	p := &safeTestProvider{}
+	p.applied.Store(true)
+	clock := tlscontrol.Now()
+	e := safeConfigure(t, r, p, &safeTestProbe{}, &clock)
+	id := safeAdmit(t, r, e, g, in)
+	if s := safeTestState(t, r, id); s.State != "awaiting-confirmation" {
+		t.Fatalf("fixture did not open confirmation: %s", s.State)
+	}
+	tx, err := e.Read(testContext, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := request(t, r, "POST", "/transactions/"+id+"/decisions", map[string]any{"decision": "rollback", "expected_sequence": tx.Sequence}, "")
+	ack, err := r.ExecuteAuth(testContext, g.Grant, cmd)
+	if err != nil || ack.Status != 202 || ack.Receipt.Resource == nil || ack.Receipt.Resource.ID != id {
+		t.Fatalf("explicit rollback was not accepted: %+v, %v", ack, err)
+	}
+	requested := safeTestState(t, r, id)
+	if requested.State != "rollback-requested" {
+		t.Fatalf("accepted rollback missing from journal: %s", requested.State)
+	}
+
+	p.failRollbackPreparation.Store(true)
+	safeTick(t, e)
+	s := safeTestState(t, r, id)
+	if s.State != "recovery-required" || s.Reason != "rollback-provider-unavailable" || s.Rollback != nil || p.sends.Load() != 1 {
+		t.Fatalf("pre-dispatch failure changed rollback ownership: state=%s reason=%s sends=%d", s.State, s.Reason, p.sends.Load())
+	}
+	view := read(t, r, g, "/transactions/"+id)
+	for _, action := range view["allowed_actions"].([]any) {
+		if action == "confirm" {
+			t.Fatal("a pending rollback still allows confirmation")
+		}
+	}
+	tx, err = e.Read(testContext, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirm := request(t, r, "POST", "/transactions/"+id+"/decisions", map[string]any{"decision": "confirm", "expected_sequence": tx.Sequence}, "")
+	_, err = r.ExecuteAuth(testContext, g.Grant, confirm)
+	wantCode(t, err, "DECISION_EXPIRED")
+
+	safeTick(t, e)
+	s = safeTestState(t, r, id)
+	if s.State != "rolling-back" || s.Rollback == nil || p.sends.Load() != 2 {
+		t.Fatalf("watchdog lost the authorized rollback: state=%s reason=%s sends=%d", s.State, s.Reason, p.sends.Load())
+	}
+	if requested.Trigger != "authorized-rollback-requested" || s.Trigger != requested.Trigger {
+		t.Fatalf("rollback intent was not durable at acceptance: %q -> %q", requested.Trigger, s.Trigger)
+	}
+	p.unknown.Store(true)
+	safeTick(t, e)
+	if s := safeTestState(t, r, id); s.State != "recovery-required" || s.Rollback == nil || p.sends.Load() != 2 {
+		t.Fatalf("unresolved durable dispatch should be observed without sending again: state=%s sends=%d", s.State, p.sends.Load())
+	}
+	p.unknown.Store(false)
+	safeTick(t, e)
+	if s := safeTestState(t, r, id); s.State != "rolled-back" || p.sends.Load() != 2 {
+		t.Fatalf("watchdog failed to reconcile exactly one rollback: state=%s sends=%d", s.State, p.sends.Load())
 	}
 }
 
