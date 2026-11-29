@@ -704,6 +704,9 @@ s.VLANConfigurationImportCommand = optionalFields(command({document_base64:vlanD
  mode:choices('merge','exact-restore'),
  mappings:array(optionalFields(closed({source_id:id,destination_id:id,destination_member_id:id}),['destination_member_id']),8),
 }),['mode']);
+s.VLANCheckpointRestoreCommand = command({checkpoint_id:id,checkpoint_sha256:{...string(64),pattern:'^[a-f0-9]{64}$'},
+ expected_generation:id,mapping:closed({source_id:id,destination_id:id,destination_member_id:id}),
+});
 
 const resources = [
  ['bridges','bridge','Bridge',36], ['interfaces','interface','Interface',36], ['vlans','vlan','Resource',42], ['bonds','bond','Bond',42],
@@ -807,6 +810,7 @@ api.paths['/health'].get.description = 'Current authenticated management-plane e
 add('/runtime/acceleration','get','readRuntimeAcceleration','RuntimeAccelerationEvidence','state.read',47);
 add('/ovs-lifecycle/evidence','get','readOVSLifecycleEvidence','OVSLifecycleEvidence','state.read',49);
 api.paths['/ovs-lifecycle/evidence'].get['x-service-state'] = 'implemented';
+for (const path of ['/checkpoints','/checkpoints/{checkpoint_id}']) api.paths[path].get['x-service-state'] = 'implemented';
 api.paths['/ovs-lifecycle/evidence'].get.description = 'Read-only current evidence for two local OVS daemon identities, a confirmed OVSDB binding and any verified package source. Requires inventory.read. If configured, includes the read-only assessment of one root-reviewed transition for an exact generation. The observation does not grant execution authority.';
 api.paths['/runtime/acceleration'].get['x-service-state'] = 'implemented';
 api.paths['/runtime/acceleration'].get.description = 'Composes manager-owned OVSDB configuration and reported runtime fields with independent Linux global HugeTLB and NUMA evidence. Inventory and runtime permissions are required; OVSDB configuration also requires configuration.read.';
@@ -831,6 +835,11 @@ api.paths['/configuration/vlan-export'].get['x-service-state'] = 'implemented';
 api.paths['/configuration/vlan-export'].get.description = 'Exports deterministic JSON for up to eight currently authorized standalone managed Ports. The response includes the original bytes and SHA-256.';
 api.paths['/configuration/vlan-imports'].post['x-service-state'] = 'implemented';
 api.paths['/configuration/vlan-imports'].post.description = 'Stages a reviewed Port VLAN Merge or Exact Restore on the current Candidate revision. Merge preserves omitted fields. Exact Restore requires explicit mode, tag and trunks and a current Port and member ID for every destination. Both require Candidate review and validation before any native write.';
+add('/checkpoints/restore-to-candidate','post','restoreVLANCheckpointToCandidate','Candidate','configuration.import',48,{
+ domain:'workspace',status:200,etag:true,body:'VLANCheckpointRestoreCommand',
+});
+api.paths['/checkpoints/restore-to-candidate'].post['x-service-state'] = 'implemented';
+api.paths['/checkpoints/restore-to-candidate'].post.description = 'Stages an exact access VLAN intent from the caller’s current verified checkpoint. Requires the reviewed checkpoint ID and SHA-256, current generation, and explicit source Port, destination Port and destination member IDs. The response is a Candidate draft and requires a separate validation and Safe Apply to change native configuration.';
 add('/health/debug', 'post', 'setManagementDebug', 'Accepted', 'management.debug.write', 45, {domain:'management',body:'ManagementDebugCommand'});
 add('/health/service-restarts', 'post', 'restartManagementService', 'Accepted', 'management.services.control', 45, {domain:'management',body:'ManagementServiceRestartCommand'});
 api.paths['/health/debug'].post['x-service-state'] = 'implemented';

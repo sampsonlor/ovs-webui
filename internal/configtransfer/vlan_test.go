@@ -192,14 +192,21 @@ func TestMergeRequiresIdentityMappingAndMatchingShape(t *testing.T) {
 	}
 	_, err = PlanMerge(data, target.Generation, target, nil)
 	expectProblem(t, err, "CONFIG_MAPPING_REQUIRED")
-	input := []Mapping{{SourceID: original.Binding.ManagementID, DestinationID: internal.Binding.ManagementID}}
+	input := []Mapping{{SourceID: original.Binding.ManagementID, DestinationID: destination.Binding.ManagementID}}
+	_, err = PlanMerge(data, target.Generation, target, input)
+	expectProblem(t, err, "CONFIG_MAPPING_REQUIRED")
+	input[0].DestinationID = internal.Binding.ManagementID
+	input[0].DestinationMemberID = internal.Members[0]
 	_, err = PlanMerge(data, target.Generation, target, input)
 	expectProblem(t, err, "CONFIG_PORT_SHAPE_CHANGED")
 	input[0].DestinationID = destination.Binding.ManagementID
+	_, err = PlanMerge(data, target.Generation, target, input)
+	expectProblem(t, err, "CONFIG_DESTINATION_MEMBER_CHANGED")
+	input[0].DestinationMemberID = destination.Members[0]
 	plan, err := PlanMerge(data, target.Generation, target, input)
 	if err != nil || len(plan.Changes) != 1 || plan.Changes[0].Before.Tag == nil || *plan.Changes[0].Before.Tag != differentTag ||
 		*plan.Changes[0].After.Tag != tag || draftIntents(t, plan, target)[0].Object != destination.Binding ||
-		plan.Changes[0].Source != original.Binding {
+		plan.Changes[0].Source != original.Binding || plan.Changes[0].DestinationMember.ManagementID != destination.Members[0] {
 		t.Fatalf("explicit mapping = %+v, %v", plan, err)
 	}
 	_, err = PlanMerge(data, source.Generation, target, input)

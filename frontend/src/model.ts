@@ -42,6 +42,11 @@ import { interfaceListPath, readInterfaceQuery } from './interface-query.ts';
 import type { InterfaceScope } from './interface-query';
 import { telemetryMessage } from './telemetry.ts';
 import { capabilitiesRoute, healthRoute } from './management-observation.ts';
+import { checkpointEvidence, checkpointLocation, checkpointPath, checkpointRestorePath, type CheckpointEvidence } from './checkpoints.ts';
+import {
+  canRestoreCheckpoint, checkpointDestinationQuery, checkpointPortTarget,
+  checkpointRestoreReview, checkpointTarget, type CheckpointTarget,
+} from './checkpoint-restore.ts';
 import {
   canObserveDiagnostics,
   canSampleInterfaceCounters,
@@ -129,6 +134,9 @@ export type Model = {
   workspace: Load<Workspace>;
   validation: Load<Validation>;
   transaction: Load<Transaction>;
+  checkpoint: Load<CheckpointEvidence>;
+  checkpointRestorePorts: Load<PortsPage>;
+  checkpointRestoreTarget: Load<CheckpointTarget>;
   resource: Load<RecordValue>;
   linkLACPResult: Load<LinkLACPDiagnosticResult>;
   interfaceCounterResult: Load<InterfaceCounterDiagnosticResult>;
@@ -161,6 +169,9 @@ function initial(path: string): Model {
     workspace: empty(),
     validation: empty(),
     transaction: empty(),
+    checkpoint: empty(),
+    checkpointRestorePorts: empty(),
+    checkpointRestoreTarget: empty(),
     resource: empty(),
     linkLACPResult: empty(),
     interfaceCounterResult: empty(),
@@ -214,6 +225,7 @@ export class Controller {
   state: Model;
   readonly store;
   private fence = new ResponseFence();
+  private routeGeneration = 0;
   private context = 0;
   private reading = false;
   private queued = false;
@@ -294,6 +306,7 @@ export class Controller {
     }
   }
   go(path: string) {
+    this.routeGeneration++;
     this.fence.reset();
     const target = route(path);
     this.update({
@@ -306,6 +319,9 @@ export class Controller {
       interface: empty(),
       validation: empty(),
       transaction: empty(),
+      checkpoint: empty(),
+      checkpointRestorePorts: empty(),
+      checkpointRestoreTarget: empty(),
       resource: empty(),
       linkLACPResult: empty(),
       interfaceCounterResult: empty(),
@@ -464,7 +480,37 @@ export class Controller {
       else changes.transaction = empty();
       let resourceURL = '';
       let capability = '';
-      if (path === vlanTransferRoute) {
+      const checkpoint = checkpointLocation(path);
+      if (checkpoint) {
+        const required = has(session, 'configuration.read') ? 'inventory.read' : 'configuration.read';
+        const url = checkpoint.id ? `${checkpointPath}/${checkpoint.id}` : checkpointPath;
+        tasks.push(read<unknown>(url, required).then(async (load) => {
+          const evidence = load.status === 'ready' ? checkpointEvidence(load.value, checkpoint.id) : null;
+          changes.checkpoint = evidence === undefined
+            ? { ...load, status: 'unavailable', value: null, error: 'CHECKPOINT_EVIDENCE_UNAVAILABLE' }
+            : { ...load, value: evidence };
+          changes.checkpointRestorePorts = empty();
+          changes.checkpointRestoreTarget = empty();
+          if (!checkpoint.id || !evidence || !canRestoreCheckpoint(session) || !valid()) return;
+          const { filter, cursor, target, invalidTarget } = checkpointDestinationQuery(query);
+          if (invalidTarget) return;
+          if (!target) {
+            changes.checkpointRestorePorts = await read<PortsPage>(vlanTransferURL(filter, cursor, true), 'inventory.read');
+            return;
+          }
+          const port = await read<Port>(`/ports/${target}`, 'inventory.read');
+          const binding = port.status === 'ready' ? checkpointPortTarget(port.value, evidence.generation, session) : null;
+          let destination: CheckpointTarget | null = null;
+          if (port.value && binding?.id === target && valid()) {
+            const member = await read<Interface>(`/interfaces/${binding.member}`, 'inventory.read');
+            if (member.status === 'ready' && member.value)
+              destination = checkpointTarget(port.value, member.value, evidence.generation, session);
+          }
+          changes.checkpointRestoreTarget = destination
+            ? { status: 'ready', value: destination, error: '', received: performance.now() }
+            : { status: 'unavailable', value: null, error: 'CHECKPOINT_DESTINATION_UNAVAILABLE', received: performance.now() };
+        }));
+      } else if (path === vlanTransferRoute) {
         if (canUseVlanTransfer(session)) {
           const { filter, cursor } = vlanTransferQuery(query);
           tasks.push(read<PortsPage>(vlanTransferURL(filter, cursor, true), 'inventory.read').then((ports) => {
@@ -820,6 +866,9 @@ export class Controller {
           workspace: empty(),
           validation: empty(),
           transaction: empty(),
+          checkpoint: empty(),
+          checkpointRestorePorts: empty(),
+          checkpointRestoreTarget: empty(),
           resource: empty(),
           linkLACPResult: empty(),
           interfaceCounterResult: empty(),
@@ -915,6 +964,34 @@ export class Controller {
     return this.mutate(
       () => this.api.command<Candidate>(vlanImportPath, 'POST', 'workspace', command, candidate.revision),
       (response) => this.state.path === vlanTransferRoute ? refPath({ kind: 'candidate', id: (response as Candidate).id }) : null,
+    );
+  }
+  restoreCheckpoint(reviewKey: string) {
+    const review = checkpointRestoreReview(this.state);
+    if (!review || review.key !== reviewKey) return;
+    const { path, query } = this.state;
+    const context = this.context;
+    const routeGeneration = this.routeGeneration;
+    return this.mutate(
+      async () => {
+        try {
+          return await this.api.command<Candidate>(checkpointRestorePath, 'POST', 'workspace', review.command, review.candidate.revision, {
+            id: review.candidate.id,
+            stillCurrent: () => this.context === context && this.routeGeneration === routeGeneration &&
+              checkpointRestoreReview(this.state)?.key === reviewKey,
+          });
+        } catch (error) {
+          if (error instanceof Error && !this.api.pending()) {
+            if (error.message === 'CHECKPOINT_REVIEW_CHANGED' || error.message === 'CONFIG_DESTINATION_MEMBER_CHANGED')
+              throw new Error('The checkpoint or destination changed. Refresh and review the current evidence.');
+            if (error.message === 'CONFIG_NO_CHANGES')
+              throw new Error('The destination already matches the checkpoint VLAN settings.');
+          }
+          throw error;
+        }
+      },
+      () => this.state.path === path && this.state.query === query && this.routeGeneration === routeGeneration
+        ? refPath({ kind: 'candidate', id: review.candidate.id }) : null,
     );
   }
   restartManagementService(

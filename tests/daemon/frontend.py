@@ -117,6 +117,7 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                        ('browser-internal-port', 'NetworkAdmin'), ('browser-internal-delete', 'NetworkAdmin'),
                        ('browser-capture', 'NetworkAdmin'), ('browser-vlan-transfer', 'NetworkAdmin'),
                        ('browser-vlan-restore', 'NetworkAdmin'), ('browser-vlan-rollback', 'NetworkAdmin'),
+                       ('browser-vlan-checkpoint', 'NetworkAdmin'),
                        ('browser-lifecycle', 'InterfaceObserver'), ('browser-lifecycle-state-only', 'SpanningTreeDenied')]:
         secret = 'synthetic-browser-' + secrets.token_hex(16)
         credentials.append(secret)
@@ -139,6 +140,13 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
     vsctl('set', 'Port', vlan_port, 'vlan_mode=access', 'tag=10', 'external_ids:transfer-opaque=preserve')
     vlan_transfer = eventually(lambda: next((p for p in get('/ports?filter=' + vlan_port)['items']
                                              if p['name'] == vlan_port), None))
+    checkpoint_destination_name = 'cp-ui-dest'
+    vsctl('add-port', 'br-mcast-ui', checkpoint_destination_name, '--', 'set', 'Interface',
+          checkpoint_destination_name, 'type=internal', '--', 'set', 'Port', checkpoint_destination_name,
+          'vlan_mode=access', 'tag=10', 'external_ids:checkpoint-sentinel=preserve')
+    checkpoint_destination = eventually(lambda: next(
+        (p for p in get('/ports?filter=' + checkpoint_destination_name)['items']
+         if p['name'] == checkpoint_destination_name), None))
     multicast = eventually(lambda: next((b for b in get('/bridges?filter=br-mcast-ui')['items'] if b['name']=='br-mcast-ui'),None))
     vsctl('add-br','br-tunnel-ui','--','set','Bridge','br-tunnel-ui','datapath_type=system','other_config:tunnel-foreign=preserve',
           '--','add-port','br-tunnel-ui','tun-ui-data','--','set','Interface','tun-ui-data','type=vxlan','options:remote_ip=192.0.2.20','options:key=1001','external_ids:tunnel-foreign=preserve')
@@ -266,10 +274,11 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
         fixture_unit = set_unit_option(fixture_unit, argument, variable, value)
     # Extend the disposable fixture's reviewed VLAN scope, preserving prior grants.
     vlan_id = vlan_transfer['management_id']
+    vlan_ids = vlan_id + ',' + checkpoint_destination['management_id']
     if '--local-vlan-ports=' in fixture_unit:
-        fixture_unit = fixture_unit.replace('--local-vlan-ports=', '--local-vlan-ports=' + vlan_id + ',', 1)
+        fixture_unit = fixture_unit.replace('--local-vlan-ports=', '--local-vlan-ports=' + vlan_ids + ',', 1)
     else:
-        fixture_unit = fixture_unit.replace(needle, needle + ' --local-vlan-ports=' + vlan_id, 1)
+        fixture_unit = fixture_unit.replace(needle, needle + ' --local-vlan-ports=' + vlan_ids, 1)
     unit_path.write_text(fixture_unit.replace(needle, needle + mirror_flags + ' --local-spanning-tree-bridges=' + tree['management_id']+' --local-isolation-ports='+isolation['management_id']+' --local-multicast-bridges='+multicast['management_id']
                                               +' --local-tunnel-objects='+','.join(tunnel_ids)+' --local-tunnel-create-targets='+tunnel_bridge['management_id']+':tun-ui-new'
                                               +' --local-mirror-objects='+','.join(mirror_ids)+' --local-mirror-create-targets='+mirror_bridge['management_id']+':mi-ui-new'
@@ -291,6 +300,7 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                 'qosCreateName': qos_create_name,
                 'telemetryWrite': {'id': telemetry_id, 'bridge': telemetry_bridge},
                 'lldp': lldp, 'captureTarget': capture_target, 'vlanTransfer': {'id': vlan_id, 'port': vlan_port},
+                'checkpointDestination': {'id': checkpoint_destination['management_id'], 'port': checkpoint_destination_name},
                 'lifecycleReview': {'generation': generation, 'targetVersion': plan['to']['version']}}
     path = fixture / 'browser-private.json'
     path.write_text(json.dumps(metadata))

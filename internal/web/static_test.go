@@ -46,6 +46,8 @@ func TestEmbeddedSPADeepLinksAndStaticSecurityBoundary(t *testing.T) {
 		{"/interfaces", 200}, {"/interfaces/11111111-1111-4111-8111-111111111111", 200}, {"/interfaces/not-an-identity", 404}, {"/interfaces/11111111-1111-4111-8111-111111111111/mtu", 200}, {"/interfaces/not-an-identity/mtu", 404},
 		{"/interfaces/11111111-1111-4111-8111-111111111111/policing", 200}, {"/interfaces/not-an-identity/policing", 404}, {"/interfaces/policing", 404}, {"/interfaces/11111111-1111-4111-8111-111111111111/policing/extra", 404},
 		{"/changes/transactions/11111111-1111-4111-8111-111111111111", 200}, {"/operations/jobs/11111111-1111-4111-8111-111111111111", 200},
+		{"/changes/checkpoints", 200}, {"/changes/checkpoints/11111111-1111-4111-8111-111111111111", 200},
+		{"/changes/checkpoints/not-an-identity", 404}, {"/changes/checkpoints/11111111-1111-7111-8111-111111111111", 404}, {"/changes/checkpoints/11111111-1111-4111-8111-111111111111/extra", 404},
 		{"/operations/health", 200}, {"/operations/health/extra", 404},
 		{"/operations/diagnostics", 200}, {"/operations/diagnostics/extra", 404},
 		{"/operations/support-bundles", 200}, {"/operations/support-bundles/extra", 404},

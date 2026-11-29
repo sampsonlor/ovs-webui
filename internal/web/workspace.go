@@ -88,7 +88,7 @@ func workspaceDraftCapabilities(operation string) []string {
 	switch operation {
 	case "changeCandidate":
 		return []string{"config.stage"}
-	case "importVLANConfiguration":
+	case "importVLANConfiguration", "restoreVLANCheckpointToCandidate":
 		return []string{"configuration.import", "workspace.write", "ovs.port.vlan.write"}
 	default:
 		return nil

@@ -27,12 +27,16 @@ func (*vlanImportDispatchManager) ExecuteAuth(context.Context, string, authn.Com
 }
 
 func TestVLANImportUsesWorkspaceDispatcher(t *testing.T) {
-	manager := &vlanImportDispatchManager{}
-	auth := NewAuthentication(manager, nil).WithWorkspace(&Workspace{auth: manager})
-	op := &apicontract.Operation{ID: "importVLANConfiguration", Domain: "workspace"}
-	_, err := auth.Execute(t.Context(), publicapi.Subject{}, publicapi.Query{Operation: op}, requests.Command{Domain: op.Domain})
-	var problem *apitypes.Problem
-	if !errors.As(err, &problem) || problem.Code != "CAPABILITY_DENIED" || manager.checked != "configuration.import" {
-		t.Fatalf("VLAN import did not reach workspace authorization: %v, checked %q", err, manager.checked)
+	for _, operation := range []string{"importVLANConfiguration", "restoreVLANCheckpointToCandidate"} {
+		t.Run(operation, func(t *testing.T) {
+			manager := &vlanImportDispatchManager{}
+			auth := NewAuthentication(manager, nil).WithWorkspace(&Workspace{auth: manager})
+			op := &apicontract.Operation{ID: operation, Domain: "workspace"}
+			_, err := auth.Execute(t.Context(), publicapi.Subject{}, publicapi.Query{Operation: op}, requests.Command{Domain: op.Domain})
+			var problem *apitypes.Problem
+			if !errors.As(err, &problem) || problem.Code != "CAPABILITY_DENIED" || manager.checked != "configuration.import" {
+				t.Fatalf("VLAN transfer did not reach workspace authorization: %v, checked %q", err, manager.checked)
+			}
+		})
 	}
 }

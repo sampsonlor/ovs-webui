@@ -15,6 +15,7 @@ import {
 } from './diagnostics.ts';
 import { supportBundlePath } from './support-bundles.ts';
 import { captureCancellationID, capturePath } from './packet-capture.ts';
+import { checkpointRestorePath, isManagementID } from './checkpoints.ts';
 import { vlanImportPath } from './vlan-transfer.ts';
 
 export class APIError extends Error {
@@ -44,8 +45,10 @@ export type Pending = RecoveryIdentity & {
   principal_id: string;
   path: string;
   target_port_id?: string;
+  expected_candidate_id?: string;
 };
 export type StoragePort = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+type CandidateReview = { id: string; stillCurrent: () => boolean };
 
 const debugPath = '/health/debug';
 const restartPath = '/health/service-restarts';
@@ -74,6 +77,8 @@ export class API {
       !/^[0-9a-f-]{36}$/.test(p.request_id) ||
       !/^[0-9a-f-]{36}$/.test(p.request_epoch) ||
       !['workspace', 'management'].includes(p.request_domain) ||
+      (p.path === checkpointRestorePath &&
+        (p.request_domain !== 'workspace' || !isManagementID(p.expected_candidate_id))) ||
       (p.path === interfaceCounterPath &&
         !interfaceCounterPortID({ kind: 'port', id: p.target_port_id }))
     ) {
@@ -120,10 +125,15 @@ export class API {
     domain: 'workspace' | 'management',
     body: object,
     revision?: string,
+    review?: CandidateReview,
   ): Promise<T> {
-    return this.withRequestLock(() =>
-      this.dispatch<T>(path, method, domain, body, revision),
-    );
+    return this.withRequestLock(() => {
+      if (path !== checkpointRestorePath) return this.dispatch<T>(path, method, domain, body, revision);
+      if (domain !== 'workspace' || !review || !isManagementID(review.id) ||
+          !isManagementID(revision) || !review.stillCurrent())
+        throw new Error('CHECKPOINT_REVIEW_CHANGED');
+      return this.dispatch<T>(path, method, domain, body, revision, review.id);
+    });
   }
   private async withRequestLock<T>(run: () => Promise<T>): Promise<T> {
     // A shared pending key alone is not a compare-and-swap across browser tabs.
@@ -153,6 +163,7 @@ export class API {
     domain: 'workspace' | 'management',
     body: object,
     revision?: string,
+    expectedCandidateID?: string,
   ): Promise<T> {
     const session = this.session;
     if (!session) throw new Error('SESSION_REQUIRED');
@@ -170,6 +181,7 @@ export class API {
       request_domain: domain,
       request_epoch: session.request_epochs[domain],
       ...(counterTarget ? { target_port_id: counterTarget } : {}),
+      ...(expectedCandidateID ? { expected_candidate_id: expectedCandidateID } : {}),
     };
     const key = this.key(session.principal_id);
     // A storage failure must stop dispatch, not turn a lost reply into a new POST.
@@ -216,6 +228,7 @@ export class API {
           (path === supportBundlePath && accepted?.id !== data.job_id) ||
           (path === capturePath && accepted?.id !== submittedInterface)
         : !uuid(data.id) ||
+          (!!expectedCandidateID && data.id !== expectedCandidateID) ||
           !uuid(data.revision) ||
           !Array.isArray(data.intents))
     ) {
@@ -249,6 +262,7 @@ export class API {
           pending.path === debugPath ||
           pending.path === restartPath) &&
           !this.referenceMatches('job', receipt.job_ref)) ||
+        (pending.path === checkpointRestorePath && receipt.resource_ref?.id !== pending.expected_candidate_id) ||
         (pending.path === interfaceCounterPath &&
           interfaceCounterPortID(receipt.resource_ref) !==
             pending.target_port_id) ||
@@ -292,7 +306,7 @@ export class API {
         (value as { id: string }).id === cancelled
       );
     const kind =
-      path === '/candidate' || path === vlanImportPath
+      path === '/candidate' || path === vlanImportPath || path === checkpointRestorePath
         ? 'candidate'
         : path === '/validations'
           ? 'validation'

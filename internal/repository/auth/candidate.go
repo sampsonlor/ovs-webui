@@ -78,9 +78,11 @@ func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in
 		return out, err
 	}
 	importing := op.ID == importVLANOperation
+	restoring := op.ID == restoreVLANCheckpointOperation
+	transferring := importing || restoring
 	operation := "changeCandidate"
-	if importing {
-		operation = importVLANOperation
+	if transferring {
+		operation = op.ID
 	}
 	_, body, err := r.candidateCommand(in.Command, operation)
 	if err != nil {
@@ -89,8 +91,15 @@ func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in
 	var cmd plan.Command
 	// The frozen union includes future operations. Reject every operation not
 	// implemented by this typed service, even if it passes the public schema.
-	if !importing && json.Unmarshal(body, &cmd) != nil {
+	if !transferring && json.Unmarshal(body, &cmd) != nil {
 		return out, apitypes.Fail(422, "INVALID_INTENT")
+	}
+	var checkpoint vlanCheckpointRestoreRequest
+	if restoring {
+		if json.Unmarshal(body, &checkpoint) != nil {
+			return out, apitypes.Fail(422, "INVALID_INTENT")
+		}
+		cmd.Operation = "stage"
 	}
 	unlock, err := r.lock(ctx)
 	if err != nil {
@@ -111,10 +120,10 @@ func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in
 		return out, apitypes.Fail(410, "REQUEST_EPOCH_CHANGED")
 	}
 	var snapshot plan.Snapshot
+	if transferring && !canStageVLANImport(c) {
+		return out, apitypes.Fail(403, "CAPABILITY_DENIED")
+	}
 	if importing {
-		if !canStageVLANImport(c) {
-			return out, apitypes.Fail(403, "CAPABILITY_DENIED")
-		}
 		cmd, snapshot, err = r.buildVLANImport(ctx, c, in.Envelope, in.Command.RequestID, body)
 		if err != nil {
 			return out, err
@@ -152,7 +161,7 @@ func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in
 	if treeStage && (!slices.Contains(c.Capabilities, "configuration.read") || !slices.Contains(c.Capabilities, treeCapability)) {
 		return out, apitypes.Fail(403, "CAPABILITY_DENIED")
 	}
-	if !importing && (cmd.Operation == "stage" || cmd.Operation == "rebase") {
+	if !transferring && (cmd.Operation == "stage" || cmd.Operation == "rebase") {
 		bindings := plan.Bindings(in.Envelope.Candidate)
 		for _, i := range cmd.Intents {
 			if i.Operation == plan.QoSCreate {
@@ -174,7 +183,7 @@ func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in
 		if err != nil {
 			return err
 		}
-		if importing && !canStageVLANImport(currentClaims) {
+		if transferring && !canStageVLANImport(currentClaims) {
 			return apitypes.Fail(403, "CAPABILITY_DENIED")
 		}
 		if treeStage && (!slices.Contains(currentClaims.Capabilities, "configuration.read") || !slices.Contains(currentClaims.Capabilities, treeCapability)) {
@@ -182,6 +191,12 @@ func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in
 		}
 		if err := candidateFence(ctx, tx, in.Envelope, false); err != nil {
 			return err
+		}
+		if restoring {
+			cmd, snapshot, err = r.buildVLANCheckpointRestore(ctx, tx, currentClaims, in.Envelope, in.Command.RequestID, checkpoint)
+			if err != nil {
+				return err
+			}
 		}
 		out, err = plan.Prepare(in.Envelope, cmd, snapshot)
 		if err != nil {

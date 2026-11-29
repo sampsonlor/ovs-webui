@@ -253,7 +253,7 @@ func (a *Authentication) Read(ctx context.Context, s publicapi.Subject, q public
 }
 func (a *Authentication) Execute(ctx context.Context, s publicapi.Subject, q publicapi.Query, c requests.Command) (apitypes.Result, error) {
 	switch q.Operation.ID {
-	case "changeCandidate", "createValidation", "createTransaction", "importVLANConfiguration":
+	case "changeCandidate", "createValidation", "createTransaction", "importVLANConfiguration", "restoreVLANCheckpointToCandidate":
 		if a.workspace == nil {
 			return apitypes.Result{}, apitypes.Fail(503, "WORKSPACE_UNAVAILABLE")
 		}
@@ -268,9 +268,20 @@ func (a *Authentication) Execute(ctx context.Context, s publicapi.Subject, q pub
 				problem.CommandEffect = "not-started"
 			}
 		}
+		// This planner refusal occurs before the Candidate can be staged.
+		if q.Operation.ID == "importVLANConfiguration" && errors.As(err, &problem) &&
+			problem.Status == 409 && problem.Code == "CONFIG_DESTINATION_MEMBER_CHANGED" {
+			problem.CommandEffect = "not-started"
+		}
 		if q.Operation.ID == "importVLANConfiguration" && errors.As(err, &problem) && problem.Status == 422 {
 			switch problem.Code {
 			case "CONFIG_DOCUMENT_INVALID", "CONFIG_DOCUMENT_LIMIT", "CONFIG_SCOPE_INVALID", "CONFIG_MAPPING_INVALID", "CONFIG_MAPPING_REQUIRED", "CONFIG_EXACT_FIELDS_REQUIRED":
+				problem.CommandEffect = "not-started"
+			}
+		}
+		if q.Operation.ID == "restoreVLANCheckpointToCandidate" && errors.As(err, &problem) && problem.Status == 409 {
+			switch problem.Code {
+			case "CHECKPOINT_REVIEW_CHANGED", "CONFIG_DESTINATION_MEMBER_CHANGED", "CONFIG_NO_CHANGES":
 				problem.CommandEffect = "not-started"
 			}
 		}

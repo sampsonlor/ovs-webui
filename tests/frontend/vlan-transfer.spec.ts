@@ -5,13 +5,16 @@ import { readFileSync } from 'node:fs';
 import type {
   Accepted,
   Candidate,
+  CheckpointPage,
   Port,
   RequestReceipt,
+  Resource,
   Session,
   Transaction,
   Validation,
   VLANConfigurationExport,
   VLANConfigurationImportCommand,
+  VLANCheckpointRestoreCommand,
   Workspace,
 } from '../../clients/typescript/public-v1.generated';
 import type { VlanTransferDocument } from '../../frontend/src/vlan-transfer';
@@ -25,6 +28,7 @@ const fixture = JSON.parse(readFileSync(path, 'utf8')) as {
   accounts: Record<string, string>;
   dbSocket: string;
   vlanTransfer: { id: string; port: string };
+  checkpointDestination: { id: string; port: string };
 };
 const account = 'browser-vlan-transfer';
 const exportPath = '/configuration/vlan-export';
@@ -55,20 +59,20 @@ function vsctl(...args: string[]) {
   ).trim();
 }
 
-function nativeState() {
+function nativeState(name = fixture.vlanTransfer.port) {
   return {
     port: vsctl(
       '--format=json',
       '--columns=_uuid,name,interfaces,vlan_mode,tag,trunks,cvlans,external_ids',
       'list',
       'Port',
-      fixture.vlanTransfer.port,
+      name,
     ),
     nextConfig: vsctl('get', 'Open_vSwitch', '.', 'next_cfg'),
   };
 }
 
-test('native Port VLAN export and reviewed import stage through Candidate and Validation only', async ({
+test('native Port VLAN export and cross-generation mappings stage through Candidate and Validation only', async ({
   page,
 }) => {
   const { id, port } = fixture.vlanTransfer;
@@ -182,23 +186,34 @@ test('native Port VLAN export and reviewed import stage through Candidate and Va
 
   const foreign = structuredClone(document);
   foreign.instance_generation = randomUUID();
+  const foreignPortID = randomUUID();
+  foreign.ports[0].binding.management_id = foreignPortID;
+  foreign.ports[0].binding.ovs_uuid = randomUUID();
   foreign.ports[0].binding.instance_generation = foreign.instance_generation;
+  foreign.ports[0].member.management_id = randomUUID();
+  foreign.ports[0].member.ovs_uuid = randomUUID();
   foreign.ports[0].member.instance_generation = foreign.instance_generation;
   foreign.ports[0].vlan = { tag: [newTag] };
   await upload('foreign-generation.json', foreign);
   await expect(
     page.getByText(
-      'The source generation differs. Choose and review a destination for each source Port.',
+      'The source generation differs. Choose a current destination Port and review its member for each source Port.',
     ),
   ).toBeVisible();
   await expect(stage).toBeDisabled();
   expect(browserCommands).toEqual([]);
 
   const session = await apiRead<Session>(page, '/session');
-  const request = requestID();
-  const rejected = await page
-    .context()
-    .request.post(fixture.origin + '/api/v1' + importPath, {
+  const portMapping = { source_id: foreignPortID, destination_id: id };
+  const member = currentPort.interface_refs[0].id;
+  const rejectedMappings: { mappings: VLANConfigurationImportCommand['mappings']; status: number; code: string }[] = [
+    { mappings: [], status: 422, code: 'CONFIG_MAPPING_REQUIRED' },
+    { mappings: [portMapping], status: 422, code: 'CONFIG_MAPPING_REQUIRED' },
+    { mappings: [{ ...portMapping, destination_member_id: randomUUID() }], status: 409, code: 'CONFIG_DESTINATION_MEMBER_CHANGED' },
+  ];
+  for (const { mappings, status, code } of rejectedMappings) {
+    const request = requestID();
+    const rejected = await page.context().request.post(fixture.origin + '/api/v1' + importPath, {
       headers: {
         Origin: fixture.origin,
         'X-OVS-CSRF-Token': session.csrf_token,
@@ -209,19 +224,18 @@ test('native Port VLAN export and reviewed import stage through Candidate and Va
       data: {
         request_id: request,
         expected_generation: document.instance_generation,
-        mappings: [],
-        document_base64: Buffer.from(JSON.stringify(foreign)).toString(
-          'base64',
-        ),
+        mappings,
+        document_base64: Buffer.from(JSON.stringify(foreign)).toString('base64'),
       } satisfies VLANConfigurationImportCommand,
     });
-  expect(rejected.status()).toBe(422);
-  expect(await rejected.json()).toMatchObject({
-    code: 'CONFIG_MAPPING_REQUIRED',
-    command_effect: 'not-started',
-    request_domain: 'workspace',
-    request_id: request,
-  });
+    expect(rejected.status()).toBe(status);
+    expect(await rejected.json()).toMatchObject({
+      code,
+      command_effect: 'not-started',
+      request_domain: 'workspace',
+      request_id: request,
+    });
+  }
   expect(
     (await apiRead<Workspace>(page, '/workspace')).candidate,
   ).toMatchObject({
@@ -236,19 +250,15 @@ test('native Port VLAN export and reviewed import stage through Candidate and Va
   await expect(
     page.getByText('The merge uses the original Port IDs in this generation.'),
   ).toBeVisible();
-  await page
-    .getByRole('checkbox', {
-      name: 'Review explicit destination mappings',
-      exact: true,
-    })
-    .check();
+  await upload('foreign-generation.json', foreign);
   await expect(stage).toBeDisabled();
   await page
-    .getByLabel(`Destination Port for ${id}`, { exact: true })
+    .getByLabel(`Destination Port for ${foreignPortID}`, { exact: true })
     .selectOption(id);
+  await expect(importPanel.getByText(member, { exact: true })).toBeVisible();
   await page
     .getByRole('checkbox', {
-      name: 'I reviewed the VLAN fields and destination Ports.',
+      name: 'I reviewed the VLAN fields, destination Ports and members.',
       exact: true,
     })
     .check();
@@ -263,10 +273,10 @@ test('native Port VLAN export and reviewed import stage through Candidate and Va
     .request()
     .postDataJSON();
   expect(command.expected_generation).toBe(document.instance_generation);
-  expect(command.mappings).toEqual([{ source_id: id, destination_id: id }]);
+  expect(command.mappings).toEqual([{ ...portMapping, destination_member_id: member }]);
   expect(
     JSON.parse(Buffer.from(command.document_base64, 'base64').toString('utf8')),
-  ).toEqual(document);
+  ).toEqual(foreign);
   const staged: Candidate = await stagedResponse.json();
   expect(staged.id).toBe(initial.id);
   expect(staged.revision).not.toBe(initial.revision);
@@ -666,4 +676,149 @@ test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the 
     '/api/v1/transactions',
     '/api/v1' + decisionPath,
   ]);
+});
+
+test('native rolling VLAN checkpoint stages a reviewed destination Candidate without changing OVS', async ({ page }) => {
+  const user = 'browser-vlan-checkpoint';
+  const password = fixture.accounts[user];
+  const source = fixture.vlanTransfer;
+  const destination = fixture.checkpointDestination;
+  const route = '/changes/checkpoints';
+  const commandPath = '/checkpoints/restore-to-candidate';
+  await page.goto(fixture.origin + route);
+  await page.getByLabel('Username', { exact: true }).fill(user);
+  await page.getByLabel('Password', { exact: true }).fill(password);
+  const login = page.waitForResponse(apiReply('POST', '/sessions'));
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  expect((await login).status()).toBe(201);
+  await expect(page.getByText('No verified checkpoint is available for the current scope.', { exact: true })).toBeVisible();
+
+  // Seed an authentic checkpoint through the normal guarded workflow in this
+  // disposable fixture, then begin the read-and-stage acceptance at that state.
+  expect(vsctl('get', 'Port', source.port, 'tag')).toBe('10');
+  expect(vsctl('get', 'Port', destination.port, 'tag')).toBe('10');
+  await page.goto(`${fixture.origin}/ports/${source.id}/vlan`);
+  await page.getByLabel('VLAN tag', { exact: true }).fill('27');
+  await page.getByRole('button', { name: 'Stage in Candidate', exact: true }).click();
+  await page.getByRole('button', { name: 'Validate Candidate', exact: true }).click();
+  await expect(page.getByText('Usable for this revision', { exact: true })).toBeVisible();
+  await page.getByLabel('Verify your password', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Verify identity', exact: true }).click();
+  await expect(page.getByText('Identity verified.', { exact: false })).toBeVisible();
+  await page.getByLabel('Change reason', { exact: true }).fill('Synthetic rolling checkpoint acceptance');
+  await page.getByRole('checkbox', { name: /^I reviewed this Diff/ }).check();
+  const starting = page.waitForResponse(apiReply('POST', '/transactions'));
+  await page.getByRole('button', { name: 'Start Safe Apply', exact: true }).click();
+  const accepted = await starting;
+  expect(accepted.status()).toBe(202);
+  const started = await accepted.json() as Accepted;
+  expect(started.resource_ref.kind).toBe('transaction');
+  const id = started.resource_ref.id;
+  const transaction = `/transactions/${id}`;
+  await expect(page.getByTestId('safe-state')).toHaveText('awaiting-confirmation');
+  let prior: { sequence: string; checkedAt: number } | undefined;
+  await expect.poll(async () => {
+    const reply = await page.request.get(`${fixture.origin}/api/v1${transaction}`, { timeout: 5_000 });
+    if (reply.status() === 503) {
+      expect((await reply.json()).code).toBe('AUTH_UNAVAILABLE');
+      prior = undefined;
+      return false;
+    }
+    expect(reply.status()).toBe(200);
+    const current = await reply.json() as Transaction;
+    expect(current.id).toBe(id);
+    const checkedAt = typeof current.reachability_observed_at === 'string'
+      ? Date.parse(current.reachability_observed_at) : NaN;
+    if (current.safe_apply !== 'awaiting-confirmation' || !current.allowed_actions.includes('confirm') ||
+        !Number.isFinite(checkedAt) || checkedAt > Date.parse(current.server_time)) {
+      prior = undefined;
+      return false;
+    }
+    const advanced = !!prior && current.sequence === prior.sequence && checkedAt > prior.checkedAt;
+    prior = { sequence: current.sequence, checkedAt };
+    return advanced;
+  }, { timeout: 8_000, intervals: [250] }).toBe(true);
+  const refreshing = page.waitForResponse(apiReply('GET', transaction));
+  await page.getByRole('button', { name: 'Refresh evidence', exact: true }).click();
+  expect((await refreshing).status()).toBe(200);
+  const confirm = page.getByRole('button', { name: 'Confirm configuration', exact: true });
+  await expect(confirm).toBeEnabled();
+  const confirming = page.waitForResponse(apiReply('POST', `${transaction}/decisions`));
+  await confirm.click();
+  expect((await confirming).status()).toBe(202);
+  await expect(page.getByTestId('safe-state')).toHaveText('confirmed');
+  expect(vsctl('get', 'Port', source.port, 'tag')).toBe('27');
+
+  const bothPorts = [nativeState(source.port), nativeState(destination.port)];
+  const current = await apiRead<Port>(page, `/ports/${destination.id}`);
+  expect(current.interface_refs).toHaveLength(1);
+  const member = current.interface_refs[0].id;
+  const opened = await apiRead<Resource>(page, `/checkpoints/${id}`);
+  const digest = opened.sha256;
+  expect(opened).toMatchObject({
+    id, state: 'confirmed', scope: 'standalone-internal', instance_generation: current.instance_generation,
+    port_ref: { kind: 'port', id: source.id },
+  });
+  if (typeof digest !== 'string') throw new Error('Missing scoped checkpoint digest');
+  expect(digest).toMatch(/^[0-9a-f]{64}$/);
+  const list = await apiRead<CheckpointPage>(page, '/checkpoints');
+  expect(list.items.map((item) => item.id)).toEqual([id]);
+  const before = (await apiRead<Workspace>(page, '/workspace')).candidate!;
+  expect(before.intents).toEqual([]);
+
+  const commands: string[] = [];
+  page.on('request', (request) => {
+    const uri = new URL(request.url());
+    if (uri.origin === fixture.origin && uri.pathname.startsWith('/api/v1/') && request.method() !== 'GET')
+      commands.push(uri.pathname);
+  });
+  await page.getByRole('navigation', { name: 'Change Control', exact: true })
+    .getByRole('link', { name: 'Checkpoints', exact: true }).click();
+  await page.getByRole('link', { name: 'View checkpoint details', exact: true }).click();
+  await expect(page).toHaveURL(`${fixture.origin}${route}/${id}`);
+  await expect(page.getByRole('heading', { name: 'Checkpoint details', exact: true })).toBeVisible();
+  const review = page.getByRole('region', { name: 'Restore to Candidate', exact: true });
+  await review.getByRole('searchbox', { name: 'Find a destination Port', exact: true }).fill(destination.port);
+  await review.getByRole('button', { name: 'Search Ports', exact: true }).click();
+  await review.getByRole('link', { name: `Review ${destination.port}`, exact: true }).click();
+  for (const reference of [id, digest, source.id, destination.id, member, before.revision]) {
+    await expect(review.getByText(reference, { exact: true })).toBeVisible();
+  }
+  const stage = review.getByRole('button', { name: 'Stage checkpoint restore', exact: true });
+  await expect(stage).toBeDisabled();
+  await review.getByRole('checkbox', { name: 'I reviewed this checkpoint, destination Port and member Interface.', exact: true }).check();
+  await expect(stage).toBeEnabled();
+  expect([nativeState(source.port), nativeState(destination.port)]).toEqual(bothPorts);
+  expect(commands).toEqual([]);
+
+  const staging = page.waitForResponse(apiReply('POST', commandPath));
+  await stage.click();
+  const result = await staging;
+  expect(result.status()).toBe(200);
+  const request = result.request();
+  const submitted = request.postDataJSON() as VLANCheckpointRestoreCommand;
+  expect(submitted).toEqual({
+    request_id: request.headers()['idempotency-key'],
+    checkpoint_id: id, checkpoint_sha256: digest, expected_generation: current.instance_generation,
+    mapping: { source_id: source.id, destination_id: destination.id, destination_member_id: member },
+  });
+  expect(request.headers()['if-match']).toBe(`"${before.revision}"`);
+  const candidate = await result.json() as Candidate;
+  expect(candidate.id).toBe(before.id);
+  expect(candidate.revision).not.toBe(before.revision);
+  expect(candidate.intents).toHaveLength(1);
+  expect(candidate.intents[0]).toMatchObject({
+    operation: 'port.vlan.set',
+    object: { management_id: destination.id, ovs_uuid: current.ovs_uuid, table: 'Port', instance_generation: current.instance_generation },
+    before: { vlan_mode: 'access', tag: 10, trunks: [], cvlans: [] },
+    value: { vlan_mode: 'access', tag: 27, trunks: [], cvlans: [] },
+  });
+  await expect(page).toHaveURL(`${fixture.origin}/changes/candidates/${candidate.id}`);
+  await expect(page.getByRole('heading', { name: 'Candidate Workspace', exact: true })).toBeVisible();
+  const persisted = await apiRead<Workspace>(page, '/workspace');
+  expect(persisted.candidate?.revision).toBe(candidate.revision);
+  const receipt = await apiRead<RequestReceipt>(page, `/requests/${submitted.request_id}?domain=workspace&epoch=${persisted.request_epochs.workspace}`);
+  expect(receipt.resource_ref).toMatchObject({ kind: 'candidate', id: candidate.id });
+  expect(commands).toEqual(['/api/v1' + commandPath]);
+  expect([nativeState(source.port), nativeState(destination.port)]).toEqual(bothPorts);
 });

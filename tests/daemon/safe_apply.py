@@ -23,6 +23,7 @@ def verify_safe_apply(call, get, login, vsctl, units, manager_db, web_db,
     suffix = uuid.uuid4().hex[:7]
     bridge, port, peer, namespace = 'bs' + suffix, 'ps' + suffix, 'cs' + suffix, 'safe-' + suffix
     checkpoint_port = 'cp' + suffix
+    restored_port = 'rp' + suffix
     network = f'198.18.{20 + int(suffix[:2], 16) % 200}'
     host_ip, client_ip = network + '.1', network + '.2'
     notes, metrics = [], {}
@@ -87,7 +88,7 @@ def verify_safe_apply(call, get, login, vsctl, units, manager_db, web_db,
         assert code == expected, (code, result)
         return body
 
-    def confirmed_vlan_checkpoint(target):
+    def confirmed_vlan_checkpoint(target, restore_target):
         assert target['kind'] == 'single' and not target['local_port']
         ref, = target['interface_refs']
         member = get('/interfaces/' + ref['id'])
@@ -106,6 +107,20 @@ def verify_safe_apply(call, get, login, vsctl, units, manager_db, web_db,
         confirmed = get('/transactions/' + txn)
         assert confirmed['safe_apply'] == 'confirmed' and confirmed['instance_generation'] == generation
         assert int(vsctl('get', 'Port', checkpoint_port, 'tag')) == 27
+        assert call('/checkpoints', anonymous=True)[0] == 401
+        checkpoint_list = get('/checkpoints?limit=1')
+        assert checkpoint_list['snapshot_id'] == txn and checkpoint_list['instance_generation'] == generation
+        assert checkpoint_list['next_cursor'] is None and not checkpoint_list['truncated']
+        listed, = checkpoint_list['items']
+        checkpoint = get('/checkpoints/' + txn)
+        assert checkpoint == listed
+        assert set(checkpoint) == {'id', 'resource_kind', 'state', 'sequence', 'instance_generation', 'allowed_actions',
+                                   'sha256', 'scope', 'source', 'port_ref', 'interface_ref'}
+        assert (checkpoint['id'], checkpoint['state'], checkpoint['scope'], checkpoint['allowed_actions']) == (
+            txn, 'confirmed', 'standalone-internal', [])
+        assert checkpoint['port_ref'] == {'kind': 'port', 'id': target['management_id']}
+        assert checkpoint['interface_ref'] == {'kind': 'interface', 'id': member['management_id']}
+        assert call('/checkpoints/' + str(uuid.uuid4()))[0] == 404
         eventually(client_connected)
         native_before = vsctl('--format=json', '--columns=_uuid,interfaces,vlan_mode,tag,trunks,external_ids',
                               'list', 'Port', checkpoint_port)
@@ -128,6 +143,7 @@ def verify_safe_apply(call, get, login, vsctl, units, manager_db, web_db,
         with manager_db.open('rb') as image:
             database_sha256 = hashlib.file_digest(image, 'sha256').hexdigest()
         published = json.loads(run(*publish).stdout)
+        assert published['sha256'] == checkpoint['sha256']
         manifest, recovery = published['manifest'], published['recovery']
         assert manifest['transaction_id'] == txn and manifest['instance_generation'] == generation
         assert manifest['evidence_scope'] == 'confirmed-manager-transaction' and manifest['confirmed_at']
@@ -159,9 +175,54 @@ def verify_safe_apply(call, get, login, vsctl, units, manager_db, web_db,
         eventually(ready)
         assert get('/transactions/' + txn)['safe_apply'] == 'confirmed'
         eventually(client_connected)
+        restored_ref, = restore_target['interface_refs']
+        assert restored_ref != checkpoint['interface_ref']
+        assert restore_target['instance_generation'] == generation
+        assert get('/interfaces/' + restored_ref['id'])['name'] == restored_port
+        restore_read = ('--format=json', '--columns=_uuid,interfaces,vlan_mode,tag,trunks,external_ids',
+                        'list', 'Port', restored_port)
+        restore_native_before = vsctl(*restore_read)
+        assert int(vsctl('get', 'Port', restored_port, 'tag')) == 10
+        assert vsctl('get', 'Open_vSwitch', '.', 'next_cfg') == next_cfg_before
+        draft = get('/candidate')
+        assert not draft['intents']
+        epochs = get('/session')['request_epochs']
+        headers = {'If-Match': '"' + draft['revision'] + '"', 'X-OVS-Request-Epoch': epochs['workspace']}
+        path = '/checkpoints/restore-to-candidate'
+        body = {'request_id': request_id(), 'checkpoint_id': txn, 'checkpoint_sha256': checkpoint['sha256'],
+                'expected_generation': generation, 'mapping': {'source_id': target['management_id'],
+                'destination_id': restore_target['management_id'], 'destination_member_id': restored_ref['id']}}
+        for rejected, reason in (({**body, 'checkpoint_sha256': '0' * 64}, 'CHECKPOINT_REVIEW_CHANGED'),
+                                 ({**body, 'checkpoint_id': str(uuid.uuid4())}, 'CHECKPOINT_REVIEW_CHANGED'),
+                                 ({**body, 'mapping': {**body['mapping'], 'destination_member_id': ref['id']}},
+                                  'CONFIG_DESTINATION_MEMBER_CHANGED')):
+            rejected['request_id'] = request_id()
+            code, problem, _ = call(path, 'POST', rejected, extra_headers=headers)
+            assert code == 409 and problem['code'] == reason and problem['command_effect'] == 'not-started', (code, problem)
+            unchanged = get('/candidate')
+            assert (unchanged['id'], unchanged['revision'], unchanged['intents']) == (draft['id'], draft['revision'], [])
+        code, restored, _ = call(path, 'POST', body, extra_headers=headers)
+        assert code == 200 and restored['id'] == draft['id'] and restored['revision'] != draft['revision'], (code, restored)
+        intent, = restored['intents']
+        assert intent['operation'] == 'port.vlan.set'
+        assert intent['object'] == {**{key: restore_target[key] for key in keys}, 'table': 'Port'}
+        assert intent['before']['tag'] == 10 and intent['value']['tag'] == 27, intent
+        code, replay, response_headers = call(path, 'POST', body, extra_headers=headers)
+        assert code == 200 and replay == restored and response_headers['Idempotency-Replayed'] == 'true'
+        receipt = get('/requests/' + body['request_id'] + '?epoch=' + epochs['workspace'])
+        assert receipt['resource_ref'] == {'kind': 'candidate', 'id': draft['id']}
+        code, accepted, _ = call('/validations', 'POST', {'request_id': request_id(),
+                                 'candidate_id': restored['id'], 'candidate_revision': restored['revision']})
+        assert code == 202, (code, accepted)
+        validation = get('/validations/' + accepted['resource_ref']['id'])
+        assert validation['usable'], validation
+        assert vsctl(*restore_read) == restore_native_before
+        assert vsctl('get', 'Open_vSwitch', '.', 'next_cfg') == next_cfg_before
         return {'transaction_id': txn, 'generation': generation, 'port_id': target['management_id'],
                 'interface_id': member['management_id'], 'sha256': published['sha256'],
-                'manager_lock_rejected': True, 'verified_without_source': True, 'native_tag': 27}
+                'manager_lock_rejected': True, 'verified_without_source': True, 'native_tag': 27,
+                'restore_candidate': restored['id'], 'restore_destination': restore_target['management_id'],
+                'restore_validation': validation['id'], 'restore_replay': True, 'restore_native_unchanged': True}
 
     try:
         # Failure is a failed VM acceptance, not a skip or a dummy fallback.
@@ -189,12 +250,13 @@ def verify_safe_apply(call, get, login, vsctl, units, manager_db, web_db,
         original = next(p for p in get('/ports?filter=inv-p1')['items'] if p['name'] == 'inv-p1')
         ids = ','.join((original['management_id'], by_name[port]['management_id']))
         if checkpoint_binary is not None:
-            vsctl('add-port', bridge, checkpoint_port, '--', 'set', 'Interface', checkpoint_port, 'type=internal',
-                  '--', 'set', 'Port', checkpoint_port, 'vlan_mode=access', 'tag=10',
-                  'external_ids:checkpoint-sentinel=preserve')
-            checkpoint_target = eventually(lambda: next(
-                (p for p in get('/ports?filter=' + checkpoint_port)['items'] if p['name'] == checkpoint_port), None))
-            ids += ',' + checkpoint_target['management_id']
+            def checkpoint_fixture_port(name):
+                vsctl('add-port', bridge, name, '--', 'set', 'Interface', name, 'type=internal',
+                      '--', 'set', 'Port', name, 'vlan_mode=access', 'tag=10', 'external_ids:checkpoint-sentinel=preserve')
+                return eventually(lambda: next((p for p in get('/ports?filter=' + name)['items'] if p['name'] == name), None))
+            checkpoint_target = checkpoint_fixture_port(checkpoint_port)
+            restore_target = checkpoint_fixture_port(restored_port)
+            ids += ',' + checkpoint_target['management_id'] + ',' + restore_target['management_id']
         unit_path = Path('/etc/systemd/system') / units['mgrd']
         text = re.sub(r'--local-vlan-ports=\S+', '--local-vlan-ports=' + ids, original_unit)
         text = text.replace('--database=${MANAGER_DATABASE}', '--database=${MANAGER_DATABASE}' +
@@ -234,8 +296,8 @@ def verify_safe_apply(call, get, login, vsctl, units, manager_db, web_db,
             return exercise(metrics)
 
         if checkpoint_binary is not None:
-            metrics['native_vlan_checkpoint'] = confirmed_vlan_checkpoint(checkpoint_target)
-            notes.append('kernel OVS access VLAN confirmed through Safe Apply, owner-locked checkpoint published offline and verified without the Manager database')
+            metrics['native_vlan_checkpoint'] = confirmed_vlan_checkpoint(checkpoint_target, restore_target)
+            notes.append('kernel OVS access VLAN confirmed through Safe Apply, owner-locked checkpoint verified offline, and reviewed restore saved as a Candidate without changing native rows')
 
         normal, original_request = stage('inv-p1', 40)
         current = awaiting(normal)

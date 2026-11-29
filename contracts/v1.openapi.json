@@ -15875,7 +15875,7 @@
         "summary": "listCheckpoints",
         "x-capability": "recovery.read",
         "x-service-issue": 48,
-        "x-service-state": "service-pending",
+        "x-service-state": "implemented",
         "x-resource-kind": "checkpoint",
         "parameters": [
           {
@@ -16289,7 +16289,7 @@
         "summary": "readCheckpoint",
         "x-capability": "recovery.read",
         "x-service-issue": 48,
-        "x-service-state": "service-pending",
+        "x-service-state": "implemented",
         "x-resource-kind": "checkpoint",
         "parameters": [
           {
@@ -25409,6 +25409,228 @@
           }
         },
         "description": "Stages a reviewed Port VLAN Merge or Exact Restore on the current Candidate revision. Merge preserves omitted fields. Exact Restore requires explicit mode, tag and trunks and a current Port and member ID for every destination. Both require Candidate review and validation before any native write."
+      }
+    },
+    "/checkpoints/restore-to-candidate": {
+      "post": {
+        "operationId": "restoreVLANCheckpointToCandidate",
+        "summary": "restoreVLANCheckpointToCandidate",
+        "x-capability": "configuration.import",
+        "x-service-issue": 48,
+        "x-service-state": "implemented",
+        "x-resource-kind": "",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RequestId"
+            }
+          },
+          {
+            "name": "X-OVS-Request-Epoch",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          },
+          {
+            "name": "X-OVS-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 132
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authoritative representation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Candidate"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-request-domain": "workspace",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VLANCheckpointRestoreCommand"
+              }
+            }
+          }
+        },
+        "description": "Stages an exact access VLAN intent from the caller’s current verified checkpoint. Requires the reviewed checkpoint ID and SHA-256, current generation, and explicit source Port, destination Port and destination member IDs. The response is a Candidate draft and requires a separate validation and Safe Apply to change native configuration."
       }
     },
     "/health/debug": {
@@ -44406,6 +44628,54 @@
           "document_base64",
           "expected_generation",
           "mappings"
+        ],
+        "additionalProperties": false
+      },
+      "VLANCheckpointRestoreCommand": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "$ref": "#/components/schemas/RequestId"
+          },
+          "checkpoint_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "checkpoint_sha256": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "expected_generation": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "mapping": {
+            "type": "object",
+            "properties": {
+              "source_id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "destination_id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "destination_member_id": {
+                "$ref": "#/components/schemas/Id"
+              }
+            },
+            "required": [
+              "source_id",
+              "destination_id",
+              "destination_member_id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "request_id",
+          "checkpoint_id",
+          "checkpoint_sha256",
+          "expected_generation",
+          "mapping"
         ],
         "additionalProperties": false
       },

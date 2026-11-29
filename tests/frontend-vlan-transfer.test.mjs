@@ -55,14 +55,22 @@ await test('VLAN export validates exact generation, Port scope and bytes, and lo
   }
 });
 
-await test('VLAN mappings preserve original IDs in generation and require complete unique reviewed destinations across generations', () => {
+await test('VLAN mappings require unique reviewed Ports and members across generations', () => {
   assert.deepEqual(vlanTransferMappings(document, generation, false, {}), []);
   assert.equal(vlanTransferMappings(document, next, false, {}), null);
   const target = { id: dest, name: 'fixture-target', member: id(19), generation: next };
   assert.equal(vlanTransferMappings(document, next, true, { [source]: target }), null);
   assert.equal(vlanTransferMappings(document, next, true, { [source]: target, [other]: target }), null);
   assert.equal(vlanTransferMappings(document, generation, true, { [source]: target, [other]: { ...target, id: other } }), null);
-  assert.deepEqual(vlanTransferMappings(document, next, true, { [source]: target, [other]: { ...target, id: other } }), [
+  assert.equal(vlanTransferMappings(document, next, true, { [source]: target, [other]: { ...target, id: other } }), null);
+  const another = { ...target, id: other, member: id(20) };
+  assert.deepEqual(vlanTransferMappings(document, next, true, { [source]: target, [other]: another }), [
+    { source_id: source, destination_id: dest, destination_member_id: id(19) },
+    { source_id: other, destination_id: other, destination_member_id: id(20) },
+  ]);
+  assert.deepEqual(vlanTransferMappings(document, generation, true, {
+    [source]: { ...target, generation }, [other]: { ...another, generation },
+  }), [
     { source_id: source, destination_id: dest }, { source_id: other, destination_id: other },
   ]);
 });

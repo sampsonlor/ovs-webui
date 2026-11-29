@@ -2601,6 +2601,13 @@ type VLANConfigurationImportCommand struct {
 	Mode               string                       `json:"mode,omitempty"`
 	Mappings           []map[string]json.RawMessage `json:"mappings"`
 }
+type VLANCheckpointRestoreCommand struct {
+	RequestId          RequestId                  `json:"request_id"`
+	CheckpointId       Id                         `json:"checkpoint_id"`
+	CheckpointSha256   string                     `json:"checkpoint_sha256"`
+	ExpectedGeneration Id                         `json:"expected_generation"`
+	Mapping            map[string]json.RawMessage `json:"mapping"`
+}
 type BridgePage struct {
 	SnapshotId         Id                         `json:"snapshot_id"`
 	InstanceGeneration json.RawMessage            `json:"instance_generation"`
