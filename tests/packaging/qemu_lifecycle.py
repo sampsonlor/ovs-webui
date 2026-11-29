@@ -88,6 +88,7 @@ GUEST_EXERCISE_STAGES = (
     "schema-prior-probe-exec-denied", "schema-prior-probe-timeout", "schema-prior-probe-refusal-verified",
     "schema-prior-probe-bytes-unchanged", "schema-prior-pair-unchanged", "schema-forwarding-witness-clean",
     "alma-ovs-collect-started", "alma-ovs-live-witness-verified", "alma-ovs-vendor-masks-verified",
+    "upload-opened", "upload-stream-complete", "upload-verified",
 )
 GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
                        for stage in (*GUEST_FIXTURE_STAGES, *GUEST_EXERCISE_STAGES,
@@ -360,14 +361,17 @@ path, checksum, maximum = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
 os.umask(0o077)
 total, sha = 0, hashlib.sha256()
 with path.open('xb') as output:
+    print('package fixture stage: upload-opened', file=sys.stderr, flush=True)
     while block := sys.stdin.buffer.read(1 << 20):
         total += len(block)
         if total > maximum:
             raise RuntimeError('guest artifact exceeds its limit')
         output.write(block)
         sha.update(block)
+print('package fixture stage: upload-stream-complete', file=sys.stderr, flush=True)
 if total == 0 or sha.hexdigest() != checksum:
     raise RuntimeError('guest artifact digest differs')
+print('package fixture stage: upload-verified', file=sys.stderr, flush=True)
 """
 
 
@@ -530,7 +534,7 @@ APT_STATUS_MARKER = re.compile(rb"package fixture apt status: (-?[0-9]{1,3})")
 APT_ERROR_MARKER = re.compile(rb"package fixture apt error: ([A-Za-z0-9 .,:;()!?=+_%\-\[\]]{1,160})")
 
 
-def guest_failure(action, stderr, *, transport_timeout=False):
+def guest_failure(action, stderr, *, transport_timeout=False, exit_status=None):
     stderr = stderr or b""
     tail = stderr[-(16 << 10):]
     if len(tail) < len(stderr):
@@ -540,6 +544,12 @@ def guest_failure(action, stderr, *, transport_timeout=False):
     detail = f"last stage: {stage}"
     if transport_timeout:
         detail += ", deadline: host-ssh-command"
+    if action == "upload-input":
+        if exit_status is not None:
+            detail += f", exit: {exit_status}"
+        phase = ssh_readiness_phase(stderr)
+        if phase >= 0:
+            detail += ", ssh-progress: " + SSH_READINESS_PHASES[phase][0]
     if action == "exercise" and stage.startswith("prior-apt-"):
         status = next((match for line in lines if (match := APT_STATUS_MARKER.fullmatch(line))), None)
         if status is not None and 0 < abs(int(status[1])) <= 255:
@@ -561,11 +571,15 @@ def guest(work, port, args, *, action=None, timeout=30, stdin=None, check=True, 
     except (OSError, subprocess.TimeoutExpired) as error:
         if not check and action is None:
             raise
-        transport_timeout = action == "exercise" and isinstance(error, subprocess.TimeoutExpired)
+        transport_timeout = action in {"exercise", "upload-input"} and isinstance(error, subprocess.TimeoutExpired)
         raise RuntimeError(guest_failure(action or "remote-command", getattr(error, "stderr", None),
                                          transport_timeout=transport_timeout)) from None
+    finally:
+        if isinstance(port, SerialEndpoint):
+            # Leave the port disconnected long enough for the guest relay to reset between sessions.
+            time.sleep(0.75)
     if check and result.returncode != 0:
-        raise RuntimeError(guest_failure(action or "remote-command", result.stderr))
+        raise RuntimeError(guest_failure(action or "remote-command", result.stderr, exit_status=result.returncode))
     require(len(result.stdout) < 128 << 10, "guest report exceeds its limit")
     return result
 
@@ -734,9 +748,22 @@ def upload(work, port, interpreter, source, target, maximum, checksum=None):
     if checksum is None:
         require(source.stat().st_size <= maximum, "local harness file exceeds its limit")
         checksum = hashlib.sha256(source.read_bytes()).hexdigest()
+    serial = isinstance(port, SerialEndpoint)
+    timeout = 360 if serial and source.stat().st_size >= 1 << 20 else 180
     with source.open("rb") as stream:
-        guest(work, port, [interpreter, "-I", "-B", "-c", GUEST_PUT, target, checksum, str(maximum)],
-              action="upload-input", stdin=stream, timeout=180)
+        try:
+            guest(work, port, [interpreter, "-I", "-B", "-c", GUEST_PUT, target, checksum, str(maximum)],
+                  action="upload-input", stdin=stream, timeout=timeout, readiness=serial)
+        except RuntimeError as error:
+            if target.startswith(GUEST_ROOT + "/launcher/"):
+                role = "fixture-code"
+            elif target.startswith(GUEST_ROOT + "/artifacts/prior."):
+                role = "prior-package"
+            elif target.startswith(GUEST_ROOT + "/artifacts/candidate."):
+                role = "candidate-package"
+            else:
+                role = "fixture-assets"
+            raise RuntimeError(f"{error} (input role: {role})") from None
 
 
 def prepare_offline_inputs(work, args):

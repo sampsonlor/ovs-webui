@@ -87,6 +87,7 @@ class SerialSSHTests(unittest.TestCase):
         endpoint = Mock()
         endpoint.poll.side_effect = [[(11, 4)], [(11, 16)]]
         runner_process = Mock(DEVNULL=-3, SubprocessError=RuntimeError)
+        runner_process.run.return_value = SimpleNamespace(returncode=0)
         with patch.dict(helper, {
                 "os": guest,
                 "emit_console": Mock(),

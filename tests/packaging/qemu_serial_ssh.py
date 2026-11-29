@@ -62,7 +62,7 @@ def connected_port(expected_pid):
             raise
         except OSError:
             peer.close()
-            time.sleep(max(0, min(0.1, deadline - time.monotonic())))
+            time.sleep(max(0, min(0.35, deadline - time.monotonic())))
     raise ConnectionError("private serial transport unavailable")
 
 
@@ -121,9 +121,11 @@ def serve_serial_guest(nonce):
                     if os.write(fd, SERIAL_READY) != len(SERIAL_READY):
                         return
                     try:
-                        subprocess.run([SERIAL_NETCAT, "-n", "-q", "0", "-w", "920", "127.0.0.1", "22"],
+                        completed = subprocess.run([SERIAL_NETCAT, "-n", "-q", "0", "-w", "920", "127.0.0.1", "22"],
                                        stdin=fd, stdout=fd, stderr=subprocess.DEVNULL, timeout=925,
                                        env={{"PATH": "/usr/bin:/bin", "LC_ALL": "C"}})
+                        if completed.returncode:
+                            emit_console(b"package fixture console: serial-relay-session-failed")
                     except (OSError, subprocess.SubprocessError):
                         emit_console(b"package fixture console: serial-relay-session-failed")
                     while time.monotonic() < deadline:

@@ -69,6 +69,18 @@ class QEMULifecycleTests(unittest.TestCase):
         self.assertEqual(str(error.exception), "guest action exercise failed (last stage: schema-prior-probe-ready, "
                          "deadline: host-ssh-command)")
 
+    def test_serial_upload_identifies_stage_and_enforces_disconnect_interval(self):
+        raw = (b'Authenticated to fixture using "publickey".\n'
+               b'debug1: Sending command: private-path\npackage fixture stage: upload-opened\n')
+        port = runner.SerialEndpoint(22222, 1234)
+        with (patch.object(runner, "command", side_effect=subprocess.TimeoutExpired(["ssh"], 180, stderr=raw)),
+              patch.object(runner.time, "sleep") as wait):
+            with self.assertRaises(RuntimeError) as error:
+                runner.guest(Path("work"), port, ["private-path"], action="upload-input")
+        self.assertEqual(str(error.exception), "guest action upload-input failed (last stage: upload-opened, "
+                         "deadline: host-ssh-command, ssh-progress: remote-command-request)")
+        wait.assert_called_once_with(0.75)
+
     def test_readiness_categories_only_report_complete_allowlisted_information(self):
         prefix = b"package fixture readiness: root-user\n"
         later = b"package fixture readiness: guest-os-release\n"
