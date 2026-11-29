@@ -1,5 +1,7 @@
 #!/bin/bash
-set -euo pipefail
+set -Eeuo pipefail
+stage=runner-and-namespace
+trap 'printf "paired startup fixture failed at %s\n" "$stage" >&2' ERR
 
 test "$#" -eq 3
 test "${GITHUB_ACTIONS:-}" = true
@@ -11,12 +13,14 @@ test "$(readlink /proc/self/ns/net)" != "$(readlink /proc/1/ns/net)"
 binary_dir=$1
 web_uid=$2
 web_gid=$3
+stage=reviewed-daemon-binaries
 [[ "$binary_dir" = /* && "$web_uid" =~ ^[1-9][0-9]*$ && "$web_gid" =~ ^[1-9][0-9]*$ ]]
 test -x "$binary_dir/ovs-mgrd"
 test -x "$binary_dir/ovs-webd"
 
 # The private mount and network namespaces were checked before creating
 # the canonical names. Both exist only for the lifetime of this fixture.
+stage=private-state-mount
 mount -t tmpfs -o nodev,nosuid,noexec,mode=0755,size=32m paired-restore-fixture /var/lib
 test "$(findmnt --noheadings --output SOURCE,FSTYPE --mountpoint /var/lib | xargs)" = 'paired-restore-fixture tmpfs'
 state=/var/lib/ovs-webui
@@ -42,12 +46,15 @@ require_blocked() {
   ' >/dev/null
 }
 
+stage=manager-refusal
 require_blocked ovs-mgrd "$binary_dir/ovs-mgrd" --database="$state/manager/manager.db" \
   --webd-uid="$web_uid" --webd-gid="$web_gid" --socket=/var/lib/fixture-mgrd.sock
+stage=web-refusal
 require_blocked ovs-webd setpriv --reuid "$web_uid" --regid "$web_gid" --clear-groups -- \
   "$binary_dir/ovs-webd" --database="$state/web/web.db"
 
 # A pending restore must block both binaries before any database or lock is opened.
+stage=preserved-marker-and-state
 test "$(find /var/lib -mindepth 1 -printf '%P\n' | LC_ALL=C sort)" = "$(printf '%s\n' \
   ovs-webui ovs-webui/manager ovs-webui/restore-install.pending ovs-webui/web)"
 test "$initial" = "$(sha256sum "$marker" | cut -d ' ' -f 1)"
