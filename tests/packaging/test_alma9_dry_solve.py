@@ -119,6 +119,43 @@ class AlmaDrySolveTests(unittest.TestCase):
         self.base.resolve.return_value = True
         self.base.transaction = SimpleNamespace(install_set=self.selected, remove_set=())
 
+    def test_rpmdb_c_locale_failure_reports_only_effective_path_class(self):
+        private = "/run/private/rpmdb"
+        for message, category in (
+            (b"error: can't create transaction lock on /var/lib/rpm/.rpm.lock (Permission denied)\n", "default-lock"),
+            (b"error: can't create transaction lock on /usr/lib/sysimage/rpm/.rpm.lock (Permission denied)\n", "default-lock"),
+            (b"error: can't create transaction lock on /run/private/rpmdb/.rpm.lock (Permission denied)\n", "private-lock"),
+            (b"error: can't create transaction lock on /private/another/.rpm.lock (Permission denied)\n", "transaction-lock"),
+            (b"error: Unable to open sqlite database /private/rpmdb.sqlite: unable to open database file\n", "sqlite-open"),
+            (b"error: sqlite failure: INSERT INTO /private/foo: database is locked\n", "sqlite-locked"),
+            (b"error: sqlite failure: /private/foo: disk I/O error\n", "sqlite-write"),
+            (b"error: rpmdb: --other: unknown option\n", "options"),
+            (b"error: hdr blob(2): BAD, read returned 1\n", "headers"),
+            (b"error: /private/file: Permission denied\n", "privilege"),
+            (b"error: /private/file: Permission denied\n" + b"x" * solve.MAX_DIAGNOSTIC_TAIL, "unclassified"),
+        ):
+            with self.subTest(category=category):
+                self.assertEqual(solve.rpmdb_failure_category(message, private), category)
+
+    def test_native_rpm_child_errors_map_to_reviewed_marks_without_emitting_stderr(self):
+        command = ["/usr/bin/rpmdb", "--dbpath", "/run/private/rpmdb", "--importdb"]
+        failures = (
+            (subprocess.TimeoutExpired(command, 180, stderr=b"private"), "timeout"),
+            (subprocess.CalledProcessError(-9, command, stderr=b"private"), "signal"),
+            (subprocess.CalledProcessError(1, command, stderr=b"private"), "unclassified"),
+            (PermissionError("/private/path"), "launch"),
+        )
+        for error, category in failures:
+            with self.subTest(category=category), patch.object(solve.subprocess, "run", side_effect=error) as run, \
+                    patch.object(solve, "report_stage") as marker:
+                with self.assertRaises(type(error)):
+                    solve.private_native_rpm(command, input=b"test header", timeout=180)
+                marker.assert_called_once_with(f"rpmdb-import-{category}")
+                self.assertEqual(run.call_args.kwargs["env"]["LC_ALL"], "C")
+                stderr = f"alma dry solve stage: rpmdb-import-{category}\n".encode("ascii")
+                result = subprocess.CompletedProcess([], 1, b"", stderr)
+                self.assertEqual(solve.guest_solver_failure(result), f"native-solver-rpmdb-import-{category}-unavailable")
+
     def test_native_solver_failure_retains_only_latest_fixed_stage_or_decision(self):
         denied = b"alma dry solve stage: guest-privilege\npermission denied /run/private-input\n"
         replay = denied + b"alma dry solve stage: rpmdb-replay\nunknown input /run/private-db\n"

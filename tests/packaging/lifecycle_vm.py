@@ -61,6 +61,13 @@ EXERCISE_PREFLIGHT_STAGES = frozenset({
     "exercise-runtime-directory-verified", "exercise-db-socket-verified",
     "exercise-control-socket-verified", "exercise-management-socket-verified",
     "exercise-database-file-verified",
+    "prior-report-ready", "prior-install-started",
+    "prior-package-change-completed", "prior-unit-reload-completed",
+    "prior-installed-files-verified", "prior-installed-versions-verified",
+    "prior-application-state-absent", "prior-services-disabled", "prior-forwarding-witness-clean",
+    "prior-apt-removal-disabled", "prior-apt-lock-unavailable", "prior-apt-dependency-error",
+    "prior-apt-local-access-error", "prior-apt-dpkg-error", "prior-apt-archives-unavailable",
+    "prior-apt-timeout", "prior-apt-exec-error", "prior-apt-failed",
 })
 
 
@@ -314,15 +321,53 @@ def watch_forwarding():
     require(not worker.is_alive() and report["samples"] > 0 and not report["errors"], "forwarding witness failed")
 
 
-def installed_package(package):
+def installed_package(package, *, progress=None):
+    progress = progress or (lambda _stage: None)
     for name, content in package["files"].items():
         require(file_identity(Path("/") / name) == [0, 0, FILES[name], digest(content)], f"installed file differs: {name}")
+    progress("prior-installed-files-verified")
     for daemon in DAEMONS:
         require(output(Path("/usr/libexec") / daemon, "-version") == f"{package['version']}+{package['commit']}",
                 f"wrong installed release binary {daemon}")
+    progress("prior-installed-versions-verified")
 
 
-def package_change(kind, action, package):
+def apt_failure_stage(stderr):
+    errors = [line for line in stderr[-(64 << 10):].lower().splitlines() if line.startswith((b"e:", b"dpkg:"))]
+    signatures = (
+        ("prior-apt-removal-disabled", (b"packages need to be removed but remove is disabled",)),
+        ("prior-apt-lock-unavailable", (b"could not get lock", b"unable to acquire the dpkg frontend lock",
+                                       b"unable to lock directory")),
+        ("prior-apt-dependency-error", (b"unmet dependencies", b"held broken packages", b"dependency problems")),
+        ("prior-apt-local-access-error", (b"permission denied", b"unsupported file", b"could not open file")),
+        ("prior-apt-dpkg-error", (b"sub-process /usr/bin/dpkg returned an error code", b"error processing archive")),
+        ("prior-apt-archives-unavailable", (b"unable to fetch some archives",)),
+    )
+    for stage, phrases in signatures:
+        if any(phrase in line for line in errors for phrase in phrases):
+            return stage
+    return "prior-apt-failed"
+
+
+def apt_package_change(args, progress):
+    if progress is None:
+        run(*args, timeout=180)
+        return
+    try:
+        result = run(*args, timeout=180, check=False)
+    except subprocess.TimeoutExpired:
+        progress("prior-apt-timeout")
+        raise
+    except OSError:
+        progress("prior-apt-exec-error")
+        raise
+    if result.returncode != 0:
+        progress(apt_failure_stage(result.stderr))
+        raise RuntimeError(f"apt-get failed with status {result.returncode}")
+
+
+def package_change(kind, action, package, *, progress=None):
+    stage = progress or (lambda _stage: None)
     if kind == "deb":
         args = ["apt-get", "-y", "--no-download", "--no-install-recommends"]
         if action == "remove":
@@ -332,7 +377,7 @@ def package_change(kind, action, package):
             if action == "upgrade":
                 args.append("--only-upgrade")
             args.extend(["install", package["path"]])
-        run(*args, timeout=180)
+        apt_package_change(args, progress)
     elif kind == "rpm":
         args = ["dnf", "-y", "--noplugins", "--disablerepo=*", "--setopt=clean_requirements_on_remove=False"]
         run(*args, action, NAME if action == "remove" else package["path"], timeout=180)
@@ -353,7 +398,9 @@ def package_change(kind, action, package):
                 temporary.replace(target)
             finally:
                 temporary.unlink(missing_ok=True)
+    stage("prior-package-change-completed")
     run("systemctl", "daemon-reload")
+    stage("prior-unit-reload-completed")
 
 
 def configuration_files():
@@ -615,6 +662,19 @@ def require_clean_application(state):
                 "application unit or override already present")
 
 
+def install_prior(kind, prior):
+    exercise_stage("prior-install-started")
+    package_change(kind, "install", prior, progress=exercise_stage)
+    installed_package(prior, progress=exercise_stage)
+    require(not CONFIG.exists() and not DATABASES.exists(), "package created mutable app state")
+    require(run("getent", "passwd", ACCOUNT, check=False).returncode != 0, "package created application account")
+    exercise_stage("prior-application-state-absent")
+    require(all(run("systemctl", "is-active", unit, check=False).returncode != 0 and
+                run("systemctl", "is-enabled", unit, check=False).stdout.strip() == b"disabled" for unit in UNITS),
+            "package started or enabled application services")
+    exercise_stage("prior-services-disabled")
+
+
 def exercise(args, arch, host):
     import pwd
 
@@ -638,21 +698,19 @@ def exercise(args, arch, host):
               "candidate_file": candidate["path"].name, "boot_id_before": BOOT_ID.read_text().strip(),
               "ovs_config_sha256": config, "ovs_processes": processes,
               "ovs_version": output("ovs-vswitchd", "--version").splitlines()[0], "stages": []}
+    exercise_stage("prior-report-ready")
 
     def checkpoint(stage, witness):
-        require(not witness["errors"] and ovs_config() == config and ovs_identity() == processes, "package lifecycle altered OVS")
+        require(not witness["errors"], "package lifecycle altered OVS")
+        if stage == "prior-installed":
+            exercise_stage("prior-forwarding-witness-clean")
+        require(ovs_config() == config and ovs_identity() == processes, "package lifecycle altered OVS")
         report["stages"].append(stage)
         print(f"package fixture stage: {stage}", file=sys.stderr, flush=True)
 
     state.mkdir(mode=0o700)
     with watch_forwarding() as witness:
-        package_change(kind, "install", prior)
-        installed_package(prior)
-        require(not CONFIG.exists() and not DATABASES.exists(), "package created mutable app state")
-        require(run("getent", "passwd", ACCOUNT, check=False).returncode != 0, "package created application account")
-        require(all(run("systemctl", "is-active", unit, check=False).returncode != 0 and
-                    run("systemctl", "is-enabled", unit, check=False).stdout.strip() == b"disabled" for unit in UNITS),
-                "package started or enabled application services")
+        install_prior(kind, prior)
         checkpoint("prior-installed", witness)
 
         password = configure_application()

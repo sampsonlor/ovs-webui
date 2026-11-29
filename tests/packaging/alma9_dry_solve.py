@@ -28,9 +28,22 @@ MAX_SELECTION = 512 << 20
 GUEST_PYTHON = "/usr/bin/python3"
 GUEST_ACCOUNT = "nobody"
 MAX_DIAGNOSTIC_TAIL = 16 << 10
+RPMDB_OPERATIONS = {"--importdb": "import", "--exportdb": "export"}
+RPMDB_NATIVE_ERRORS = (
+    ("sqlite-open", (b"unable to open sqlite database", b"cannot open packages database in")),
+    ("sqlite-locked", (b"database is locked", b"database table is locked")),
+    ("sqlite-write", (b"attempt to write a readonly database", b"disk i/o error", b"database or disk is full")),
+    ("sqlite-failure", (b"sqlite failure:",)),
+    ("privilege", (b"permission denied", b"operation not permitted", b"unable to change root directory")),
+    ("options", (b"unknown option", b"unrecognized option", b"arguments to --dbpath must begin", b"only one major mode")),
+    ("headers", (b"hdr blob", b"error reading header", b"header read failed")),
+)
+RPMDB_NATIVE_REASONS = ("timeout", "launch", "signal", "default-lock", "private-lock", "transaction-lock", "unclassified",
+                        *(reason for reason, _ in RPMDB_NATIVE_ERRORS))
 SOLVER_STAGES = ("guest-privilege", "code-bootstrap", "native-environment", "stock-evidence", "metadata-evidence",
                  "native-bindings", "rpmdb-path", "rpmdb-replay", *rpmdb.REPLAY_STAGES, "dnf-configuration", "dnf-repository-load",
-                 "dnf-system-sack", "dnf-reviewed-targets", "dnf-resolve", "dnf-selection", "native-receipt")
+                 "dnf-system-sack", "dnf-reviewed-targets", "dnf-resolve", "dnf-selection", "native-receipt",
+                 *(f"rpmdb-{action}-{reason}" for action in RPMDB_OPERATIONS.values() for reason in RPMDB_NATIVE_REASONS))
 SOLVER_MARKERS = {f"alma dry solve stage: {stage}".encode("ascii"): f"native-solver-{stage}-unavailable"
                   for stage in SOLVER_STAGES}
 SOLVER_DECISIONS = {
@@ -292,8 +305,43 @@ def resolve_only(base, arch, work, install_root, repository_root, installed_keys
     return output
 
 
+def rpmdb_failure_category(stderr, database):
+    stderr = stderr or b""
+    tail = stderr[-MAX_DIAGNOSTIC_TAIL:]
+    if len(tail) < len(stderr):
+        tail = tail.partition(b"\n")[2]
+    # RPM 4.16 emits the effective lock path in this C-locale error. Compare it
+    # only in memory and report a fixed path class even for unknown locations.
+    marker = b"can't create transaction lock on "
+    private_lock = os.fsencode(database + "/.rpm.lock")
+    default_locks = (b"/var/lib/rpm/.rpm.lock", b"/usr/lib/sysimage/rpm/.rpm.lock")
+    for line in reversed(tail.splitlines()):
+        prefix, found, lock = line.partition(marker)
+        if found and prefix in (b"", b"error: "):
+            if lock.startswith(private_lock + b" ("):
+                return "private-lock"
+            if any(lock.startswith(path + b" (") for path in default_locks):
+                return "default-lock"
+            return "transaction-lock"
+    tail = tail.lower()
+    return next((reason for reason, markers in RPMDB_NATIVE_ERRORS if any(marker in tail for marker in markers)), "unclassified")
+
+
 def private_native_rpm(command, **options):
-    return subprocess.run(command, capture_output=True, check=True, env={**os.environ, "LC_ALL": "C"}, **options)
+    action = RPMDB_OPERATIONS[command[-1]]
+    try:
+        return subprocess.run(command, capture_output=True, check=True, env={**os.environ, "LC_ALL": "C"}, **options)
+    except subprocess.TimeoutExpired:
+        report_stage(f"rpmdb-{action}-timeout")
+        raise
+    except subprocess.CalledProcessError as error:
+        database = command[command.index("--dbpath") + 1]
+        reason = "signal" if error.returncode < 0 else rpmdb_failure_category(error.stderr, database)
+        report_stage(f"rpmdb-{action}-{reason}")
+        raise
+    except OSError:
+        report_stage(f"rpmdb-{action}-launch")
+        raise
 
 
 def main():

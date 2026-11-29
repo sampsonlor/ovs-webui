@@ -43,6 +43,41 @@ class QEMULifecycleTests(unittest.TestCase):
             (work / "serial.log").write_bytes(b"Linux version 6.12\n" + b"x" * runner.QEMU_LOG_TAIL + b"\nKernel panic - not syncing\n")
             self.assertEqual(runner.serial_readiness(work), "kernel-panic")
 
+    def test_seed_console_marker_survives_later_output_without_attributing_it_to_reboot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            serial = work / "serial.log"
+            marker = runner.SEED_CONSOLE_MARKER
+            vm = SimpleNamespace(poll=lambda: None)
+            params = SimpleNamespace(boot_timeout=3, guest_python="python3")
+            for previous in (None, {"boot_id": "previous"}):
+                with self.subTest(previous=previous):
+                    serial.write_bytes(marker + b"\r\n")
+
+                    def noisy_attempt(*_, **__):
+                        serial.write_bytes(b"/private/cloud.log\n" + b"x" * runner.QEMU_LOG_TAIL +
+                                           b"\ncloud-init v. 25.1\n")
+                        return subprocess.CompletedProcess([], 255, b"", b"Connection timed out\n")
+
+                    with patch.object(runner, "guest", side_effect=noisy_attempt), patch.object(runner.time, "sleep"), \
+                            patch.object(runner.time, "monotonic", side_effect=[0, 1, 3]), self.assertRaises(RuntimeError) as error:
+                        runner.wait_guest(vm, work, 35487, params, "ignored", previous=previous)
+                    self.assertIn("readiness=ssh-transport-timeout, serial=cloud-init", str(error.exception))
+                    self.assertEqual("seed=seed-consumed" in str(error.exception), previous is None)
+                    self.assertNotIn("/private", str(error.exception))
+
+    def test_seed_console_marker_requires_a_complete_exact_line(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            serial = work / "serial.log"
+            marker = runner.SEED_CONSOLE_MARKER
+            for contents in (marker, b"prefixed " + marker + b"\n", b"prefixed\r" + marker + b"\n",
+                             marker + b" /private/key\n"):
+                serial.write_bytes(contents)
+                self.assertFalse(runner.seed_console_seen(work))
+            serial.write_bytes(marker + b"\r\n")
+            self.assertTrue(runner.seed_console_seen(work))
+
     def test_qemu_early_exit_uses_only_allowlisted_stderr_and_status(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -95,7 +130,7 @@ class QEMULifecycleTests(unittest.TestCase):
                     runner.read_guest_os_release(release)
 
     def test_generic_guest_code_uses_python_39_syntax(self):
-        sources = [runner.GUEST_PROBE, runner.GUEST_PREPARE, runner.GUEST_PUT]
+        sources = [runner.GUEST_PROBE, runner.GUEST_PREPARE, runner.GUEST_PUT, runner.GUEST_SEED_CONSOLE]
         sources.extend((runner.REPO / path).read_text(encoding="utf-8") for path in (
             "tests/packaging/lifecycle_vm.py", "tests/packaging/guest_os_release.py",
             "tests/packaging/provision_dummy_ovs.py", "packaging/build_artifacts.py"))
@@ -165,13 +200,21 @@ class QEMULifecycleTests(unittest.TestCase):
             self.assertEqual(payload["ssh_keys"]["ed25519_private"], "guest-key-private\n")
             self.assertFalse(payload["ssh_pwauth"])
             self.assertNotIn("client-key-private", json.dumps(payload))
+            self.assertNotIn("bootcmd", payload)
             self.assertEqual((work / "known-hosts").read_text(), "[127.0.0.1]:35487 ssh-ed25519 guest-key-public\n")
             self.assertEqual(calls[-1], ["cloud-localds", "--filesystem", "iso9660", "seed.iso", "user-data", "meta-data"])
+            self.assertNotIn("dsmode:", (work / "meta-data").read_text())
             self.assertFalse((work / "network-config").exists())
             with patch.object(runner, "command", side_effect=fake_command):
                 runner.make_seed(work, "a" * 32, 35487, package_network=True)
+            payload = json.loads((work / "user-data").read_text().split("\n", 1)[1])
+            self.assertEqual(payload["bootcmd"], [["python3", "-I", "-B", "-c", runner.GUEST_SEED_CONSOLE]])
             self.assertEqual(calls[-1], ["cloud-localds", "--filesystem", "iso9660", "--network-config=network-config",
                                          "seed.iso", "user-data", "meta-data"])
+            self.assertEqual((work / "meta-data").read_text().splitlines(), [
+                f"instance-id: ovs-package-{'a' * 32}", "local-hostname: ovs-webui-package-ci-aaaaaaaa",
+                "dsmode: local",
+            ])
             network = json.loads((work / "network-config").read_text())
             self.assertEqual(network, {"version": 1, "config": [{
                 "type": "physical", "name": "pkgci0", "mac_address": "52:54:00:12:34:56",
@@ -258,6 +301,11 @@ class QEMULifecycleTests(unittest.TestCase):
                          "(last stage: ovs-fixture-db-listening, category: fixture-tool-loader-abi)")
         self.assertEqual(runner.guest_failure("exercise", b"package fixture stage: prior-artifact-verified\n"),
                          "guest action exercise failed (last stage: prior-artifact-verified)")
+        apt_log = (b"package fixture stage: prior-install-started\n"
+                   b"package fixture stage: prior-apt-local-access-error\n"
+                   b"package fixture stage: private/archive.deb\n")
+        self.assertEqual(runner.guest_failure("exercise", apt_log),
+                         "guest action exercise failed (last stage: prior-apt-local-access-error)")
 
     def test_exercise_transfers_exact_inputs_and_reboots_only_after_guest_evidence(self):
         args = SimpleNamespace(format="rpm", guest_python="python3.11", prior_sha256="prior-digest", candidate_sha256="candidate-digest",

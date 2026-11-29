@@ -70,6 +70,13 @@ GUEST_EXERCISE_STAGES = (
     "exercise-platform-verified", "exercise-state-directory-verified", "exercise-artifact-directory-verified",
     "exercise-runtime-directory-verified", "exercise-db-socket-verified", "exercise-control-socket-verified",
     "exercise-management-socket-verified", "exercise-database-file-verified",
+    "prior-report-ready", "prior-install-started",
+    "prior-package-change-completed", "prior-unit-reload-completed",
+    "prior-installed-files-verified", "prior-installed-versions-verified",
+    "prior-application-state-absent", "prior-services-disabled", "prior-forwarding-witness-clean",
+    "prior-apt-removal-disabled", "prior-apt-lock-unavailable", "prior-apt-dependency-error",
+    "prior-apt-local-access-error", "prior-apt-dpkg-error", "prior-apt-archives-unavailable",
+    "prior-apt-timeout", "prior-apt-exec-error", "prior-apt-failed",
 )
 GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
                        for stage in (*GUEST_FIXTURE_STAGES, *GUEST_EXERCISE_STAGES,
@@ -98,6 +105,25 @@ SERIAL_READINESS_MARKERS = (
     ("systemd", (b"systemd[1]:", b"welcome to debian", b"welcome to ubuntu")),
     ("linux-kernel", (b"linux version ",)),
 )
+SEED_CONSOLE_MARKER = b"package fixture console: seed-consumed"
+GUEST_SEED_CONSOLE = f"""
+import os, stat
+
+message = b"\\n" + {SEED_CONSOLE_MARKER!r} + b"\\n"
+serial = {{"x86_64": "/dev/ttyS0", "aarch64": "/dev/ttyAMA0"}}.get(os.uname().machine)
+for device in (serial, "/dev/console"):
+    if device is None:
+        continue
+    try:
+        fd = os.open(device, os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_NOFOLLOW)
+        try:
+            if stat.S_ISCHR(os.fstat(fd).st_mode) and os.write(fd, message) == len(message):
+                break
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+"""
 
 # Run only over the pinned, fresh guest SSH connection. Before producing an
 # identity or allowing the marker, require the same isolation as the harness.
@@ -257,10 +283,13 @@ def make_seed(work, nonce, port, *, package_network=False):
         "users": [{"name": "root", "lock_passwd": True, "ssh_authorized_keys": [client_public]}],
     }
     (work / "known-hosts").write_text(f"[127.0.0.1]:{port} {guest_public}\n")
-    (work / "user-data").write_text("#cloud-config\n" + json.dumps(user_data) + "\n")
-    (work / "meta-data").write_text(f"instance-id: ovs-package-{nonce}\nlocal-hostname: {user_data['hostname']}\n")
+    metadata = f"instance-id: ovs-package-{nonce}\nlocal-hostname: {user_data['hostname']}\n"
     seed = ["cloud-localds", "--filesystem", "iso9660"]
     if package_network:
+        # This boot uses a local CIDATA seed. Apply the seeded users and host
+        # keys in cloud-init-local without waiting for network-online.
+        metadata += "dsmode: local\n"
+        user_data["bootcmd"] = [["python3", "-I", "-B", "-c", GUEST_SEED_CONSOLE]]
         # Give the one isolated NIC a route to the SLIRP SSH peer without
         # depending on image-specific DHCP or adding a default gateway.
         network = {"version": 1, "config": [{
@@ -269,6 +298,8 @@ def make_seed(work, nonce, port, *, package_network=False):
         }]}
         (work / "network-config").write_text(json.dumps(network) + "\n", encoding="ascii")
         seed.append("--network-config=network-config")
+    (work / "user-data").write_text("#cloud-config\n" + json.dumps(user_data) + "\n")
+    (work / "meta-data").write_text(metadata)
     command(seed + ["seed.iso", "user-data", "meta-data"], work)
 
 
@@ -324,8 +355,13 @@ def check_guest(info, nonce, arch, distribution, release, previous):
 def wait_guest(vm, work, port, args, nonce, previous=None):
     deadline = time.monotonic() + args.boot_timeout
     observed = set()
+    saw_seed = False
     while time.monotonic() < deadline:
         require_qemu_running(vm, work, "guest readiness")
+        # The serial log spans both boots. A first-boot marker is never
+        # presented as evidence of readiness after the reboot.
+        if not previous and not saw_seed:
+            saw_seed = seed_console_seen(work)
         try:
             mode = "with-fixture" if previous else "fresh-guest"
             result = guest(work, port, [args.guest_python, "-I", "-B", "-c", GUEST_PROBE, nonce, mode], timeout=10, check=False)
@@ -344,7 +380,10 @@ def wait_guest(vm, work, port, args, nonce, previous=None):
     require_qemu_running(vm, work, "guest readiness")
     which = "a new boot" if previous else "a pinned guest SSH and systemd identity"
     categories = ",".join(sorted(observed)) or "no-attempt"
-    raise RuntimeError(f"did not observe {which} within the boot budget (readiness={categories}, serial={serial_readiness(work)})")
+    detail = f"readiness={categories}, serial={serial_readiness(work)}"
+    if not previous and (saw_seed or seed_console_seen(work)):
+        detail += ", seed=seed-consumed"
+    raise RuntimeError(f"did not observe {which} within the boot budget ({detail})")
 
 
 def readiness_category(stderr, fallback):
@@ -357,6 +396,12 @@ def readiness_category(stderr, fallback):
             return READINESS_MARKERS[line]
     tail = tail.lower()
     return next((category for category, markers in SSH_READINESS_ERRORS if any(marker in tail for marker in markers)), fallback)
+
+
+def seed_console_seen(work):
+    tail = bounded_log_tail(work / "serial.log") or b""
+    complete, _, _ = tail.rpartition(b"\n")
+    return any(line.removesuffix(b"\r") == SEED_CONSOLE_MARKER for line in complete.split(b"\n"))
 
 
 def serial_readiness(work):
