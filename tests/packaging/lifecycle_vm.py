@@ -169,7 +169,7 @@ def inspect_package(kind, path, sha256, arch):
         content = files[f"usr/libexec/{name}"]
         require(len(content) >= 20 and content[:6] == b"\x7fELF\x02\x01" and
                 int.from_bytes(content[18:20], "little") == TARGETS[arch][1], f"wrong Linux ELF target for {name}")
-    return {"path": path, "sha256": sha256, "version": manifest["version"], "package_version": version,
+    return {"path": path, "sha256": sha256, "version": manifest["version"], "architecture": arch, "package_version": version,
             "commit": manifest["commit"], "files": files}
 
 
@@ -349,6 +349,34 @@ def apt_failure_stage(stderr):
     return "prior-apt-failed"
 
 
+def apt_failure_details(stderr):
+    # Remote output can only contain short, bounded descriptions of genuine
+    # C-locale fatal lines. Do not split on carriage returns or control bytes.
+    tail = stderr[-(16 << 10):]
+    if len(tail) != len(stderr):
+        tail = tail.partition(b"\n")[2]
+    details = []
+    for raw in tail.split(b"\n"):
+        if not raw.startswith((b"E: ", b"dpkg: error", b"dpkg-deb: error", b"apt-get: error")) or any(
+            byte < 32 or byte > 126 for byte in raw
+        ):
+            continue
+        line = raw.decode("ascii")
+        # APT includes the complete shell command here, with nested quotes.
+        line = re.sub(r"^(E: Problem executing scripts [A-Za-z0-9:-]+) .+$", r"\1 [redacted]", line)
+        if re.search(r"\b(?:password|passphrase|credential|authorization|cookie|secret|token|private.key)\b", line, re.I):
+            continue
+        line = re.sub(r'''(?<![A-Za-z0-9])(?:"[^"]*(?:"|$)|'[^']*(?:'|$))''', "[redacted]", line)
+        line = re.sub(r"\S*[\\/]\S*|\S*%(?:2f|5c)\S*|\b(?:file|copy|cdrom|https?|ftp|ssh):\S+|\b[A-Za-z0-9_=+]{24,}\b|"
+                      r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]+)?|"
+                      r"\S+\.(?:deb|ddeb|json|conf|cfg|list|sources|gpg|pem|key|sock)\b", "[redacted]", line, flags=re.I)
+        line = re.sub(r"[^A-Za-z0-9 .,:;()!?=+_%\-\[\]]", " ", line)
+        details.append(" ".join(line.split())[:160].strip())
+        if len(details) == 3:
+            break
+    return details
+
+
 def apt_package_change(args, progress):
     if progress is None:
         run(*args, timeout=180)
@@ -363,7 +391,31 @@ def apt_package_change(args, progress):
         raise
     if result.returncode != 0:
         progress(apt_failure_stage(result.stderr))
+        if os.environ.get("OVS_WEBUI_PACKAGE_VM") == "1" and -255 <= result.returncode <= 255:
+            print(f"package fixture apt status: {result.returncode}", file=sys.stderr, flush=True)
+            for detail in apt_failure_details(result.stderr):
+                print(f"package fixture apt error: {detail}", file=sys.stderr, flush=True)
         raise RuntimeError(f"apt-get failed with status {result.returncode}")
+
+
+def apt_install_cached(args, package, progress):
+    architecture = package["architecture"]
+    version, separator, release = package["package_version"].partition("-")
+    require(architecture in TARGETS and version == package["version"] and VERSION.fullmatch(version) and
+            separator == "-" and re.fullmatch(r"[1-9][0-9]*", release), "invalid reviewed DEB cache identity")
+    artifact = approved_package(package["path"])
+    with artifact.open("rb") as source:
+        content = source.read(MAX_ARCHIVE + 1)
+    require(0 < len(content) <= MAX_ARCHIVE and digest(content) == package["sha256"], "reviewed DEB cache input changed")
+    # APT shuts down acquisition under --no-download. A reviewed archive
+    # already in its cache supplies the absolute pathname dpkg requires.
+    with tempfile.TemporaryDirectory(dir=ROOT, prefix="apt-archives-") as temporary:
+        archive = Path(temporary)
+        cache_file = archive / f"{NAME}_{package['package_version']}_{architecture}.deb"
+        with cache_file.open("xb") as target:
+            cache_file.chmod(0o600)
+            target.write(content)
+        apt_package_change([*args, "-o", f"Dir::Cache::Archives={archive}", "install", artifact], progress)
 
 
 def package_change(kind, action, package, *, progress=None):
@@ -371,13 +423,12 @@ def package_change(kind, action, package, *, progress=None):
     if kind == "deb":
         args = ["apt-get", "-y", "--no-download", "--no-install-recommends"]
         if action == "remove":
-            args.extend(["remove", NAME])
+            apt_package_change([*args, "remove", NAME], progress)
         else:
             args.append("--no-remove")
             if action == "upgrade":
                 args.append("--only-upgrade")
-            args.extend(["install", package["path"]])
-        apt_package_change(args, progress)
+            apt_install_cached(args, package, progress)
     elif kind == "rpm":
         args = ["dnf", "-y", "--noplugins", "--disablerepo=*", "--setopt=clean_requirements_on_remove=False"]
         run(*args, action, NAME if action == "remove" else package["path"], timeout=180)

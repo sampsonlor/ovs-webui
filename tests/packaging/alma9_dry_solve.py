@@ -2,11 +2,13 @@
 
 import argparse
 import hashlib
+from inspect import getsource
 import json
 import os
 from pathlib import Path
 import platform
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -38,9 +40,13 @@ RPMDB_NATIVE_ERRORS = (
     ("options", (b"unknown option", b"unrecognized option", b"arguments to --dbpath must begin", b"only one major mode")),
     ("headers", (b"hdr blob", b"error reading header", b"header read failed")),
 )
+RPMDB_LOCK_ERRNO = {b"Permission denied": "denied", b"Operation not permitted": "denied", b"Success": "unset",
+                    b"Resource temporarily unavailable": "busy", b"No such file or directory": "missing",
+                    b"Read-only file system": "read-only", b"No space left on device": "full", b"Invalid argument": "invalid"}
 RPMDB_NATIVE_REASONS = ("timeout", "launch", "signal", "default-lock", "private-lock", "transaction-lock", "unclassified",
+                        *("private-lock-" + reason for reason in sorted({*RPMDB_LOCK_ERRNO.values(), "other"})),
                         *(reason for reason, _ in RPMDB_NATIVE_ERRORS))
-SOLVER_STAGES = ("guest-privilege", "code-bootstrap", "native-environment", "stock-evidence", "metadata-evidence",
+SOLVER_STAGES = ("guest-privilege", "guest-work-label", "code-bootstrap", "native-environment", "stock-evidence", "metadata-evidence",
                  "native-bindings", "rpmdb-path", "rpmdb-replay", *rpmdb.REPLAY_STAGES, "dnf-configuration", "dnf-repository-load",
                  "dnf-system-sack", "dnf-reviewed-targets", "dnf-resolve", "dnf-selection", "native-receipt",
                  *(f"rpmdb-{action}-{reason}" for action in RPMDB_OPERATIONS.values() for reason in RPMDB_NATIVE_REASONS))
@@ -52,9 +58,42 @@ SOLVER_DECISIONS = {
 }
 SOLVER_FILES = ("alma9_dry_solve.py", "alma9_solver_metadata.py", "alma9_asset_verify.py", "alma9_stock_preflight.py",
                 "alma9_stock_rpmdb.py", "guest_os_release.py", "qemu_lifecycle.py", "ubuntu_qemu_pilot.py", "ubuntu_ovs_debs.py")
+WORK_LABEL_MARKER = b"alma dry solve seal: private-work-label"
+
+
+def selinux_type(path):
+    parts = os.getxattr(path, "security.selinux", follow_symlinks=False).rstrip(b"\0").split(b":", 3)
+    if len(parts) != 4:
+        raise ValueError("unproved SELinux file context")
+    return parts[2]
+
+
+def prepare_guest_work(work, uid, gid):
+    enforce = Path("/sys/fs/selinux/enforce")
+    executable = Path("/usr/bin/rpmdb")
+    directory = work.lstat()
+    binary = executable.lstat()
+    assert work.name == "work" and work.resolve(strict=True) == work and stat.S_ISDIR(directory.st_mode)
+    assert (directory.st_uid, directory.st_gid, stat.S_IMODE(directory.st_mode)) == (0, 0, 0o700)
+    assert not any(work.iterdir()) and (uid, gid) == (65534, 65534)
+    assert enforce.read_bytes().strip() == b"1" and executable.resolve(strict=True) == executable
+    assert stat.S_ISREG(binary.st_mode) and binary.st_uid == 0 and binary.st_mode & 0o111 and not binary.st_mode & 0o022
+    assert selinux_type(executable) == b"rpmdb_exec_t"
+    # The Alma targeted policy gives rpmdb_t management access to rpmdb_tmp_t.
+    # Only this empty, per-boot scratch directory receives that type.
+    subprocess.run(["/usr/bin/chcon", "--type", "rpmdb_tmp_t", "--", str(work)], check=True, timeout=10,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.chown(work, uid, gid, follow_symlinks=False)
+    final = work.lstat()
+    assert (final.st_dev, final.st_ino) == (directory.st_dev, directory.st_ino)
+    assert (final.st_uid, final.st_gid, stat.S_IMODE(final.st_mode)) == (uid, gid, 0o700)
+    assert selinux_type(work) == b"rpmdb_tmp_t" and enforce.read_bytes().strip() == b"1"
+
+
 GUEST_STAGE = r"""
-import os, pwd, re, stat, sys
+import os, pwd, re, stat, subprocess, sys
 from pathlib import Path
+""" + getsource(selinux_type) + "\n" + getsource(prepare_guest_work) + r"""
 action, nonce, machine, boot = sys.argv[1:]
 assert re.fullmatch(r"[a-f0-9]{32}", nonce) and os.geteuid() == 0
 assert Path("/etc/machine-id").read_text().strip() == machine
@@ -86,12 +125,20 @@ else:
         p = root / rel
         os.chown(p, 0, user.pw_gid, follow_symlinks=False)
         p.chmod(mode)
-    os.chown(root / "work", user.pw_uid, user.pw_gid, follow_symlinks=False)
+    print("alma dry solve seal: private-work-label", file=sys.stderr, flush=True)
+    prepare_guest_work(root / "work", user.pw_uid, user.pw_gid)
 """
 GUEST_SOLVE = r"""
-import os, pathlib, runpy, sys
+import os, pathlib, runpy, stat, sys
+""" + getsource(selinux_type) + r"""
 print("alma dry solve stage: guest-privilege", file=sys.stderr, flush=True)
 assert os.geteuid() == os.getegid() == 65534 and set(os.getgroups()) <= {65534}
+print("alma dry solve stage: guest-work-label", file=sys.stderr, flush=True)
+work = pathlib.Path(os.environ["TMPDIR"])
+info = work.lstat()
+assert work.name == "work" and work.resolve(strict=True) == work and stat.S_ISDIR(info.st_mode)
+assert (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (65534, 65534, 0o700)
+assert selinux_type(work) == b"rpmdb_tmp_t" and pathlib.Path("/sys/fs/selinux/enforce").read_bytes().strip() == b"1"
 print("alma dry solve stage: code-bootstrap", file=sys.stderr, flush=True)
 file = pathlib.Path(sys.argv.pop(1))
 sys.path.insert(0, str(file.parent))
@@ -101,6 +148,12 @@ runpy.run_path(str(file), run_name="__main__")
 
 def report_stage(stage):
     print(f"alma dry solve stage: {stage}", file=sys.stderr, flush=True)
+
+
+def diagnostic_tail(stderr):
+    stderr = stderr or b""
+    tail = stderr[-MAX_DIAGNOSTIC_TAIL:]
+    return tail.partition(b"\n")[2] if len(tail) < len(stderr) else tail
 
 
 def guest_solver_failure(result):
@@ -113,11 +166,7 @@ def guest_solver_failure(result):
                 verdict["state"] == "unavailable" and verdict["scope"] == SCOPE and
                 verdict["reason"] in SOLVER_DECISIONS.values()):
             return verdict["reason"]
-    stderr = result.stderr or b""
-    tail = stderr[-MAX_DIAGNOSTIC_TAIL:]
-    if len(tail) < len(stderr):
-        tail = tail.partition(b"\n")[2]
-    for line in reversed(tail.splitlines()):
+    for line in reversed(diagnostic_tail(result.stderr).splitlines()):
         if line in SOLVER_MARKERS:
             return SOLVER_MARKERS[line]
     return "native-solver-ssh-unavailable" if result.returncode == 255 else "native-solver-launch-unavailable"
@@ -205,8 +254,12 @@ def observe_in_guest(work, port, nonce, observed, report, raw, run_id, attempt, 
         files = inputs_for_guest(metadata_root, tree, raw_path, evidence, identity)
         stage_deadline = time.monotonic() + 240
         for action in ("start", "seal"):
-            stock.vm.guest(work, port, [GUEST_PYTHON, "-I", "-B", "-c", GUEST_STAGE, action, nonce,
-                                        observed["machine_id"], report["boot_id"]])
+            preparation = stock.vm.guest(work, port, [GUEST_PYTHON, "-I", "-B", "-c", GUEST_STAGE, action, nonce,
+                                                       observed["machine_id"], report["boot_id"]], check=False)
+            if preparation.returncode != 0:
+                reason = ("solver-private-work-label-unavailable" if action == "seal" and
+                          WORK_LABEL_MARKER in diagnostic_tail(preparation.stderr).splitlines() else "solver-input-or-evidence-unavailable")
+                return {**unavailable, "reason": reason}
             if action == "start":
                 for source, relative, maximum, digest in files:
                     assets.require(time.monotonic() < stage_deadline, "solver transfer reached its time budget")
@@ -306,10 +359,7 @@ def resolve_only(base, arch, work, install_root, repository_root, installed_keys
 
 
 def rpmdb_failure_category(stderr, database):
-    stderr = stderr or b""
-    tail = stderr[-MAX_DIAGNOSTIC_TAIL:]
-    if len(tail) < len(stderr):
-        tail = tail.partition(b"\n")[2]
+    tail = diagnostic_tail(stderr)
     # RPM 4.16 emits the effective lock path in this C-locale error. Compare it
     # only in memory and report a fixed path class even for unknown locations.
     marker = b"can't create transaction lock on "
@@ -319,7 +369,8 @@ def rpmdb_failure_category(stderr, database):
         prefix, found, lock = line.partition(marker)
         if found and prefix in (b"", b"error: "):
             if lock.startswith(private_lock + b" ("):
-                return "private-lock"
+                error = lock[len(private_lock) + 2:-1] if lock.endswith(b")") else b""
+                return "private-lock-" + RPMDB_LOCK_ERRNO.get(error, "other")
             if any(lock.startswith(path + b" (") for path in default_locks):
                 return "default-lock"
             return "transaction-lock"
@@ -384,7 +435,7 @@ def main():
     dbpath = rpm.expandMacro("%{_dbpath}")
     assets.require(dbpath in RPMDB_PATHS, "unsupported native RPM database path")
     report_stage("rpmdb-replay")
-    with tempfile.TemporaryDirectory(prefix="alma-dry-solve-") as folder:
+    with tempfile.TemporaryDirectory(prefix="alma-dry-solve-", dir=os.environ.get("TMPDIR")) as folder:
         work = Path(folder).resolve()
         replayed = work / "replayed"
         replay = rpmdb.replay(headers, rows["nevra"], replayed, private_native_rpm, report_stage=report_stage)

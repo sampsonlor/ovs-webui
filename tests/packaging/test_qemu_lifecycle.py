@@ -1,5 +1,6 @@
 import ast
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -52,7 +53,9 @@ class QEMULifecycleTests(unittest.TestCase):
             params = SimpleNamespace(boot_timeout=3, guest_python="python3")
             for previous in (None, {"boot_id": "previous"}):
                 with self.subTest(previous=previous):
-                    serial.write_bytes(marker + b"\r\n")
+                    serial.write_bytes(marker + b"\r\n" + runner.BOOT_CONSOLE_PREFIX + b"nic-present\n" +
+                                       runner.BOOT_CONSOLE_PREFIX + b"ipv4-absent\n" +
+                                       runner.BOOT_CONSOLE_PREFIX + b"port22-unknown /private/address\n")
 
                     def noisy_attempt(*_, **__):
                         serial.write_bytes(b"/private/cloud.log\n" + b"x" * runner.QEMU_LOG_TAIL +
@@ -64,6 +67,8 @@ class QEMULifecycleTests(unittest.TestCase):
                         runner.wait_guest(vm, work, 35487, params, "ignored", previous=previous)
                     self.assertIn("readiness=ssh-transport-timeout, serial=cloud-init", str(error.exception))
                     self.assertEqual("seed=seed-consumed" in str(error.exception), previous is None)
+                    self.assertEqual("guest-snapshot=ipv4-absent,nic-present" in str(error.exception), previous is None)
+                    self.assertNotIn("port22-unknown", str(error.exception))
                     self.assertNotIn("/private", str(error.exception))
 
     def test_seed_console_marker_requires_a_complete_exact_line(self):
@@ -74,9 +79,33 @@ class QEMULifecycleTests(unittest.TestCase):
             for contents in (marker, b"prefixed " + marker + b"\n", b"prefixed\r" + marker + b"\n",
                              marker + b" /private/key\n"):
                 serial.write_bytes(contents)
-                self.assertFalse(runner.seed_console_seen(work))
+                self.assertNotIn(marker, runner.console_lines(work))
             serial.write_bytes(marker + b"\r\n")
-            self.assertTrue(runner.seed_console_seen(work))
+            self.assertIn(marker, runner.console_lines(work))
+
+    def test_guest_boot_snapshot_checks_ipv4_on_the_exact_nic_and_port22_listen_state(self):
+        probe = {"__name__": "test_probe"}
+        exec(runner.GUEST_BOOT_SNAPSHOT, probe)
+        mac, ip = runner.GUEST_NETWORK_MAC, runner.GUEST_SSH_IP
+        other = {"address": "00:00:00:00:00:00", "addr_info": [{"family": "inet", "local": ip}]}
+        target = {"address": mac}
+        with patch.object(subprocess, "run") as read_network:
+            for links, expected in (([other], ("nic-absent", "ipv4-absent")),
+                                    ([other, target], ("nic-present", "ipv4-absent")),
+                                    ([dict(target, addr_info=other["addr_info"])], ("nic-present", "ipv4-present")),
+                                    ([], ("nic-absent", "ipv4-absent"))):
+                read_network.return_value = SimpleNamespace(stdout=json.dumps(links).encode())
+                self.assertEqual(probe["observe_network"](mac, ip), expected)
+            read_network.side_effect = OSError
+            self.assertEqual(probe["observe_network"](mac, ip), ("nic-unknown", "ipv4-unknown"))
+        header = b"  sl local_address rem_address st\n"
+        connecting = header + b" 0: 00000000:0016 0100007F:ABCD 01\n"
+        listener = header + b" 0: 00000000000000000000000000000000:0016 00000000000000000000000000000000:0000 0A\n"
+        for tables, expected in (((connecting, listener), "port22-listening"),
+                                 ((connecting, header), "port22-closed"),
+                                 ((b"x" * ((64 << 10) + 1), header), "port22-unknown")):
+            with patch.dict(probe, {"open": lambda path, _mode: io.BytesIO(tables[path.endswith("6")])}):
+                self.assertEqual(probe["observe_listener"](), expected)
 
     def test_qemu_early_exit_uses_only_allowlisted_stderr_and_status(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -102,6 +131,29 @@ class QEMULifecycleTests(unittest.TestCase):
                     runner.wait_guest(SimpleNamespace(poll=lambda: status), work, 35487,
                                       SimpleNamespace(boot_timeout=1), "ignored")
                 self.assertEqual(str(error.exception), f"QEMU exited before guest readiness ({expected})")
+
+    def test_debian_grub_boot_title_remains_distinct_from_linux_readiness(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            serial = work / "serial.log"
+            for title in (b"Booting Debian GNU/Linux", b"Booting 'Debian GNU/Linux'"):
+                serial.write_bytes(title + b"\r\n/private/fixture/path\n")
+                self.assertEqual(runner.serial_readiness(work), "grub-debian-handoff")
+                serial.write_bytes(title + b"\r\nLinux version 6.12\n")
+                self.assertEqual(runner.serial_readiness(work), "linux-kernel")
+
+    def test_only_debian_amd64_adds_vga_without_changing_host_presentation(self):
+        for arch, firmware in (("amd64", False), ("arm64", True)):
+            baseline = runner.qemu_arguments(arch, 35487, firmware)
+            for distribution in runner.DISTRO:
+                with self.subTest(arch=arch, distribution=distribution):
+                    args = runner.qemu_arguments(arch, 35487, firmware, distribution=distribution)
+                    if (arch, distribution) == ("amd64", "debian"):
+                        self.assertEqual(args, baseline + ["-device", "VGA"])
+                        for flag, value in (("-display", "none"), ("-serial", "file:serial.log")):
+                            self.assertEqual(args[args.index(flag) + 1], value)
+                    else:
+                        self.assertEqual(args, baseline)
 
     def test_startup_classification_discards_truncated_line_preceding_tail(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -209,6 +261,7 @@ class QEMULifecycleTests(unittest.TestCase):
                 runner.make_seed(work, "a" * 32, 35487, package_network=True)
             payload = json.loads((work / "user-data").read_text().split("\n", 1)[1])
             self.assertEqual(payload["bootcmd"], [["python3", "-I", "-B", "-c", runner.GUEST_SEED_CONSOLE]])
+            self.assertIn('"--on-active=55s"', payload["bootcmd"][0][-1])
             self.assertEqual(calls[-1], ["cloud-localds", "--filesystem", "iso9660", "--network-config=network-config",
                                          "seed.iso", "user-data", "meta-data"])
             self.assertEqual((work / "meta-data").read_text().splitlines(), [
@@ -306,6 +359,19 @@ class QEMULifecycleTests(unittest.TestCase):
                    b"package fixture stage: private/archive.deb\n")
         self.assertEqual(runner.guest_failure("exercise", apt_log),
                          "guest action exercise failed (last stage: prior-apt-local-access-error)")
+
+    def test_reports_bounded_apt_errors_only_for_a_failed_exercise(self):
+        log = (b"package fixture stage: prior-apt-failed\n"
+               b"package fixture apt status: 100\n"
+               b"package fixture apt error: E: Problem executing scripts DPkg::Post-Invoke [redacted]\n"
+               b"package fixture apt error: E: failed to open /private/guest\n"
+               b"package fixture apt error: E: Sub-process returned an error code\n")
+        self.assertEqual(runner.guest_failure("exercise", log),
+                         "guest action exercise failed (last stage: prior-apt-failed, apt exit: 100, "
+                         "apt errors: E: Problem executing scripts DPkg::Post-Invoke [redacted] | "
+                         "E: Sub-process returned an error code)")
+        self.assertEqual(runner.guest_failure("verify-reboot", log),
+                         "guest action verify-reboot failed (last stage: prior-apt-failed)")
 
     def test_exercise_transfers_exact_inputs_and_reboots_only_after_guest_evidence(self):
         args = SimpleNamespace(format="rpm", guest_python="python3.11", prior_sha256="prior-digest", candidate_sha256="candidate-digest",

@@ -99,6 +99,7 @@ SSH_READINESS_ERRORS = (
 SERIAL_READINESS_MARKERS = (
     ("kernel-panic", (b"kernel panic - not syncing",)),
     ("firmware-no-bootable-device", (b"no bootable device", b"no bootable medium", b"not a bootable disk")),
+    ("grub-debian-handoff", (b"booting debian gnu/linux", b"booting 'debian gnu/linux'")),
     ("ssh-service", (b"started ssh.service", b"started openssh server daemon", b"started openssh server")),
     ("cloud-init-nocloud", (b"datasource datasourcenocloud", b"using datasource: datasourcenocloud")),
     ("cloud-init", (b"cloud-init v.",)),
@@ -106,23 +107,88 @@ SERIAL_READINESS_MARKERS = (
     ("linux-kernel", (b"linux version ",)),
 )
 SEED_CONSOLE_MARKER = b"package fixture console: seed-consumed"
-GUEST_SEED_CONSOLE = f"""
+BOOT_CONSOLE_PREFIX = b"package fixture console: "
+BOOT_CONSOLE_MARKERS = {
+    BOOT_CONSOLE_PREFIX + state.encode("ascii"): state
+    for state in ("snapshot-scheduled", "snapshot-unavailable", "nic-present", "nic-absent", "nic-unknown",
+                  "ipv4-present", "ipv4-absent", "ipv4-unknown", "port22-listening", "port22-closed",
+                  "port22-unknown", "ed25519-key-present", "ed25519-key-absent", "ed25519-key-unknown")
+}
+GUEST_CONSOLE_WRITER = r"""
 import os, stat
 
-message = b"\\n" + {SEED_CONSOLE_MARKER!r} + b"\\n"
-serial = {{"x86_64": "/dev/ttyS0", "aarch64": "/dev/ttyAMA0"}}.get(os.uname().machine)
-for device in (serial, "/dev/console"):
-    if device is None:
-        continue
-    try:
-        fd = os.open(device, os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_NOFOLLOW)
+def emit_console(marker):
+    message = b"\n" + marker + b"\n"
+    serial = {"x86_64": "/dev/ttyS0", "aarch64": "/dev/ttyAMA0"}.get(os.uname().machine)
+    for device in (serial, "/dev/console"):
+        if device is None:
+            continue
         try:
-            if stat.S_ISCHR(os.fstat(fd).st_mode) and os.write(fd, message) == len(message):
-                break
-        finally:
-            os.close(fd)
+            fd = os.open(device, os.O_WRONLY | os.O_NONBLOCK | os.O_NOCTTY | os.O_NOFOLLOW)
+            try:
+                if stat.S_ISCHR(os.fstat(fd).st_mode) and os.write(fd, message) == len(message):
+                    break
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+"""
+GUEST_BOOT_SNAPSHOT = GUEST_CONSOLE_WRITER + r"""
+import json, subprocess, sys
+
+def observe_network(mac, ipv4):
+    try:
+        result = subprocess.run(["/usr/sbin/ip", "-j", "address", "show"], capture_output=True, check=True, timeout=5)
+        links = json.loads(result.stdout)
+        matches = [link for link in links if link.get("address") == mac]
+        found_ip = any(address.get("family") == "inet" and address.get("local") == ipv4
+                       for link in matches for address in link.get("addr_info", ()))
+        return ("nic-present" if matches else "nic-absent", "ipv4-present" if found_ip else "ipv4-absent")
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError, TypeError):
+        return "nic-unknown", "ipv4-unknown"
+
+def observe_listener():
+    state = "port22-closed"
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table, "rb") as sockets:
+                lines = sockets.read((64 << 10) + 1)
+            if len(lines) > (64 << 10):
+                state = "port22-unknown"
+                continue
+            for line in lines.splitlines()[1:]:
+                fields = line.split()
+                if len(fields) >= 4 and fields[1].endswith(b":0016") and fields[3] == b"0A":
+                    return "port22-listening"
+        except OSError:
+            state = "port22-unknown"
+    return state
+
+def observe_key():
+    try:
+        present = stat.S_ISREG(os.stat("/etc/ssh/ssh_host_ed25519_key", follow_symlinks=False).st_mode)
+        return "ed25519-key-present" if present else "ed25519-key-absent"
+    except FileNotFoundError:
+        return "ed25519-key-absent"
     except OSError:
-        pass
+        return "ed25519-key-unknown"
+
+if __name__ == "__main__":
+    for state in (*observe_network(*sys.argv[1:]), observe_listener(), observe_key()):
+        emit_console(b"package fixture console: " + state.encode("ascii"))
+"""
+GUEST_SEED_CONSOLE = GUEST_CONSOLE_WRITER + f"""
+import subprocess
+
+emit_console({SEED_CONSOLE_MARKER!r})
+timer = ["/usr/bin/systemd-run", "--quiet", "--no-block", "--collect", "--on-active=55s",
+         "--timer-property=AccuracySec=1s", "--property=RuntimeMaxSec=12s",
+         "/usr/bin/python3", "-I", "-B", "-c", {GUEST_BOOT_SNAPSHOT!r}, {GUEST_NETWORK_MAC!r}, {GUEST_SSH_IP!r}]
+try:
+    scheduled = subprocess.run(timer, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3).returncode == 0
+except (OSError, subprocess.TimeoutExpired):
+    scheduled = False
+emit_console({BOOT_CONSOLE_PREFIX!r} + (b"snapshot-scheduled" if scheduled else b"snapshot-unavailable"))
 """
 
 # Run only over the pinned, fresh guest SSH connection. Before producing an
@@ -252,7 +318,7 @@ def command(args, work, *, timeout=30, stdin=None, check=True):
     return result
 
 
-def qemu_arguments(arch, port, firmware):
+def qemu_arguments(arch, port, firmware, *, distribution=None):
     require(1024 <= port <= 65535 and (arch != "arm64" or firmware), "invalid QEMU port or missing arm64 firmware")
     binary, machine = ARCH[arch]
     args = [binary, "-machine", machine, "-accel", "tcg,thread=multi", "-cpu", "max", "-smp", "2", "-m", "3072",
@@ -264,6 +330,10 @@ def qemu_arguments(arch, port, firmware):
             "-device", "virtio-blk-pci,drive=disk,bootindex=1",
             "-drive", "if=none,id=seed,file=seed.iso,format=raw,readonly=on",
             "-device", "virtio-blk-pci,drive=seed"]
+    if distribution == "debian" and arch == "amd64":
+        # Debian BTS #1111240 describes a pre-kernel GRUB failure with an ISA
+        # serial console and no video device. Expose VGA without opening a display.
+        args.extend(["-device", "VGA"])
     if firmware:
         args.extend(["-drive", "if=pflash,file=firmware-code.fd,format=raw,readonly=on",
                      "-drive", "if=pflash,file=firmware-vars.fd,format=raw"])
@@ -312,6 +382,10 @@ def ssh_arguments(port):
             "-o", "ForwardAgent=no", "-o", "ControlMaster=no", "-o", "ConnectTimeout=4", "root@127.0.0.1"]
 
 
+APT_STATUS_MARKER = re.compile(rb"package fixture apt status: (-?[0-9]{1,3})")
+APT_ERROR_MARKER = re.compile(rb"package fixture apt error: ([A-Za-z0-9 .,:;()!?=+_%\-\[\]]{1,160})")
+
+
 def guest_failure(action, stderr):
     stderr = stderr or b""
     tail = stderr[-(16 << 10):]
@@ -320,6 +394,13 @@ def guest_failure(action, stderr):
     lines = list(reversed(tail.split(b"\n")))
     stage = next((GUEST_STAGE_MARKERS[line] for line in lines if line in GUEST_STAGE_MARKERS), "unreported")
     detail = f"last stage: {stage}"
+    if action == "exercise" and stage.startswith("prior-apt-"):
+        status = next((match for line in lines if (match := APT_STATUS_MARKER.fullmatch(line))), None)
+        if status is not None and 0 < abs(int(status[1])) <= 255:
+            detail += f", apt exit: {int(status[1])}"
+            errors = [match[1].decode("ascii") for line in lines if (match := APT_ERROR_MARKER.fullmatch(line))]
+            if errors:
+                detail += ", apt errors: " + " | ".join(reversed(errors[:3]))
     if action == "start-ovs-fixture":
         category = next((GUEST_OVS_FAILURE_MARKERS[line] for line in lines if line in GUEST_OVS_FAILURE_MARKERS), None)
         if category is not None:
@@ -356,12 +437,15 @@ def wait_guest(vm, work, port, args, nonce, previous=None):
     deadline = time.monotonic() + args.boot_timeout
     observed = set()
     saw_seed = False
+    boot_snapshot = set()
     while time.monotonic() < deadline:
         require_qemu_running(vm, work, "guest readiness")
         # The serial log spans both boots. A first-boot marker is never
         # presented as evidence of readiness after the reboot.
-        if not previous and not saw_seed:
-            saw_seed = seed_console_seen(work)
+        if not previous:
+            markers = console_lines(work)
+            saw_seed |= SEED_CONSOLE_MARKER in markers
+            boot_snapshot.update(BOOT_CONSOLE_MARKERS[line] for line in markers if line in BOOT_CONSOLE_MARKERS)
         try:
             mode = "with-fixture" if previous else "fresh-guest"
             result = guest(work, port, [args.guest_python, "-I", "-B", "-c", GUEST_PROBE, nonce, mode], timeout=10, check=False)
@@ -381,8 +465,13 @@ def wait_guest(vm, work, port, args, nonce, previous=None):
     which = "a new boot" if previous else "a pinned guest SSH and systemd identity"
     categories = ",".join(sorted(observed)) or "no-attempt"
     detail = f"readiness={categories}, serial={serial_readiness(work)}"
-    if not previous and (saw_seed or seed_console_seen(work)):
-        detail += ", seed=seed-consumed"
+    if not previous:
+        markers = console_lines(work)
+        if saw_seed or SEED_CONSOLE_MARKER in markers:
+            detail += ", seed=seed-consumed"
+        boot_snapshot.update(BOOT_CONSOLE_MARKERS[line] for line in markers if line in BOOT_CONSOLE_MARKERS)
+        if boot_snapshot:
+            detail += ", guest-snapshot=" + ",".join(sorted(boot_snapshot))
     raise RuntimeError(f"did not observe {which} within the boot budget ({detail})")
 
 
@@ -398,10 +487,10 @@ def readiness_category(stderr, fallback):
     return next((category for category, markers in SSH_READINESS_ERRORS if any(marker in tail for marker in markers)), fallback)
 
 
-def seed_console_seen(work):
+def console_lines(work):
     tail = bounded_log_tail(work / "serial.log") or b""
     complete, _, _ = tail.rpartition(b"\n")
-    return any(line.removesuffix(b"\r") == SEED_CONSOLE_MARKER for line in complete.split(b"\n"))
+    return {line.removesuffix(b"\r") for line in complete.split(b"\n")}
 
 
 def serial_readiness(work):
@@ -586,7 +675,8 @@ def qualification(args):
             copy_verified(args.firmware_vars, work / "firmware-vars.fd", args.firmware_vars_sha256, MAX_FIRMWARE)
         command(["qemu-img", "create", "-f", "qcow2", "-F", "raw", "-b", "base.raw", "overlay.qcow2"], work)
         make_seed(work, nonce, port, package_network=True)
-        with launched(qemu_arguments(args.arch, port, bool(args.firmware_code)), work) as vm:
+        qemu = qemu_arguments(args.arch, port, bool(args.firmware_code), distribution=args.distribution)
+        with launched(qemu, work) as vm:
             before = wait_guest(vm, work, port, args, nonce)
             prefix = exercise(work, port, args, nonce, before, offline_ovs)
             after = wait_guest(vm, work, port, args, nonce, before)

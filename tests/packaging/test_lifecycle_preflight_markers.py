@@ -7,6 +7,7 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -118,23 +119,50 @@ class LifecyclePreflightMarkers(unittest.TestCase):
         ])
 
     def test_deb_manager_failure_keeps_exact_offline_command_and_outputs_fixed_stage(self):
-        artifact = Path("/private/fixture.deb")
         prefix = ["apt-get", "-y", "--no-download", "--no-install-recommends", "--no-remove"]
-        for action, options in (("install", []), ("upgrade", ["--only-upgrade"])):
-            stderr, stdout = io.StringIO(), io.StringIO()
-            result = SimpleNamespace(returncode=100, stdout=b"private output", stderr=(
-                b"W: incidental private path or permission denied\n"
-                b"E: Packages need to be removed but remove is disabled.\n"
-            ))
-            with redirect_stderr(stderr), redirect_stdout(stdout), \
-                    patch.object(lifecycle.subprocess, "run", return_value=result) as command:
-                with self.assertRaisesRegex(RuntimeError, "apt-get failed with status 100"):
-                    lifecycle.package_change("deb", action, {"path": artifact}, progress=lifecycle.exercise_stage)
-            command.assert_called_once()
-            self.assertEqual(command.call_args.args[0], [*prefix, *options, "install", str(artifact)])
-            self.assertEqual(command.call_args.kwargs["timeout"], 180)
-            self.assertEqual(stdout.getvalue(), "")
-            self.assertEqual(stderr.getvalue().splitlines(), ["package fixture stage: prior-apt-removal-disabled"])
+        content = b"reviewed-deb-fixture"
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            artifact = root / "prior.deb"
+            artifact.write_bytes(content)
+            package = {"architecture": "arm64", "version": "0.1.0", "package_version": "0.1.0-1",
+                       "path": artifact, "sha256": lifecycle.digest(content)}
+            for action, options in (("install", []), ("upgrade", ["--only-upgrade"])):
+                stderr, stdout = io.StringIO(), io.StringIO()
+                def apt_status(arguments, *, timeout, **_kwargs):
+                    self.assertEqual(arguments[:len(prefix + options)], prefix + options)
+                    self.assertEqual(arguments[-2:], ["install", str(artifact)])
+                    self.assertEqual(timeout, 180)
+                    index = len(prefix + options)
+                    self.assertEqual(arguments[index], "-o")
+                    key, value = arguments[index + 1].split("=", 1)
+                    archive = Path(value)
+                    self.assertEqual(key, "Dir::Cache::Archives")
+                    self.assertEqual(archive.parent, root)
+                    self.assertEqual((archive / "ovs-webui_0.1.0-1_arm64.deb").read_bytes(), content)
+                    return SimpleNamespace(returncode=100, stdout=b"private output", stderr=(
+                        b"W: incidental private path or permission denied\n"
+                        b"E: Packages need to be removed but remove is disabled.\n"
+                    ))
+                with redirect_stderr(stderr), redirect_stdout(stdout), \
+                        patch.dict(lifecycle.os.environ, {"OVS_WEBUI_PACKAGE_VM": "0"}), \
+                        patch.object(lifecycle, "ROOT", root), \
+                        patch.object(lifecycle, "approved_package", side_effect=Path), \
+                        patch.object(lifecycle.subprocess, "run", side_effect=apt_status) as command:
+                    with self.assertRaisesRegex(RuntimeError, "apt-get failed with status 100"):
+                        lifecycle.package_change("deb", action, package, progress=lifecycle.exercise_stage)
+                command.assert_called_once()
+                self.assertEqual(list(root.iterdir()), [artifact])
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(stderr.getvalue().splitlines(), ["package fixture stage: prior-apt-removal-disabled"])
+            artifact.write_bytes(b"unreviewed bytes")
+            with patch.object(lifecycle, "ROOT", root), \
+                    patch.object(lifecycle, "approved_package", side_effect=Path), \
+                    patch.object(lifecycle.subprocess, "run") as command:
+                with self.assertRaisesRegex(RuntimeError, "reviewed DEB cache input changed"):
+                    lifecycle.package_change("deb", "install", package)
+            command.assert_not_called()
+            self.assertEqual(list(root.iterdir()), [artifact])
 
     def test_apt_diagnostics_only_accept_bounded_fatal_failure_signatures(self):
         for raw, label in ((b"E: Could not get lock /private", "lock-unavailable"),
@@ -150,9 +178,50 @@ class LifecyclePreflightMarkers(unittest.TestCase):
             stderr = io.StringIO()
             with redirect_stderr(stderr), patch.object(lifecycle.subprocess, "run", side_effect=failure) as command:
                 with self.assertRaises(type(failure)):
-                    lifecycle.package_change("deb", "install", {"path": Path("/private/fixture.deb")}, progress=lifecycle.exercise_stage)
+                    lifecycle.apt_package_change(["apt-get"], lifecycle.exercise_stage)
             command.assert_called_once()
             self.assertEqual(stderr.getvalue().splitlines(), ["package fixture stage: prior-apt-" + label])
+
+    def test_guest_fatal_details_redact_paths_urls_and_opaque_values(self):
+        bad = (
+            b"W: warning from /private/ignored\n"
+            b"E: contains a control character \x1b[31m\n"
+            b"E: contains non-ASCII content \xff\n"
+            b"E: package request authentication token is abcde\n"
+            b"E: Problem executing scripts DPkg::Post-Invoke 'sh -c '/private/hook path' secret=private'\n"
+            b"dpkg: error processing archive /private/app.deb at https://example.invalid/private\n"
+            b"E: rejected %2Fprivate%2Ffile 93e1212345abcdef934212341ba for " + b"abc " * 60 + b"\n"
+            b"E: fourth line must not be forwarded\n"
+        )
+        details = lifecycle.apt_failure_details(bad)
+        self.assertEqual(details[:2], [
+            "E: Problem executing scripts DPkg::Post-Invoke [redacted]",
+            "dpkg: error processing archive [redacted] at [redacted]",
+        ])
+        self.assertEqual(len(details), 3)
+        self.assertTrue(details[2].startswith("E: rejected [redacted] [redacted] for "))
+        for line in details:
+            self.assertRegex(line, r"^[A-Za-z0-9 .,:;()!?=+_%\-\[\]]{1,160}$")
+        self.assertEqual(lifecycle.apt_failure_details(b"z" * (16 << 10) + b"E: partial line"), [])
+
+    def test_guarded_apt_status_survives_empty_stderr_without_forwarding_stdout(self):
+        for opt_in, result, details in (
+            ("1", SimpleNamespace(returncode=-9, stderr=b"", stdout=b"E: private stdout"), [
+                "package fixture apt status: -9",
+            ]),
+            ("1", SimpleNamespace(returncode=100, stderr=b"E: bad option\n", stdout=b"E: private stdout"), [
+                "package fixture apt status: 100", "package fixture apt error: E: bad option",
+            ]),
+            ("0", SimpleNamespace(returncode=100, stderr=b"E: bad option\n", stdout=b"E: private stdout"), []),
+        ):
+            stderr, stdout = io.StringIO(), io.StringIO()
+            with redirect_stderr(stderr), redirect_stdout(stdout), \
+                    patch.dict(lifecycle.os.environ, {"OVS_WEBUI_PACKAGE_VM": opt_in}), \
+                    patch.object(lifecycle.subprocess, "run", return_value=result):
+                with self.assertRaisesRegex(RuntimeError, "apt-get failed with status"):
+                    lifecycle.apt_package_change(["apt-get"], lifecycle.exercise_stage)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertEqual(stderr.getvalue().splitlines(), ["package fixture stage: prior-apt-failed", *details])
 
     def test_installed_version_and_disabled_services_are_separate_boundaries(self):
         name = "usr/libexec/ovs-mgrd"

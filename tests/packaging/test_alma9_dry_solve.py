@@ -1,6 +1,8 @@
 from pathlib import Path
+import ast
 import gzip
 import json
+import stat
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -124,7 +126,9 @@ class AlmaDrySolveTests(unittest.TestCase):
         for message, category in (
             (b"error: can't create transaction lock on /var/lib/rpm/.rpm.lock (Permission denied)\n", "default-lock"),
             (b"error: can't create transaction lock on /usr/lib/sysimage/rpm/.rpm.lock (Permission denied)\n", "default-lock"),
-            (b"error: can't create transaction lock on /run/private/rpmdb/.rpm.lock (Permission denied)\n", "private-lock"),
+            (b"error: can't create transaction lock on /run/private/rpmdb/.rpm.lock (Permission denied)\n", "private-lock-denied"),
+            (b"error: can't create transaction lock on /run/private/rpmdb/.rpm.lock (Success)\n", "private-lock-unset"),
+            (b"error: can't create transaction lock on /run/private/rpmdb/.rpm.lock (unreviewed detail)\n", "private-lock-other"),
             (b"error: can't create transaction lock on /private/another/.rpm.lock (Permission denied)\n", "transaction-lock"),
             (b"error: Unable to open sqlite database /private/rpmdb.sqlite: unable to open database file\n", "sqlite-open"),
             (b"error: sqlite failure: INSERT INTO /private/foo: database is locked\n", "sqlite-locked"),
@@ -224,6 +228,45 @@ class SameBootSolveTests(unittest.TestCase):
     def observe(self, work, exported):
         return solve.observe_in_guest(work, 32323, self.nonce, self.before, self.report, self.raw, 52, 2,
                                       work / "metadata", self.metadata_sha, exported)
+
+    def test_root_labels_only_the_verified_empty_work_directory(self):
+        ast.parse(solve.GUEST_STAGE, feature_version=(3, 9))
+        ast.parse(solve.GUEST_SOLVE, feature_version=(3, 9))
+        mode = stat.S_IFDIR | 0o700
+        initial = SimpleNamespace(st_uid=0, st_gid=0, st_mode=mode, st_dev=7, st_ino=8)
+        final = SimpleNamespace(st_uid=65534, st_gid=65534, st_mode=mode, st_dev=7, st_ino=8)
+        for enforcing, executable_type in [(b"1\n", b"rpmdb_exec_t"), (b"0\n", b"rpmdb_exec_t"), (b"1\n", b"bin_t")]:
+            work, enforce, executable = Mock(), Mock(), Mock()
+            work.name = "work"
+            work.resolve.return_value = work
+            work.iterdir.return_value = []
+            work.lstat.side_effect = [initial, final]
+            enforce.read_bytes.return_value = enforcing
+            executable.resolve.return_value = executable
+            executable.lstat.return_value = SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o755)
+            with self.subTest(enforcing=enforcing, exec_type=executable_type), patch.object(
+                    solve, "Path", side_effect=[enforce, executable]), patch.object(
+                    solve, "selinux_type", side_effect=[executable_type, b"rpmdb_tmp_t"]), patch.object(
+                    solve.subprocess, "run") as chcon, patch.object(solve.os, "chown", create=True) as chown:
+                if (enforcing, executable_type) == (b"1\n", b"rpmdb_exec_t"):
+                    solve.prepare_guest_work(work, 65534, 65534)
+                    self.assertEqual(chcon.call_args.args[0], ["/usr/bin/chcon", "--type", "rpmdb_tmp_t", "--", str(work)])
+                    chown.assert_called_once_with(work, 65534, 65534, follow_symlinks=False)
+                else:
+                    with self.assertRaises(AssertionError):
+                        solve.prepare_guest_work(work, 65534, 65534)
+                    chcon.assert_not_called()
+                    chown.assert_not_called()
+
+    def test_unavailable_work_label_prevents_native_solve(self):
+        ready = subprocess.CompletedProcess([], 0, b"", b"")
+        denied = subprocess.CompletedProcess([], 1, b"", solve.WORK_LABEL_MARKER + b"\n/private/detail\n")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(solve.metadata, "verify_materialized", return_value={}), \
+                patch.object(solve, "inputs_for_guest", return_value=[]), patch.object(
+                    solve.stock.vm, "guest", side_effect=[ready, denied]) as guest:
+            result = self.observe(Path(tmp).resolve(), ("", STOCK_HEADERS))
+        self.assertEqual(result, {**self.identity, "state": "unavailable", "reason": "solver-private-work-label-unavailable"})
+        self.assertEqual(guest.call_count, 2)
 
     def test_absent_export_or_bindings_does_not_stage_anything(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(solve.stock.vm, "upload") as upload, patch.object(
