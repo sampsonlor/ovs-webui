@@ -102,6 +102,21 @@ class NobleBootRehearsalTests(unittest.TestCase):
             self.assertIn("extract_validated(source, capacity, root, layout, rows)", args[4])
             self.assertEqual(guest.call_args.kwargs, {"action": "readonly-inputs", "timeout": 120})
 
+    def test_signed_arm_firmware_is_copied_to_both_qemu_flash_paths(self):
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder)
+            evidence = {}
+            for role, name in rehearsal.noble.FIRMWARE_FILES.items():
+                source = work / name
+                source.write_bytes(role.encode("ascii"))
+                evidence[role] = {"sha256": rehearsal.noble.digest(source)}
+            package = rehearsal.noble.FIRMWARE_PACKAGE
+            with (patch.object(rehearsal.noble, "download_archive_packages", return_value={package: {}}),
+                  patch.object(rehearsal.noble, "stage_firmware", return_value=([], evidence))):
+                rehearsal.stage_arm_firmware(work)
+            for role in rehearsal.noble.FIRMWARE_FILES:
+                self.assertEqual((work / f"firmware-{role}.fd").read_bytes(), role.encode("ascii"))
+
 
 if __name__ == "__main__":
     unittest.main()

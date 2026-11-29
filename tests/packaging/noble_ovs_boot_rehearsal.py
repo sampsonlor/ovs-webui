@@ -307,7 +307,22 @@ def guest_phase(work, endpoint, mode, nonce, identity, intent_sha256=None):
     if intent_sha256 is not None:
         args.append(intent_sha256)
     action = "exercise" if mode == "prepare" else "verify-reboot"
-    return load_json(qemu.guest(work, endpoint, args, action=action, timeout=250).stdout)
+    try:
+        result = qemu.guest(work, endpoint, args, action=action, timeout=250)
+    except RuntimeError as error:
+        match = re.match(r"guest action (?:exercise|verify-reboot) failed \(last stage: ([a-z0-9-]+)", str(error))
+        if match and match[1] in qemu.GUEST_EXERCISE_STAGES:
+            stage(match[1])
+        raise
+    return load_json(result.stdout)
+
+
+def stage_arm_firmware(work):
+    selected = noble.download_archive_packages(work, "arm64", "ubuntu", noble.ubuntu_sources("arm64"),
+                                               {noble.FIRMWARE_PACKAGE: noble.FIRMWARE_VERSION})
+    _, evidence = noble.stage_firmware(work, selected[noble.FIRMWARE_PACKAGE])
+    for role, filename in noble.FIRMWARE_FILES.items():
+        qemu.copy_verified(work / filename, work / f"firmware-{role}.fd", evidence[role]["sha256"], qemu.MAX_FIRMWARE)
 
 
 def qualification(args):
@@ -324,14 +339,14 @@ def qualification(args):
         base_digest = noble.digest(image)
         qemu.copy_verified(image, work / "base.raw", base_digest, qemu.MAX_DISK, sparse=True)
         (work / "base.raw").chmod(0o400)
+        stage("noble-ovs-base-image-verified")
         if serial:
             from qemu_serial_ssh import HOST_KEY_PORT
 
             port = HOST_KEY_PORT
             (work / "serial-ssh-proxy.py").write_bytes(Path(__file__).with_name("qemu_serial_ssh.py").read_bytes())
-            selected = noble.download_archive_packages(work, args.arch, "ubuntu", noble.ubuntu_sources(args.arch),
-                                                       {noble.FIRMWARE_PACKAGE: noble.FIRMWARE_VERSION})
-            noble.stage_firmware(work, selected[noble.FIRMWARE_PACKAGE])
+            stage_arm_firmware(work)
+            stage("noble-ovs-arm-firmware-verified")
         else:
             with socket.socket() as listener:
                 listener.bind(("127.0.0.1", 0))
@@ -341,19 +356,24 @@ def qualification(args):
         original = overlay.lstat()
         overlay_sha = overlay_identity(overlay, original, nonce)
         qemu.make_seed(work, nonce, port, package_network=True, loopback_banner=serial, serial_ssh=serial)
+        stage("noble-ovs-overlay-and-seed-verified")
         vm_args = qemu.qemu_arguments(args.arch, port, serial, distribution="ubuntu", serial_ssh=serial) + media.qemu_args()
         probe = SimpleNamespace(arch=args.arch, distribution="ubuntu", release="24.04", guest_python="/usr/bin/python3",
                                 boot_timeout=args.boot_timeout)
         with qemu.launched(vm_args, work) as vm:
+            stage("noble-ovs-qemu-launched")
             port = qemu.SerialEndpoint(port, vm.pid) if serial else port
             with qemu.boot_endpoint(work, port) as endpoint:
                 guest = qemu.wait_guest(vm, work, endpoint, probe, nonce)
+                stage("noble-ovs-first-boot-authenticated")
                 before = boot_identity(args, guest, overlay_sha)
                 qemu.guest(work, endpoint, [probe.guest_python, "-I", "-B", "-c", qemu.GUEST_PREPARE,
                                            nonce, before["machine_id"], before["boot_id"]], action="prepare")
                 load_guest_inputs(work, endpoint, probe.guest_python, nonce, guest, layout, rows)
+                stage("noble-ovs-readonly-inputs-verified")
                 first = guest_phase(work, endpoint, "prepare", nonce, before)
                 verify_first(before, first, executables)
+                stage("noble-ovs-first-handoff-verified")
                 intent = first["intent_sha256"]
                 reboot = qemu.guest(work, endpoint, ["systemctl", "--no-block", "reboot"], action="reboot",
                                     timeout=30, check=False)
@@ -362,6 +382,7 @@ def qualification(args):
                 guest_after = qemu.wait_guest(vm, work, endpoint, probe, nonce, guest, require_package_fixture=False)
                 after = boot_identity(args, guest_after, overlay_identity(overlay, original, nonce))
                 require_changed_boot(before, after)
+                stage("noble-ovs-second-boot-authenticated")
                 recovered = guest_phase(work, endpoint, "restore", nonce, after, intent)
                 qemu.require_qemu_running(vm, work, "final OVS recovery witness")
                 require(overlay_identity(overlay, original, nonce) == overlay_sha, "disposable guest overlay changed")
