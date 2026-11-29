@@ -316,7 +316,11 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                     payload.get('preflight', {}).get('expected_generation_id') == generation)
 
         eventually(lifecycle_ready)
-        assert get('/inventory/topology')['truncated'] is False, 'browser fixture exceeds the complete topology budget'
+        tunnel_review = get('/inventory/topology?domain=tunnel')
+        tunnel_target = tunnel_bridge['management_id'] + ':tun-ui-new'
+        assert tunnel_review['truncated'] is False and tunnel_review['tunnel_editable'] is True, \
+            'browser fixture must expose a complete locally provisioned tunnel review'
+        assert tunnel_review['tunnel_creation_targets'].get(tunnel_target) is True, 'reviewed tunnel name is unavailable'
         # The test runner prints test names and sanitized assertions only. No HAR,
         # network trace, storageState or fixture credentials are retained.
         env = dict(os.environ, OVS_FRONTEND_FIXTURE=str(path))

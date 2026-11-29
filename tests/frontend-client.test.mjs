@@ -166,7 +166,8 @@ await test('static tunnel routes and Safe Apply retain independent capability, s
   for (const [path, url] of [
     ['/switching/tunnels?filter=vxlan&limit=1&cursor=sealed', '/tunnels?filter=vxlan&limit=1&cursor=sealed'],
     [`/switching/tunnels/${resource}`, `/tunnels/${resource}`],
-    ['/switching/tunnels/new', '/inventory/topology'],
+    ['/switching/tunnels/new', '/inventory/topology?domain=tunnel'],
+    ['/switching/topology', '/inventory/topology'],
   ]) {
     const calls = [];
     const c = new Controller(new API(async request => {
@@ -177,6 +178,7 @@ await test('static tunnel routes and Safe Apply retain independent capability, s
     }, storage()), path);
     await c.refresh();
     assert.ok(calls.includes('/api/v1' + url));
+    if (path === '/switching/tunnels/new') assert.ok(!calls.includes('/api/v1/inventory/topology'));
   }
   const denied = new Controller(new API(async request => {
     assert.ok(!request.includes('/api/v1/tunnels'));

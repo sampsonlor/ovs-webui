@@ -653,7 +653,7 @@ export class Controller {
       ) {
         resourceURL =
           path === '/switching/tunnels/new'
-            ? '/inventory/topology'
+            ? '/inventory/topology?domain=tunnel'
             : parts.length === 2
               ? '/tunnels' + query
               : `/tunnels/${encodeURIComponent(parts[2])}`;

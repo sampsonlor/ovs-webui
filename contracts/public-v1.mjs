@@ -444,8 +444,8 @@ add('/contract', 'get', 'readContract', 'ContractInfo', '', 33, { public: true }
 add('/runtime', 'get', 'readRuntime', 'Runtime', '', 31, { public: true });
 add('/inventory', 'get', 'readInventory', 'Resource', 'inventory.read', 36);
 add('/inventory/topology', 'get', 'readInventoryTopology', 'Resource', 'inventory.read', 42);
-api.paths['/inventory/topology'].get.parameters.push(param('domain', 'query', choices('mirror')));
-api.paths['/inventory/topology'].get.description='Bounded native topology review. Optional domain=mirror limits the public selector to locally provisioned Mirror creation Bridges and their Port/Interface/Mirror graph; server validation and native CAS retain the complete private dependency graph. Truncation closes creation.';
+api.paths['/inventory/topology'].get.parameters.push(param('domain', 'query', choices('mirror','tunnel')));
+api.paths['/inventory/topology'].get.description='Bounded native topology review. The optional domain limits the selector to locally provisioned Bridges and their complete graph for creation. Mirror scope includes Port, Interface, and Mirror rows. Tunnel scope includes Port and Interface rows. Server validation and native CAS retain the complete private dependency graph. Truncation prevents creation.';
 add('/inventory/schema', 'get', 'readInventorySchema', 'ResourcePage', 'inventory.read', 36, { page: true });
 const evidenceFilters = [param('correlation_id', 'query', id), param('object_id', 'query', id), param('job_id', 'query', id), param('origin', 'query', choices('Manager', 'External', 'Unknown'))];
 for (const [path, kind, capability] of [['events', 'event', 'event.read'], ['audit', 'audit', 'audit.read']]) {

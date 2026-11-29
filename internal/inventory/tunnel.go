@@ -51,6 +51,70 @@ func (s *Service) SetLocalTunnelCreates(targets []string) error {
 	return nil
 }
 
+// Select only complete creation graphs for the public tunnel selector. The
+// private snapshot, including unrelated receive identities, is never changed.
+func tunnelCreationSelection(t candidate.TopologySnapshot) (map[string]bool, map[string]bool, bool) {
+	selected, targets := map[string]bool{}, map[string]bool{}
+	parents := map[candidate.Binding]int{}
+	native := map[string]int{}
+	for _, node := range t.Nodes {
+		native[Key(node.Binding.Table, node.Binding.OVSUUID)]++
+		if node.Binding.Table == "Bridge" || node.Binding.Table == "Port" {
+			for _, child := range node.Links {
+				parents[child]++
+			}
+		}
+	}
+	complete := true
+	for target, allowed := range t.TunnelCreates {
+		id, name, split := strings.Cut(target, ":")
+		if !allowed || !split || !candidate.ValidBridgeName(name) || !t.TunnelAuthority[id] {
+			continue
+		}
+		bridge, known := t.Nodes[id]
+		if !known || bridge.Binding.Table != "Bridge" || bridge.Binding.ManagementID != id || !apitypes.ManagementID(bridge.Binding.Generation) ||
+			!apitypes.UUID(bridge.Binding.OVSUUID) || native[Key("Bridge", bridge.Binding.OVSUUID)] != 1 {
+			complete = false
+			continue
+		}
+		graph := map[string]bool{id: true}
+		valid := len(bridge.Links) != 0
+		load := func(binding candidate.Binding, table string) (candidate.TopologyNode, bool) {
+			node, ok := t.Nodes[binding.ManagementID]
+			return node, ok && node.Binding == binding && binding.Table == table &&
+				binding.Generation == bridge.Binding.Generation && apitypes.ManagementID(binding.ManagementID) && apitypes.UUID(binding.OVSUUID) &&
+				parents[binding] == 1 && native[Key(table, binding.OVSUUID)] == 1 && !graph[binding.ManagementID]
+		}
+		for _, portBinding := range bridge.Links {
+			port, ok := load(portBinding, "Port")
+			if !ok || len(port.Links) == 0 {
+				valid = false
+				break
+			}
+			graph[portBinding.ManagementID] = true
+			for _, member := range port.Links {
+				if _, ok := load(member, "Interface"); !ok {
+					valid = false
+					break
+				}
+				graph[member.ManagementID] = true
+			}
+			if !valid {
+				break
+			}
+		}
+		if !valid {
+			complete = false
+			continue
+		}
+		for member := range graph {
+			selected[member] = true
+		}
+		targets[target] = true
+	}
+	return selected, targets, complete
+}
+
 func projectTunnel(v *view, allow, creates map[string]bool, revision string, out *candidate.Snapshot) {
 	t := &out.Topology
 	t.TunnelAuthority, t.TunnelCreates = map[string]bool{}, map[string]bool{}
