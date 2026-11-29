@@ -39,6 +39,8 @@ func (s *neighborRoute) dump(ctx context.Context, operation uint16, family byte,
 		expected, headerSize = unix.RTM_NEWADDR, unix.SizeofIfAddrmsg
 	case operation == unix.RTM_GETROUTE && (family == unix.AF_INET || family == unix.AF_INET6):
 		expected, headerSize = unix.RTM_NEWROUTE, unix.SizeofRtMsg
+	case operation == unix.RTM_GETRULE && (family == unix.AF_INET || family == unix.AF_INET6):
+		expected, headerSize = unix.RTM_NEWRULE, 12 // struct fib_rule_hdr
 	default:
 		return apitypes.Fail(503, "NEIGHBORS_DUMP_UNPROVEN")
 	}

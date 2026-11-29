@@ -3,14 +3,17 @@
 package ovsdb
 
 import (
+	"context"
 	"github.com/sampsonlor/ovs-webui/internal/apitypes"
 	"github.com/sampsonlor/ovs-webui/internal/candidate"
+	host "github.com/sampsonlor/ovs-webui/internal/provider/linux"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func topologyHostIdentities(c candidate.Candidate) (map[string]string, error) {
@@ -33,7 +36,12 @@ func topologyHostCheck(c candidate.Candidate) error {
 	if !ok {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
 	g := i.Topology
+	if err := topologyOfflineAttachmentCheck(ctx, g); err != nil {
+		return err
+	}
 	before, after := g.Before, g.After
 	if g.Compensating {
 		before, after = g.After, g.Restored
@@ -95,7 +103,12 @@ func topologyHostApplied(c candidate.Candidate) error {
 	if !ok {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
 	g := i.Topology
+	if err := topologyOfflineAttachmentCheck(ctx, g); err != nil {
+		return err
+	}
 	before, after := g.Before, g.After
 	if g.Compensating {
 		before, after = g.After, g.Restored
@@ -106,6 +119,19 @@ func topologyHostApplied(c candidate.Candidate) error {
 		}
 		if _, err := net.InterfaceByName(n.Name); err == nil {
 			return apitypes.Fail(409, "HOST_INTERFACE_REMOVAL_PENDING")
+		}
+	}
+	return nil
+}
+
+func topologyOfflineAttachmentCheck(ctx context.Context, g *candidate.TopologyChange) error {
+	for _, n := range topologyOfflineAttachments(g) {
+		link, err := net.InterfaceByName(n.Name)
+		if err != nil {
+			return apitypes.Fail(409, "HOST_DEVICE_UNPROVEN")
+		}
+		if err = host.CheckOfflineAttachment(ctx, link.Name, link.Index); err != nil {
+			return err
 		}
 	}
 	return nil

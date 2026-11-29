@@ -1,0 +1,133 @@
+name: Native Noble OVS conversion and two-boot rollback
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/noble-ovsdb-file-rehearsal.yml
+      - tests/packaging/NOBLE_OVSDB_REHEARSAL.md
+      - tests/packaging/noble_ovs_boot_rehearsal.py
+      - tests/packaging/noble_ovs_conversion_rehearsal.py
+      - tests/packaging/noble_ovs_daemon_rehearsal.py
+      - tests/packaging/noble_ovs_transition_inputs.py
+      - tests/packaging/qemu_lifecycle.py
+      - tests/packaging/qemu_readonly_inputs.py
+      - tests/packaging/test_noble_ovs_boot_rehearsal.py
+      - tests/packaging/test_noble_ovs_conversion_rehearsal.py
+      - tests/packaging/test_noble_ovs_daemon_rehearsal.py
+      - tests/packaging/test_noble_ovs_transition_inputs.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-file-rehearsal:
+    name: Native Noble OVSDB file, daemon and reboot rehearsal (${{ matrix.arch }})
+    if: github.repository == 'sampsonlor/ovs-webui'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            machine: x86_64
+            runner: ubuntu-24.04
+            emulator: qemu-system-x86
+          - arch: arm64
+            machine: aarch64
+            runner: ubuntu-24.04-arm
+            emulator: qemu-system-arm
+    env:
+      FIXTURE_ARCH: ${{ matrix.arch }}
+      FIXTURE_MACHINE: ${{ matrix.machine }}
+      FIXTURE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ env.FIXTURE_REVISION }}
+      - name: Verify fixture input and recovery rules
+        shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = "$FIXTURE_MACHINE"
+          test "$(git rev-parse HEAD)" = "$FIXTURE_REVISION"
+          PYTHONPATH=tests/packaging python3 -B -m unittest \
+            test_noble_ovs_transition_inputs test_noble_ovs_conversion_rehearsal \
+            test_noble_ovs_daemon_rehearsal test_noble_ovs_boot_rehearsal
+      - name: Prepare QEMU tools on the disposable runner
+        shell: bash
+        env:
+          FIXTURE_EMULATOR: ${{ matrix.emulator }}
+        run: |
+          opts=(-o Dir::Etc::sourceparts=- -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Acquire::Retries=3)
+          sudo apt-get "${opts[@]}" -o APT::Update::Error-Mode=any update
+          sudo apt-get "${opts[@]}" install -y --no-install-recommends "$FIXTURE_EMULATOR" qemu-utils cloud-image-utils genisoimage
+      - name: Verify signed inputs and run native conversion and daemon handoff
+        shell: bash
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/noble-ovsdb-inputs.XXXXXXXX")
+          report="$RUNNER_TEMP/noble-ovsdb-file-evidence"
+          mkdir -m 0700 "$report"
+          python3 -B tests/packaging/noble_ovs_transition_inputs.py --arch "$FIXTURE_ARCH" \
+            --output "$work/signed" > "$report/signed-inputs.json"
+          cmp -s "$report/signed-inputs.json" "$work/signed/manifest.json"
+          input_sha=$(sha256sum "$work/signed/manifest.json" | cut -d ' ' -f 1)
+          python3 -B tests/packaging/noble_ovs_conversion_rehearsal.py --arch "$FIXTURE_ARCH" --inputs "$work/signed" \
+            --manifest-sha256 "$input_sha" > "$report/file-rehearsal.json"
+          jq -e --arg input_sha "$input_sha" --arg arch "$FIXTURE_ARCH" '
+            .scope == "isolated-ovsdb-file-conversion-and-recovery" and
+            .input_manifest_sha256 == $input_sha and .architecture == $arch and
+            .prior_schema.version == "8.5.0" and .candidate_schema.version == "8.5.1" and
+            .prior_schema.prefix_capacity == 3 and .candidate_schema.prefix_capacity == 4 and
+            .independent_old_byte_recovery and .original_copy_preserved and
+            .sealed_database_sha256 != .converted_database_sha256 and
+            .converted_database_sha256 != .candidate_four_prefix_database_sha256 and
+            (.row_identities_verified | keys) == ["Bridge", "Flow_Table", "Open_vSwitch"]
+          ' "$report/file-rehearsal.json" >/dev/null
+          echo "Signed inputs and offline OVSDB recovery verified"
+          python3 -B tests/packaging/noble_ovs_daemon_rehearsal.py prepare-libraries --arch "$FIXTURE_ARCH" \
+            --output "$work/libraries"
+          echo "Reviewed daemon libraries staged"
+          # The runner UID cannot dereference the namespace link of root-owned PID 1.
+          sudo -- /bin/bash -euc '
+            exec 3</proc/1/ns/net
+            exec /usr/bin/unshare --net --setgid "$1" --setuid "$2" -- "${@:3}"
+          ' noble-ovs "$(id -g)" "$(id -u)" \
+            /usr/bin/python3 -B "$PWD/tests/packaging/noble_ovs_daemon_rehearsal.py" run \
+            --arch "$FIXTURE_ARCH" --inputs "$work/signed" --libraries "$work/libraries" \
+            --manifest-sha256 "$input_sha" --pid1-netns-fd 3 > "$report/process-handoff.json"
+          jq -e --arg input_sha "$input_sha" --arg arch "$FIXTURE_ARCH" '
+            .scope == "isolated-native-ovs-process-restart-handoff" and
+            .input_manifest_sha256 == $input_sha and .architecture == $arch and
+            .original_bytes_restored_before_start == true and .guest_reboot_observed == false and
+            .sealed_database_sha256 != .candidate_database_sha256 and
+            (.phases | keys) == ["candidate", "prior", "restored"] and
+            [.phases.prior.schema, .phases.candidate.schema, .phases.restored.schema] == ["8.5.0", "8.5.1", "8.5.0"] and
+            all(.phases[]; .forwarding.after > .forwarding.before) and
+            ([.phases[].processes[] | [.pid, .start_ticks]] | unique | length) == 6
+          ' "$report/process-handoff.json" >/dev/null
+          echo "Unprivileged OVS daemon handoff verified"
+          python3 -B tests/packaging/noble_ovs_boot_rehearsal.py run --arch "$FIXTURE_ARCH" \
+            --inputs "$work/signed" --libraries "$work/libraries" --manifest-sha256 "$input_sha" \
+            > "$report/two-boot-rollback.json"
+          jq -e --arg input_sha "$input_sha" --arg arch "$FIXTURE_ARCH" '
+            .scope == "isolated-noble-ovs-two-boot-rollback" and
+            .input_manifest_sha256 == $input_sha and .architecture == $arch and
+            .guest_reboot_observed == true and .boot_ids.before != .boot_ids.after and
+            .phases.prior.boot_id == .boot_ids.before and .phases.candidate.boot_id == .boot_ids.before and
+            .phases.restored.boot_id == .boot_ids.after and
+            .sealed_database_sha256 == .restored_database_sha256 and
+            .candidate_database_sha256 != .restored_database_sha256 and
+            [.phases.prior.schema, .phases.candidate.schema, .phases.restored.schema] == ["8.5.0", "8.5.1", "8.5.0"] and
+            all(.phases[]; .forwarding.after > .forwarding.before)
+          ' "$report/two-boot-rollback.json" >/dev/null
+      - name: Retain signed input lineage and native rollback evidence
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: noble-${{ matrix.arch }}-ovsdb-file-rehearsal
+          path: ${{ runner.temp }}/noble-ovsdb-file-evidence/
+          if-no-files-found: error
+          retention-days: 7

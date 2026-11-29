@@ -71,6 +71,8 @@ GUEST_FIXTURE_STAGES = (
 )
 GUEST_EXERCISE_STAGES = (
     "exercise-started", "exercise-guard-verified", "clean-guest-verified", "prior-artifact-verified",
+    "noble-ovs-guest-verified", "noble-ovs-inputs-verified", "noble-ovs-intent-published",
+    "noble-ovs-intent-verified", "noble-ovs-recovered-forwarding-verified",
     "candidate-artifact-verified", "ovs-configuration-verified", "ovs-processes-verified",
     "exercise-root-opt-in-verified", "exercise-marker-verified", "exercise-vm-isolation-verified",
     "exercise-platform-verified", "exercise-state-directory-verified", "exercise-artifact-directory-verified",
@@ -665,7 +667,7 @@ def serial_readiness_stderr(work, endpoint, stderr):
     return log + b"\n" + (stderr or b"")[-QEMU_LOG_TAIL:]
 
 
-def wait_guest(vm, work, port, args, nonce, previous=None):
+def wait_guest(vm, work, port, args, nonce, previous=None, *, require_package_fixture=True):
     deadline = time.monotonic() + args.boot_timeout
     trace = trace_ssh_readiness(args)
     serial = isinstance(port, SerialEndpoint)
@@ -682,7 +684,7 @@ def wait_guest(vm, work, port, args, nonce, previous=None):
             saw_seed |= SEED_CONSOLE_MARKER in markers
             boot_snapshot.update(BOOT_CONSOLE_MARKERS[line] for line in markers if line in BOOT_CONSOLE_MARKERS)
         try:
-            mode = "with-fixture" if previous else "fresh-guest"
+            mode = "with-fixture" if previous and require_package_fixture else "fresh-guest"
             probe = [args.guest_python, "-I", "-B", "-c", GUEST_PROBE, nonce, mode]
             attempt = min(NOBLE_ARM64_PROBE_SECONDS, deadline - time.monotonic()) if trace else 10
             if attempt <= 0:

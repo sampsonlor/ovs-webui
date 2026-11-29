@@ -612,6 +612,20 @@ jobs:
                 | go tool test2json -p "native-topology-$group-$schema" | tee "test-results/go-topology-$group-$schema.json"
             done
           done
+      - name: Refuse routed first attachment and recover an address-free device in a private namespace
+        run: |
+          set -o pipefail
+          for schema in 3.3.9 3.7.1 4.0.0; do
+            namespace="ovs-attach-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            sudo ip netns add "$namespace"
+            trap 'sudo ip netns del "$namespace"' EXIT
+            # Give device identity checks the sysfs view of this namespace.
+            sudo -- env OVS_EXECUTION_NATIVE_TEST=1 OVS_EXECUTION_SCHEMA="$PWD/internal/provider/ovsdb/testdata/vswitch-$schema.ovsschema" \
+              ip netns exec "$namespace" outputs/runtime/topology.test -test.run '^TestNativeTopologyOfflineAttachment$' -test.v -test.timeout=180s \
+              | go tool test2json -p "native-topology-OfflineAttachment-$schema" | tee "test-results/go-topology-OfflineAttachment-$schema.json"
+            sudo ip netns del "$namespace"
+            trap - EXIT
+          done
       - name: Retain topology and recovery evidence
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

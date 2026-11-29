@@ -1,0 +1,112 @@
+# Noble OVSDB conversion rehearsal
+
+`Native Noble OVSDB file conversion rehearsal` runs on matching Ubuntu 24.04
+amd64 and arm64 hosted runners. It starts on pull requests to `main` that
+touch the rehearsal files and checks out their exact head commit. Manual
+dispatch is available after the workflow exists on the default branch.
+
+Each cell verifies the 20261126T000000Z archive's exact signed InRelease
+and package indexes. It acquires `openvswitch-common` and `openvswitch-switch`
+using the following reviewed paths.
+
+| Architecture | Prior | Candidate |
+| --- | --- | --- |
+| amd64 | `noble-security` `3.3.0-1ubuntu3.2` | `noble-updates` `3.3.9-0ubuntu0.24.04.1` |
+| arm64 | `noble` `3.3.0-1ubuntu1` | `noble-updates` `3.3.9-0ubuntu0.24.04.1` |
+
+The two `ovsdb-tool` binaries and schemas are unpacked from those packages.
+The runner also verifies and stages the exact `libunbound8` and
+`libevent-2.1-7t64` dependencies in its private working directory.
+
+Run this on the matching unprivileged Ubuntu 24.04 host with the Ubuntu
+archive keyring, Python 3, dpkg, curl, GnuPG and APT. Set `arch` to `amd64`
+or `arm64` to match the host.
+
+```sh
+work=$(mktemp -d)
+python3 -B tests/packaging/noble_ovs_transition_inputs.py --arch "$arch" --output "$work/signed"
+input_sha=$(sha256sum "$work/signed/manifest.json" | cut -d ' ' -f 1)
+python3 -B tests/packaging/noble_ovs_conversion_rehearsal.py --arch "$arch" \
+  --inputs "$work/signed" --manifest-sha256 "$input_sha"
+```
+
+The file rehearsal verifies actual 8.5.0 to 8.5.1 conversion, preserved row
+identities, use of the fourth permitted flow-table prefix, and an independent
+return to the exact sealed 8.5.0 bytes. The workflow retains signed input
+lineage and the native result as separate JSON files in each named
+architecture artifact. It uses only fresh
+local files and never opens an OVS socket or starts a service.
+
+## Two-boot daemon acceptance
+
+The private process-handoff fixture can run before VM reboot qualification.
+It uses the same signed-input output and independently pinned native runtime
+libraries. Prepare the libraries before entering the empty network namespace.
+The launcher opens the PID 1 network namespace handle while privileged. The
+driver checks it against its own network namespace and closes the handle
+before starting the daemons as the ordinary test user.
+
+```sh
+python3 -B tests/packaging/noble_ovs_daemon_rehearsal.py prepare-libraries \
+  --arch "$arch" --output "$work/libraries"
+sudo -- /bin/bash -euc '
+  exec 3</proc/1/ns/net
+  exec /usr/bin/unshare --net --setgid "$1" --setuid "$2" -- "${@:3}"
+' noble-ovs "$(id -g)" "$(id -u)" \
+  /usr/bin/python3 -B "$PWD/tests/packaging/noble_ovs_daemon_rehearsal.py" run \
+  --arch "$arch" --inputs "$work/signed" --libraries "$work/libraries" \
+  --manifest-sha256 "$input_sha" --pid1-netns-fd 3
+```
+
+The fixture launches the old database and switch daemons as foreground
+children. It checks their executable bytes, PID/start identity, private
+socket peers, schema, and dummy output-port counters. It repeats these
+checks for the converted database and candidate daemons, then for a fresh
+old database restored from the exactly sealed source bytes. The recovered
+DB is hashed before restarting the old pair. All daemons and sockets are
+confined to private test paths. The driver stops its children on exit and
+binds their lifetime to that of the driver.
+
+The report uses the `isolated-native-ovs-process-restart-handoff` scope and
+marks guest reboot as unobserved. Run the independent VM qualification on the
+matching unprivileged Noble host from the same prepared input directory.
+The runner requires the matching QEMU executable, qemu-img, cloud-localds,
+genisoimage, OpenSSH, and the same archive tools as the file rehearsal.
+
+```sh
+python3 -B tests/packaging/noble_ovs_boot_rehearsal.py run --arch "$arch" \
+  --inputs "$work/signed" --libraries "$work/libraries" \
+  --manifest-sha256 "$input_sha"
+```
+
+The driver authenticates the same pinned Noble cloud image used for package
+qualification. One QEMU process owns a fresh overlay with restricted networking
+and pinned SSH host keys. Signed OVS packages, libraries, and fixture code are
+attached through a read-only block device. The stock guest does not install
+the OVS packages or register the private daemons as services.
+
+1. On the first boot, start only the private dummy OVS pair and record the
+   boot identity, executable hashes, original schema, row UUIDs and
+   ingress-to-egress forwarding. Stop only that pair, seal its actual OVSDB
+   bytes and digest, and convert an independent copy. Start the target pair
+   from the candidate runtime on the converted database. Recheck the
+   schema, identities and forwarding while the candidate is live.
+2. Stop the candidate, seal its resulting DB digest and publish the durable
+   rollback intent. The first host-verified SSH session returns the intent
+   hash before requesting a guest reboot. A new host-verified session checks
+   the unchanged machine and overlay plus an independently read new boot ID.
+   The guest rechecks the intent hash, candidate DB digest and sealed prior
+   bytes before creating the recovered DB. It verifies the recovered bytes
+   before starting the old pair and rechecks its live identities, schema,
+   row UUIDs and forwarding after launch.
+
+The VM report uses `isolated-noble-ovs-two-boot-rollback`. The independent
+file and process tests keep their existing scopes. This fixture qualifies
+the exact staged native daemons on a dummy datapath inside the guest. It
+does not qualify a package-managed production service upgrade or any
+management-path change. Portable tests check orchestration and rejection
+paths. Both native guest boots on each architecture remain a separate gate.
+
+The dual-architecture PR workflow retains the signed input manifest, native
+file conversion, process handoff, and two-boot rollback reports for each
+architecture. The process and guest reports carry separate observed scopes.
