@@ -24,6 +24,18 @@ func requireNativePairedInstallFixture(t *testing.T) {
 	if os.Getenv("OVS_WEBUI_PAIRED_INSTALL_NATIVE_TEST") != "1" {
 		t.Skip("requires a native Linux filesystem with write leases and rename exchange")
 	}
+	path := filepath.Join(t.TempDir(), "write-lease-probe")
+	if err := os.WriteFile(path, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETLEASE, unix.F_WRLCK); err != nil {
+		t.Fatalf("disposable fixture write lease unavailable: %v", err)
+	}
 }
 
 func TestClosedInstallSlotExchangesSQLiteImagesWithoutReplaying(t *testing.T) {

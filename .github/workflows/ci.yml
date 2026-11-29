@@ -218,10 +218,10 @@ jobs:
         run: |
           set -o pipefail
           test "$(id -u)" -ne 0
-          work=$(mktemp -d "$RUNNER_TEMP/paired-restore.XXXXXXXX")
-          trap 'rmdir -- "$work"' EXIT
+          # SQLite checks every ancestor. Use the system sticky, root-owned
+          # temporary root and let each test allocate its private directory.
           env -u OVS_WEBUI_PAIRED_RESTORE_TEST_ROOT -u OVS_WEBUI_PAIRED_RESTORE_TEST_REVIEW \
-            TMPDIR="$work" OVS_WEBUI_PAIRED_INSTALL_NATIVE_TEST=1 outputs/runtime/backupop.test \
+            TMPDIR=/tmp OVS_WEBUI_PAIRED_INSTALL_NATIVE_TEST=1 outputs/runtime/backupop.test \
             -test.run '^(TestClosedInstallSlot|TestFixturePairedRestore)' -test.v=test2json -test.timeout=60s \
             | go tool test2json -t -p native-paired-database-recovery | tee test-results/go-offline-paired-database-recovery.json
           jq -e -s '
