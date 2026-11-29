@@ -566,6 +566,16 @@ func (e *Executor) Commit(ctx context.Context, p execution.Plan, beforeSend func
 		notSent.Reason = "mirror-runtime-unqualified"
 		return notSent
 	}
+	// The admission callback may have waited while host dependencies changed.
+	// Recheck immediately before transport; this remains a refusal guard and
+	// does not replace future host-owner fencing for management migration.
+	if topologyHostCheck(p.Envelope.Candidate) != nil {
+		notSent.Reason = "topology-host-dependency-changed"
+		return notSent
+	}
+	if ctx.Err() != nil || time.Since(p.Prepared) > execution.PreflightFor {
+		return notSent
+	}
 	_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
 	written, err := conn.Write(data)
 	unknown := execution.Outcome{Commit: "unknown", Applied: "unknown", Reason: "provider-reply-unknown"}

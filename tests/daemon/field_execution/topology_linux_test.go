@@ -172,6 +172,7 @@ func TestNativeTopologyCore(t *testing.T) {
 			name := "bn" + repository.NewID()[:8]
 			peer := "bp" + repository.NewID()[:8]
 			f.run("ip", "link", "add", name, "type", "veth", "peer", "name", peer)
+			f.run("ip", "link", "set", name, "addrgenmode", "none")
 			f.run("ip", "link", "set", name, "up")
 			t.Cleanup(func() { _ = exec.Command("ip", "link", "del", name).Run() })
 			devices = append(devices, name)

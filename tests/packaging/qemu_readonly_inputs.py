@@ -69,10 +69,15 @@ def build(work, repo, kind, prior_sha, candidate_sha, manifest_sha, apt_packages
     inputs.update({name + ".deb": (work / (name + ".deb"), apt_packages[name]["sha256"]) for name in DEBS})
     inputs.update({MANIFEST: (work / MANIFEST, manifest_sha), "prior": (work / "prior", prior_sha),
                    "candidate": (work / "candidate", candidate_sha)})
+    return build_validated(work, layout(kind), inputs)
+
+
+def build_validated(work, allowed, inputs):
+    require(set(allowed) == set(inputs), "media-source-list")
     rows = []
     with (work / MEDIA_FILE).open("xb") as target:
         target.write(HEADER)
-        for key, (_, maximum) in layout(kind).items():
+        for key, (_, maximum) in allowed.items():
             path, expected = inputs[key]
             flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
             with os.fdopen(os.open(path, flags), "rb") as source:
@@ -94,11 +99,15 @@ def qemu_args():
 
 def validate_rows(kind, rows):
     allowed = layout(kind)
+    validate_layout(allowed, rows)
+    return allowed
+
+
+def validate_layout(allowed, rows):
     require(type(rows) is list and len(rows) == len(allowed), "media-input-list")
     for row, (key, (_, maximum)) in zip(rows, allowed.items()):
         require(type(row) is list and len(row) == 3 and row[0] == key and type(row[1]) is int and
                 0 < row[1] <= maximum and isinstance(row[2], str) and SHA.fullmatch(row[2]), "media-input-list")
-    return allowed
 
 
 def private_directory(path):
@@ -109,6 +118,10 @@ def private_directory(path):
 
 def extract(source, capacity, root, kind, rows):
     allowed = validate_rows(kind, rows)
+    extract_validated(source, capacity, root, allowed, rows)
+
+
+def extract_validated(source, capacity, root, allowed, rows):
     private_directory(root)
     targets = []
     for key, _, _ in rows:
