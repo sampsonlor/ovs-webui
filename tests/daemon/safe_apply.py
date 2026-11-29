@@ -209,7 +209,9 @@ def verify_safe_apply(call, get, login, vsctl, units, manager_db, web_db,
         assert intent['before']['tag'] == 10 and intent['value']['tag'] == 27, intent
         code, replay, response_headers = call(path, 'POST', body, extra_headers=headers)
         assert code == 200 and replay == restored and response_headers['Idempotency-Replayed'] == 'true'
-        receipt = get('/requests/' + body['request_id'] + '?epoch=' + epochs['workspace'])
+        receipt = get('/requests/' + body['request_id'] + '?domain=workspace&epoch=' + epochs['workspace'])
+        assert (receipt['request_id'], receipt['request_domain'], receipt['request_epoch']) == (
+            body['request_id'], 'workspace', epochs['workspace'])
         assert receipt['resource_ref'] == {'kind': 'candidate', 'id': draft['id']}
         code, accepted, _ = call('/validations', 'POST', {'request_id': request_id(),
                                  'candidate_id': restored['id'], 'candidate_revision': restored['revision']})
