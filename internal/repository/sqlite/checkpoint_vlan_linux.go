@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sampsonlor/ovs-webui/internal/apitypes"
-	"github.com/sampsonlor/ovs-webui/internal/candidate"
 	"github.com/sampsonlor/ovs-webui/internal/migrations"
 	"github.com/sampsonlor/ovs-webui/internal/repository"
 	"golang.org/x/sys/unix"
@@ -97,13 +96,7 @@ func readVLANCheckpoint(ctx context.Context, db *sql.DB, req VLANCheckpointReque
 		return VLANCheckpoint{}, pairUnavailable(ctx)
 	}
 	source.manifest.ConfirmedAt = time.UnixMilli(confirmedAt).UTC()
-	return projectVLANCheckpoint(source, func(table, nativeID string) (candidate.Binding, error) {
-		out := candidate.Binding{Table: table, OVSUUID: nativeID, Generation: req.Generation}
-		err := db.QueryRowContext(ctx, `
-			SELECT management_id FROM identities WHERE generation=? AND table_name=? AND ovs_uuid=? AND state='active'`,
-			req.Generation, table, nativeID).Scan(&out.ManagementID)
-		return out, err
-	})
+	return source.projectActive(ctx, db)
 }
 
 func validCheckpointRequest(req VLANCheckpointRequest) bool {

@@ -254,10 +254,15 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 		if q.Get("domain") == "mirror" {
 			mirrorSelection = mirrorCreationSelection(snapshot.Topology)
 		}
+		var tunnelSelection, tunnelTargets map[string]bool
+		tunnelComplete := true
+		if q.Get("domain") == "tunnel" {
+			tunnelSelection, tunnelTargets, tunnelComplete = tunnelCreationSelection(snapshot.Topology)
+		}
 		nodes := []candidate.TopologyNode{}
 		authority := map[string]bool{}
 		for id, n := range snapshot.Topology.Nodes {
-			if mirrorSelection != nil && !mirrorSelection[id] {
+			if mirrorSelection != nil && !mirrorSelection[id] || tunnelSelection != nil && !tunnelSelection[id] {
 				continue
 			}
 			nodes = append(nodes, n)
@@ -277,7 +282,13 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 		})
 		truncated := len(nodes) > 64
 		if truncated {
-			nodes = nodes[:64]
+			if tunnelSelection != nil {
+				// Never return dangling membership as a complete scoped graph.
+				nodes = []candidate.TopologyNode{}
+				tunnelTargets = map[string]bool{}
+			} else {
+				nodes = nodes[:64]
+			}
 		}
 		authority = map[string]bool{}
 		for _, node := range nodes {
@@ -321,11 +332,37 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 		}
 		out["bridge_create_names"] = localBridgeNames
 		out["review_policy"] = "High risk: review management connectivity and sole uplinks. New changes require desktop, current root object/name grants, native schema and Safe Apply. Foreign references, unsupported domains and host network dependencies block execution."
+		if tunnelSelection != nil {
+			for _, key := range []string{"authority", "editable", "creation_targets", "bridge_create_names", "mirror_authority", "mirror_creation_targets", "mirror_editable"} {
+				delete(out, key)
+			}
+			out["scope"] = "Locally provisioned Tunnel creation Bridges and their complete observed Port/Interface graph; server validation retains the whole native graph."
+			out["tunnel_creation_targets"] = tunnelTargets
+			tunnelAuthority := map[string]bool{}
+			for _, node := range nodes {
+				tunnelAuthority[node.Binding.ManagementID] = snapshot.Topology.TunnelAuthority[node.Binding.ManagementID]
+			}
+			out["tunnel_authority"] = tunnelAuthority
+			out["tunnel_editable"] = fresh == "fresh" && !truncated && tunnelComplete && len(tunnelTargets) != 0 &&
+				snapshot.Topology.Capacity && snapshot.Topology.TunnelSupported && slices.Contains(c.Capabilities, "workspace.write") && slices.Contains(c.Capabilities, candidate.TunnelCapability)
+			if !tunnelComplete {
+				out["availability"], out["reason"] = "degraded", "TUNNEL_CREATION_TOPOLOGY_INCOMPLETE"
+			}
+		}
 		for {
 			body, err := json.Marshal(out)
 			// The authenticated reader's existing response ceiling is 48 KiB.
 			if err == nil && len(body) <= 48<<10 {
 				break
+			}
+			if tunnelSelection != nil && len(nodes) != 0 {
+				// Keep every returned scoped graph complete and all policy maps
+				// bounded to those nodes. Private validation is unaffected.
+				nodes = []candidate.TopologyNode{}
+				out["nodes"] = nodes
+				out["tunnel_authority"], out["tunnel_creation_targets"] = map[string]bool{}, map[string]bool{}
+				out["truncated"], out["tunnel_editable"] = true, false
+				continue
 			}
 			if len(nodes) == 0 {
 				return nil, apitypes.Fail(429, "TOPOLOGY_VIEW_BUDGET_EXCEEDED")

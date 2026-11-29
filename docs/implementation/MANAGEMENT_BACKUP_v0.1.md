@@ -168,7 +168,9 @@ VLAN mode, tag and trunk set. The supported modes are `access`, `trunk`,
 `native-tagged` and `native-untagged`. The tag is `[]` for absence or `[id]` for a
 value. An empty trunk set retains its native OVS meaning for the selected mode.
 
-Merge preserves fields omitted from a document. Exact Restore requires all three
+Merge preserves fields omitted from a document. Across generations, explicitly
+select each current destination Port and review its sole Interface member. A
+missing or changed member blocks staging. Exact Restore requires all three
 fields for every source and a reviewed current destination Port and member ID
 for each mapping, including within the same generation. A changed member,
 different Port shape, native default mode, or unrepresentable before-image

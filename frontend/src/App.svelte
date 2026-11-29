@@ -9,6 +9,7 @@
   import LoadNotice from './LoadNotice.svelte';
   import VlanEditor from './VlanEditor.svelte';
   import Changes from './Changes.svelte';
+  import Checkpoints from './Checkpoints.svelte';
   import Interfaces from './Interfaces.svelte';
   import InterfaceDetail from './InterfaceDetail.svelte';
   import Evidence from './Evidence.svelte';
@@ -45,6 +46,7 @@
   import CaptureResult from './CaptureResult.svelte';
   import Capabilities from './Capabilities.svelte';
   import { capabilitiesRoute, healthRoute } from './management-observation';
+  import { canReadCheckpoints, checkpointLocation, checkpointsRoute } from './checkpoints';
   import {
     canObserveDiagnostics,
     canSampleInterfaceCounters,
@@ -315,7 +317,9 @@
           >Candidate Workspace</Link
         ><Link href="/changes/transactions" current={path.includes('/transactions')}
           >Transactions</Link
-        ><Link href="/operations/jobs" current={path.includes('/jobs')}>Jobs</Link><Link
+        >{#if $model.sessionReady && canReadCheckpoints($model.session)}
+          <Link href={checkpointsRoute} current={!!checkpointLocation(path)}>Checkpoints</Link>
+        {/if}<Link href="/operations/jobs" current={path.includes('/jobs')}>Jobs</Link><Link
           href="/operations/events"
           current={path.includes('/events')}>Events</Link
         ><Link href="/operations/audit" current={path.includes('/audit')}>Audit</Link>
@@ -643,6 +647,8 @@
           {:else if path.endsWith('/policing') && $model.interface.value}
             {#key path}<PolicingEditor item={$model.interface.value} model={$model} {desktop} />{/key}
           {:else}<InterfaceDetail model={$model} {expert} {desktop} />{/if}
+        {:else if checkpointLocation(path)}
+          <Checkpoints model={$model} {expert} {desktop} />
         {:else if path.startsWith('/changes/') && path !== '/changes/transactions'}
           {#key path}<Changes model={$model} {expert} {desktop} {mobile} {tick} />{/key}
         {:else if path === healthRoute}

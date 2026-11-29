@@ -117,6 +117,7 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                        ('browser-internal-port', 'NetworkAdmin'), ('browser-internal-delete', 'NetworkAdmin'),
                        ('browser-capture', 'NetworkAdmin'), ('browser-vlan-transfer', 'NetworkAdmin'),
                        ('browser-vlan-restore', 'NetworkAdmin'), ('browser-vlan-rollback', 'NetworkAdmin'),
+                       ('browser-vlan-checkpoint', 'NetworkAdmin'),
                        ('browser-lifecycle', 'InterfaceObserver'), ('browser-lifecycle-state-only', 'SpanningTreeDenied')]:
         secret = 'synthetic-browser-' + secrets.token_hex(16)
         credentials.append(secret)
@@ -130,7 +131,9 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
     # grants and all production authentication/recovery budgets are preserved.
     vsctl('--no-wait', 'add-br', 'br-tree-plan', '--', 'set', 'Bridge', 'br-tree-plan', 'datapath_type=system')
     tree = eventually(lambda: next((b for b in get('/inventory/spanning-tree?filter=br-tree-plan')['items'] if b['name'] == 'br-tree-plan'), None))
-    vsctl('add-br','br-iso-ui','--','set','Bridge','br-iso-ui','datapath_type=system','--','add-port','br-iso-ui','iso-ui-data','--','set','Interface','iso-ui-data','type=internal')
+    vsctl('add-br', 'br-iso-ui', '--', 'set', 'Bridge', 'br-iso-ui', 'datapath_type=system',
+          '--', 'add-port', 'br-iso-ui', 'iso-ui-data', '--', 'set', 'Interface', 'iso-ui-data', 'type=internal',
+          '--', 'set', 'Port', 'iso-ui-data', 'vlan_mode=access', 'tag=10')
     isolation = eventually(lambda: next((p for p in get('/ports?filter=iso-ui-data')['items'] if p['name']=='iso-ui-data'),None))
     vsctl('add-br','br-mcast-ui','--','set','Bridge','br-mcast-ui','datapath_type=system','other_config:multicast-opaque=preserve','--','add-port','br-mcast-ui','mcast-ui-data','--','set','Interface','mcast-ui-data','type=internal')
     # The transfer test stages changes only. Use this already isolated,
@@ -264,12 +267,14 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
             ('lifecycle-reviewed-transition', 'LIFECYCLE_REVIEWED_TRANSITION', str(lifecycle_review)),
             ('lifecycle-reviewed-transition-sha256', 'LIFECYCLE_REVIEWED_TRANSITION_SHA256', review_pin)):
         fixture_unit = set_unit_option(fixture_unit, argument, variable, value)
-    # Extend the disposable fixture's reviewed VLAN scope, preserving prior grants.
+    # Reuse the existing isolation Port as the checkpoint destination so the
+    # shared topology remains complete for the native tunnel creation review.
     vlan_id = vlan_transfer['management_id']
+    vlan_ids = vlan_id + ',' + isolation['management_id']
     if '--local-vlan-ports=' in fixture_unit:
-        fixture_unit = fixture_unit.replace('--local-vlan-ports=', '--local-vlan-ports=' + vlan_id + ',', 1)
+        fixture_unit = fixture_unit.replace('--local-vlan-ports=', '--local-vlan-ports=' + vlan_ids + ',', 1)
     else:
-        fixture_unit = fixture_unit.replace(needle, needle + ' --local-vlan-ports=' + vlan_id, 1)
+        fixture_unit = fixture_unit.replace(needle, needle + ' --local-vlan-ports=' + vlan_ids, 1)
     unit_path.write_text(fixture_unit.replace(needle, needle + mirror_flags + ' --local-spanning-tree-bridges=' + tree['management_id']+' --local-isolation-ports='+isolation['management_id']+' --local-multicast-bridges='+multicast['management_id']
                                               +' --local-tunnel-objects='+','.join(tunnel_ids)+' --local-tunnel-create-targets='+tunnel_bridge['management_id']+':tun-ui-new'
                                               +' --local-mirror-objects='+','.join(mirror_ids)+' --local-mirror-create-targets='+mirror_bridge['management_id']+':mi-ui-new'
@@ -291,6 +296,7 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                 'qosCreateName': qos_create_name,
                 'telemetryWrite': {'id': telemetry_id, 'bridge': telemetry_bridge},
                 'lldp': lldp, 'captureTarget': capture_target, 'vlanTransfer': {'id': vlan_id, 'port': vlan_port},
+                'checkpointDestination': {'id': isolation['management_id'], 'port': isolation['name']},
                 'lifecycleReview': {'generation': generation, 'targetVersion': plan['to']['version']}}
     path = fixture / 'browser-private.json'
     path.write_text(json.dumps(metadata))
@@ -310,6 +316,12 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                     payload.get('preflight', {}).get('expected_generation_id') == generation)
 
         eventually(lifecycle_ready)
+        tunnel_review = get('/inventory/topology?domain=tunnel')
+        tunnel_id = tunnel_bridge['management_id']
+        assert tunnel_review['truncated'] is False, 'browser fixture must expose a complete scoped tunnel review'
+        assert tunnel_review['tunnel_authority'].get(tunnel_id) is True, 'reviewed tunnel Bridge is unavailable'
+        assert tunnel_review['tunnel_creation_targets'].get(tunnel_id + ':tun-ui-new') is True, 'reviewed tunnel name is unavailable'
+        # The browser checks editability after signing in as NativeStaticTunnel.
         # The test runner prints test names and sanitized assertions only. No HAR,
         # network trace, storageState or fixture credentials are retained.
         env = dict(os.environ, OVS_FRONTEND_FIXTURE=str(path))

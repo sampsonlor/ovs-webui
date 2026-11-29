@@ -2,7 +2,9 @@ package sqlite
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -45,6 +47,20 @@ type vlanCheckpointSource struct {
 	manifest     VLANCheckpointManifest
 	root, schema string
 	document     []byte
+}
+
+type checkpointQuery interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func (s vlanCheckpointSource) projectActive(ctx context.Context, q checkpointQuery) (VLANCheckpoint, error) {
+	return projectVLANCheckpoint(s, func(table, nativeID string) (candidate.Binding, error) {
+		out := candidate.Binding{Table: table, OVSUUID: nativeID, Generation: s.manifest.InstanceGeneration}
+		err := q.QueryRowContext(ctx, `
+			SELECT management_id FROM identities WHERE generation=? AND table_name=? AND ovs_uuid=? AND state='active'`,
+			out.Generation, table, nativeID).Scan(&out.ManagementID)
+		return out, err
+	})
 }
 
 // The retained native plan can contain opaque provider data. Narrow the decode

@@ -252,6 +252,7 @@ export type OpenFlowSnapshotReference = { "id": Id; "bridge_id": Id; "instance_g
 export type OpenFlowReadPage = { "snapshot": OpenFlowSnapshotReference; "evidence": OpenFlowReadEvidence; "offset": number; "next_offset"?: number };
 export type VLANConfigurationExport = { "document_base64": string; "sha256": string };
 export type VLANConfigurationImportCommand = { "request_id": RequestId; "document_base64": string; "expected_generation": Id; "mode"?: "merge" | "exact-restore"; "mappings": Array<{ "source_id": Id; "destination_id": Id; "destination_member_id"?: Id }> };
+export type VLANCheckpointRestoreCommand = { "request_id": RequestId; "checkpoint_id": Id; "checkpoint_sha256": string; "expected_generation": Id; "mapping": { "source_id": Id; "destination_id": Id; "destination_member_id": Id } };
 export type BridgePage = { "snapshot_id": Id; "instance_generation": (Id | null); "items": Array<Bridge>; "next_cursor": (string | null); "truncated": boolean; [key: string]: unknown };
 export type InterfacePage = { "snapshot_id": Id; "instance_generation": (Id | null); "items": Array<Interface>; "next_cursor": (string | null); "truncated": boolean; "source"?: Source; "availability"?: string; "reason"?: (string | null); "coverage"?: { [key: string]: unknown }; [key: string]: unknown };
 export type VlanPage = { "snapshot_id": Id; "instance_generation": (Id | null); "items": Array<Resource>; "next_cursor": (string | null); "truncated": boolean; [key: string]: unknown };
@@ -417,6 +418,7 @@ export interface Operations {
   readOpenFlowSnapshot: { method: "GET"; path: "/openflow/snapshots/{snapshot_id}"; body: never; response: OpenFlowReadPage };
   readVLANConfigurationExport: { method: "GET"; path: "/configuration/vlan-export"; body: never; response: VLANConfigurationExport };
   importVLANConfiguration: { method: "POST"; path: "/configuration/vlan-imports"; body: VLANConfigurationImportCommand; response: Candidate };
+  restoreVLANCheckpointToCandidate: { method: "POST"; path: "/checkpoints/restore-to-candidate"; body: VLANCheckpointRestoreCommand; response: Candidate };
   setManagementDebug: { method: "POST"; path: "/health/debug"; body: ManagementDebugCommand; response: Accepted };
   restartManagementService: { method: "POST"; path: "/health/service-restarts"; body: ManagementServiceRestartCommand; response: Accepted };
   runLinkLACPDiagnostic: { method: "POST"; path: "/diagnostics/link-lacp"; body: LinkLACPDiagnosticCommand; response: Accepted };

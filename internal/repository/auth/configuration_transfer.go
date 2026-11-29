@@ -23,14 +23,16 @@ const (
 )
 
 type vlanImportRequest struct {
-	Document   string `json:"document_base64"`
-	Generation string `json:"expected_generation"`
-	Mode       string `json:"mode"`
-	Mappings   []struct {
-		Source      string `json:"source_id"`
-		Destination string `json:"destination_id"`
-		Member      string `json:"destination_member_id"`
-	} `json:"mappings"`
+	Document   string                `json:"document_base64"`
+	Generation string                `json:"expected_generation"`
+	Mode       string                `json:"mode"`
+	Mappings   []vlanTransferMapping `json:"mappings"`
+}
+
+type vlanTransferMapping struct {
+	Source      string `json:"source_id"`
+	Destination string `json:"destination_id"`
+	Member      string `json:"destination_member_id"`
 }
 
 func canStageVLANImport(claims authn.Claims) bool {
@@ -50,11 +52,7 @@ func (r *Repository) buildVLANImport(ctx context.Context, claims authn.Claims, e
 	if json.Unmarshal(body, &request) != nil || !apitypes.ManagementID(request.Generation) {
 		return invalid("CONFIG_DOCUMENT_INVALID")
 	}
-	planTransfer := configtransfer.PlanMerge
 	exact := request.Mode == "exact-restore"
-	if exact {
-		planTransfer = configtransfer.PlanExactRestore
-	}
 	document, err := base64.StdEncoding.Strict().DecodeString(request.Document)
 	if err != nil || len(document) > vlanTransferBytes {
 		return invalid("CONFIG_DOCUMENT_LIMIT")
@@ -94,11 +92,19 @@ func (r *Repository) buildVLANImport(ctx context.Context, claims authn.Claims, e
 	if err != nil {
 		return plan.Command{}, plan.Snapshot{}, err
 	}
+	return r.prepareVLANTransfer(ctx, e, requestID, document, request.Generation, exact, mappings, bindings)
+}
+
+func (r *Repository) prepareVLANTransfer(ctx context.Context, e plan.Envelope, requestID string, document []byte, generation string, exact bool, mappings []configtransfer.Mapping, bindings []plan.Binding) (plan.Command, plan.Snapshot, error) {
 	current, err := r.candidateSnapshot(ctx, append(plan.Bindings(e.Candidate), bindings...))
 	if err != nil {
 		return plan.Command{}, plan.Snapshot{}, err
 	}
-	transfer, err := planTransfer(document, request.Generation, current, mappings)
+	planTransfer := configtransfer.PlanMerge
+	if exact {
+		planTransfer = configtransfer.PlanExactRestore
+	}
+	transfer, err := planTransfer(document, generation, current, mappings)
 	if err != nil {
 		return plan.Command{}, plan.Snapshot{}, err
 	}

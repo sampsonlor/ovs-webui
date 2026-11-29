@@ -56,3 +56,17 @@ The checkpoint is a separate artifact. Existing v1 sealed backup pairs still
 contain both SQLite images and their original manifests. On each later eligible
 confirmation, repeat the explicit offline publication if a fresh file is needed.
 Automatic publication and other recovery scopes require separate qualification.
+
+## Stage the current checkpoint online
+
+Use `GET /api/v1/checkpoints/{checkpoint_id}` to review the owning principal's
+current singleton. Submit `POST /api/v1/checkpoints/restore-to-candidate` with
+the reviewed checkpoint ID, SHA-256, instance generation, and explicit source
+Port, destination Port and destination member IDs. Use the usual Candidate
+revision, workspace request epoch, request ID and applicable CSRF protection.
+
+Manager verifies the source again when it prepares the signed draft. A changed
+checkpoint requires a new review. Existing exact VLAN validation also checks
+the current destination and member. A successful request returns a Candidate
+and an idempotent workspace receipt. Review the Diff, then use the separate
+Validation and Safe Apply workflow for any native change.

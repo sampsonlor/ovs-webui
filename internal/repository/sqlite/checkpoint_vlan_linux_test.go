@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sampsonlor/ovs-webui/internal/candidate"
+	"github.com/sampsonlor/ovs-webui/internal/execution"
 	"github.com/sampsonlor/ovs-webui/internal/repository"
 )
 
@@ -24,40 +26,7 @@ func TestVLANCheckpointOfflinePublicationAndIndependentVerification(t *testing.T
 	source, bindings := vlanCheckpointFixture(t)
 	req := VLANCheckpointRequest{Root: privateBackupPairRoot(t), Generation: source.manifest.InstanceGeneration, TransactionID: source.manifest.TransactionID}
 	ctx := t.Context()
-	proof, _ := json.Marshal(map[string]string{"schema": source.schema, "root": source.root})
-	if err := manager.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO generations VALUES(?,?,1)`, req.Generation, proof); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO inventory_state VALUES(1,?,'confirmed','fixture',?,'',0)`, req.Generation, proof); err != nil {
-			return err
-		}
-		for _, entry := range bindings {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO identities VALUES(?,?,?,?,'active')`, entry.ManagementID, entry.Generation, entry.Table, entry.OVSUUID); err != nil {
-				return err
-			}
-		}
-		for _, fixture := range []struct {
-			sql  string
-			args []any
-		}{
-			{`INSERT INTO principals VALUES('test-principal','synthetic-owner',1,X'01')`, nil},
-			{`INSERT INTO request_receipts VALUES('test-receipt','test-request',?,'test-corr','test-principal','test-candidate','rev','digest',X'03','received',1)`, []any{req.TransactionID}},
-			{`INSERT INTO transaction_journal VALUES(?,1,'confirmed',X'04')`, []any{req.TransactionID}},
-			{`INSERT INTO jobs VALUES('test-job',?,'succeeded',X'05')`, []any{req.TransactionID}},
-			{`INSERT INTO candidate_validations VALUES('test-validation','test-principal','test-candidate','rev','test-job','test-changeset',1,X'06',X'07')`, nil},
-			{`INSERT INTO field_executions VALUES(?,'test-job','test-principal','test-validation','succeeded',1,X'08')`, []any{req.TransactionID}},
-			{`INSERT INTO safe_applies VALUES(?,'test-principal','epoch','test-request','confirmed','manager',X'09')`, []any{req.TransactionID}},
-			{`INSERT INTO last_known_good VALUES(1,?,?,?,?)`, []any{req.TransactionID, req.Generation, source.manifest.ConfirmedAt.UnixMilli(), source.document}},
-		} {
-			if _, err := tx.ExecContext(ctx, fixture.sql, fixture.args...); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	seedConfirmedVLANCheckpoint(t, manager, source, bindings)
 	dbPath := manager.options.Path
 	if _, err := PublishVLANCheckpoint(ctx, dbPath, req); err == nil || !exactPairEntries(req.Root) {
 		t.Fatal("live Manager or partial checkpoint accepted")
@@ -111,6 +80,110 @@ func TestVLANCheckpointOfflinePublicationAndIndependentVerification(t *testing.T
 	if _, err := VerifyVLANCheckpoint(ctx, req); err == nil {
 		t.Fatal("superseded transaction still resolves as the active file")
 	}
+}
+
+func seedConfirmedVLANCheckpoint(t *testing.T, manager *Store, source vlanCheckpointSource, bindings []candidate.Binding) string {
+	t.Helper()
+	owner := repository.NewID()
+	id, generation, confirmed := source.manifest.TransactionID, source.manifest.InstanceGeneration, source.manifest.ConfirmedAt
+	proof, _ := json.Marshal(map[string]string{"schema": source.schema, "root": source.root})
+	record := execution.Record{
+		ID: id, Owner: owner, Generation: generation, Sequence: "1", State: "succeeded", Updated: confirmed,
+		Outcome: execution.Outcome{Commit: "committed", Applied: "applied"},
+	}
+	journal, _ := json.Marshal(record)
+	private, _ := json.Marshal(struct {
+		execution.Record
+		Plan json.RawMessage `json:"plan"`
+	}{record, source.document})
+	if err := manager.Write(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+		for _, row := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT INTO generations VALUES(?,?,1)`, []any{generation, proof}},
+			{`INSERT INTO inventory_state VALUES(1,?,'confirmed','fixture',?,'',0)`, []any{generation, proof}},
+			{`INSERT INTO principals VALUES(?,'synthetic-owner',1,X'01')`, []any{owner}},
+			{`INSERT INTO request_receipts VALUES('test-receipt','test-request',?,'test-corr',?,'test-candidate','rev','digest',X'03','received',1)`, []any{id, owner}},
+			{`INSERT INTO transaction_journal VALUES(?,1,'confirmed',?)`, []any{id, journal}},
+			{`INSERT INTO jobs VALUES('test-job',?,'succeeded',X'05')`, []any{id}},
+			{`INSERT INTO candidate_validations VALUES('test-validation',?,'test-candidate','rev','test-job','test-changeset',1,X'06',X'07')`, []any{owner}},
+			{`INSERT INTO field_executions VALUES(?,'test-job',?,'test-validation','succeeded',?,?)`, []any{id, owner, confirmed.UnixMilli(), private}},
+			{`INSERT INTO safe_applies VALUES(?,?,'epoch','test-request','confirmed','manager',X'09')`, []any{id, owner}},
+			{`INSERT INTO last_known_good VALUES(1,?,?,?,?)`, []any{id, generation, confirmed.UnixMilli(), source.document}},
+		} {
+			if _, err := tx.ExecContext(ctx, row.sql, row.args...); err != nil {
+				return err
+			}
+		}
+		for _, binding := range bindings {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO identities VALUES(?,?,?,?,'active')`,
+				binding.ManagementID, binding.Generation, binding.Table, binding.OVSUUID); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return owner
+}
+
+func TestCurrentVLANCheckpointRequiresOwningConfirmedEvidence(t *testing.T) {
+	options := options(t)
+	options.Kind = repository.Manager
+	manager := initialized(t, options)
+	source, bindings := vlanCheckpointFixture(t)
+	owner := seedConfirmedVLANCheckpoint(t, manager, source, bindings)
+	id := source.manifest.TransactionID
+	read := func(actor, id string, want error) VLANCheckpoint {
+		t.Helper()
+		var checkpoint VLANCheckpoint
+		err := manager.Read(t.Context(), func(ctx context.Context, q *sql.Conn) error {
+			var sequence string
+			var readErr error
+			checkpoint, sequence, readErr = ReadCurrentVLANCheckpoint(ctx, q, actor, id)
+			if !errors.Is(readErr, want) {
+				t.Fatalf("wanted %v, got %v", want, readErr)
+			}
+			if readErr == nil && sequence != "1" {
+				t.Fatalf("resource did not retain the confirmed journal sequence: %s", sequence)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return checkpoint
+	}
+	want := read(owner, id, nil)
+	if want.Manifest.TransactionID != id || want.Manifest.InstanceGeneration != source.manifest.InstanceGeneration ||
+		!validVLANCheckpoint(want) || read(owner, "", nil).SHA256 != want.SHA256 {
+		t.Fatal("list and detail do not share the exact confirmed checkpoint")
+	}
+	read(repository.NewID(), "", repository.ErrNotFound)
+	read(repository.NewID(), id, repository.ErrNotFound)
+	read(owner, repository.NewID(), repository.ErrNotFound)
+
+	update := func(query string, args ...any) {
+		t.Helper()
+		if err := manager.Write(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, query, args...)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The marker does not affect the scoped VLAN projection. Changing it in
+	// the rolling copy must still fail against the original execution plan.
+	update(`UPDATE last_known_good SET document=CAST(json_set(CAST(document AS TEXT),'$.marker','forged') AS BLOB)`)
+	read(owner, id, repository.ErrUnavailable)
+	update(`UPDATE last_known_good SET document=?`, source.document)
+	update(`UPDATE transaction_journal SET sequence=sequence+1 WHERE transaction_id=?`, id)
+	read(owner, id, repository.ErrUnavailable)
+	update(`UPDATE transaction_journal SET sequence=sequence-1 WHERE transaction_id=?`, id)
+	update(`UPDATE inventory_state SET restore_required=1 WHERE singleton=1`)
+	read(owner, id, repository.ErrNotFound)
 }
 
 func TestVLANCheckpointInterruptedStagingPreservesVerifiedCheckpoint(t *testing.T) {

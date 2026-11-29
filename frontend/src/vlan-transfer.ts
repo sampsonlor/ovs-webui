@@ -138,6 +138,7 @@ export function vlanTransferMappings(document: VlanTransferDocument, generation:
   if (!managementID.test(generation)) return null;
   if (!manual && mode === 'merge') return document.instance_generation === generation ? [] : null;
   if (mode === 'exact-restore' && !hasExactVlanFields(document)) return null;
+  const requireMember = mode === 'exact-restore' || document.instance_generation !== generation;
   const mappings: VlanTransferMapping[] = [];
   const used = new Set<string>();
   for (const { binding } of document.ports) {
@@ -145,7 +146,7 @@ export function vlanTransferMappings(document: VlanTransferDocument, generation:
     if (!destination || destination.generation !== generation || !managementID.test(destination.id) || used.has(destination.id)) return null;
     used.add(destination.id);
     const mapping: VlanTransferMapping = { source_id: binding.management_id, destination_id: destination.id };
-    if (mode === 'exact-restore') {
+    if (requireMember) {
       if (!managementID.test(destination.member) || used.has(destination.member)) return null;
       used.add(destination.member);
       mapping.destination_member_id = destination.member;

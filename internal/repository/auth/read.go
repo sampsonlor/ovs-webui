@@ -75,6 +75,8 @@ func (r *Repository) ReadAuth(ctx context.Context, credential string, input auth
 			value, err = r.readAcceleration(ctx, c)
 		case "readVLANConfigurationExport":
 			value, err = r.readVLANExport(ctx, tx, c, query.Get("ports"))
+		case "listCheckpoints", "readCheckpoint":
+			value, err = readVLANCheckpointView(ctx, tx, c, path["checkpoint_id"], query)
 		case "listUsers", "listRoles", "listTokens", "listCertificates":
 			value, err = r.list(ctx, tx, c, op, query)
 		case "readUser":

@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"slices"
 	"sort"
 
@@ -150,6 +151,23 @@ func checkRefs(ctx context.Context, q querier, c authn.Claims, refs []apitypes.R
 			return apitypes.Fail(422, "INVALID_RESOURCE_SCOPE")
 		}
 		switch ref.Kind {
+		case "checkpoint":
+			if err := require(c, "recovery.read", false, 0); err != nil {
+				return err
+			}
+			if err := require(c, "inventory.read", false, 0); err != nil {
+				return err
+			}
+			var one int
+			err := q.QueryRowContext(ctx, `
+				SELECT 1 FROM last_known_good l JOIN field_executions f ON f.id=l.transaction_id
+				WHERE l.singleton=1 AND l.transaction_id=? AND f.owner_id=?`, ref.ID, c.PrincipalID).Scan(&one)
+			if errors.Is(err, sql.ErrNoRows) {
+				return apitypes.Fail(404, "NOT_FOUND")
+			}
+			if err != nil {
+				return err
+			}
 		case "transaction":
 			if err := require(c, "configuration.read", false, 0); err != nil {
 				return err

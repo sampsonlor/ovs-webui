@@ -260,7 +260,8 @@
         <label><input type="checkbox" bind:checked={remap} onchange={() => (reviewed = '')} /> Review explicit destination mappings</label>
         {#if !remap}<p>The merge uses the original Port IDs in this generation.</p>{/if}
       {:else if generation}
-        <p>The source generation differs. Choose and review a destination for each source Port.</p>
+        <p>The source generation differs. Choose a current destination Port and review its member for each source Port.</p>
+        <p>VLAN changes can interrupt traffic. Review the Candidate Diff, Validation and Safe Apply recovery before applying.</p>
       {/if}
 
       <form onsubmit={stage}>
@@ -299,7 +300,7 @@
         {#if manual && inventory && !mappings && (!exact || hasExactVlanFields(source.document))}<p>Choose one distinct destination Port for every source Port.</p>{/if}
         {#if model.message?.startsWith('CONFIG_')}<p class="notice warning">{vlanTransferError(model.message)}</p>{/if}
         <label><input type="checkbox" checked={!!reviewKey && reviewed === reviewKey} disabled={!reviewKey || blocked}
-          onchange={(event) => (reviewed = event.currentTarget.checked ? reviewKey : '')} /> {exact ? 'I reviewed the VLAN fields, destination Ports and members.' : 'I reviewed the VLAN fields and destination Ports.'}</label>
+          onchange={(event) => (reviewed = event.currentTarget.checked ? reviewKey : '')} /> {exact || !sameGeneration ? 'I reviewed the VLAN fields, destination Ports and members.' : 'I reviewed the VLAN fields and destination Ports.'}</label>
         <button class="primary" disabled={!reviewKey || reviewed !== reviewKey || blocked}>{exact ? 'Stage VLAN Exact Restore' : 'Stage VLAN Merge'}</button>
       </form>
     {/if}

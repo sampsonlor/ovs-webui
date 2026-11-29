@@ -261,12 +261,13 @@ func mappedPorts(document Document, generation string, mappings []Mapping, exact
 		sources[item.Binding.ManagementID] = true
 	}
 	targets := make(map[string]resolvedPort, len(document.Ports))
+	requireMember := exact || generation != document.Generation
 	for _, mapping := range mappings {
 		if !sources[mapping.SourceID] || !apitypes.ManagementID(mapping.DestinationID) || targets[mapping.SourceID].id != "" ||
 			(mapping.DestinationMemberID != "" && !apitypes.ManagementID(mapping.DestinationMemberID)) {
 			return nil, apitypes.Fail(422, "CONFIG_MAPPING_INVALID")
 		}
-		if exact && mapping.DestinationMemberID == "" {
+		if requireMember && mapping.DestinationMemberID == "" {
 			return nil, apitypes.Fail(422, "CONFIG_MAPPING_REQUIRED")
 		}
 		targets[mapping.SourceID] = resolvedPort{id: mapping.DestinationID, memberID: mapping.DestinationMemberID, explicit: true}
@@ -276,7 +277,7 @@ func mappedPorts(document Document, generation string, mappings []Mapping, exact
 		source := item.Binding.ManagementID
 		target := targets[source]
 		if target.id == "" {
-			if exact || generation != document.Generation {
+			if requireMember {
 				return nil, apitypes.Fail(409, "CONFIG_MAPPING_REQUIRED")
 			}
 			target = resolvedPort{id: source}

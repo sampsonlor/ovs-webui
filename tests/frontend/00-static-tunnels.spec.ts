@@ -216,7 +216,21 @@ test('native static tunnel CRUD uses shared review, exact compensation and fresh
     page.getByRole('button', { name: 'Stage tunnel change', exact: true }),
   ).toBeVisible();
   await screen(page, 'editor');
+  const review = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return response.request().method() === 'GET' &&
+      url.origin === fixture.origin &&
+      url.pathname === '/api/v1/inventory/topology' &&
+      url.searchParams.get('domain') === 'tunnel';
+  });
   await page.goto(base + '/new');
+  const scoped = await review;
+  expect(scoped.status()).toBe(200);
+  expect(await scoped.json()).toMatchObject({
+    truncated: false,
+    tunnel_editable: true,
+    tunnel_creation_targets: { [fixture.tunnelBridge.management_id + ':tun-ui-new']: true },
+  });
   await page
     .getByLabel('Bridge', { exact: true })
     .selectOption(fixture.tunnelBridge.management_id);
