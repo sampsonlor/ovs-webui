@@ -144,11 +144,16 @@ Each arm64 job reads `AAVMF_CODE.fd` and the pristine `AAVMF_VARS.fd` from
 the same archive-authenticated `qemu-efi-aarch64` package. The report
 records the package hash and separate hashes for both firmware files.
 The launcher gives QEMU a read-only code image and a writable private copy of
-the variable store. Both architectures use TCG. The Ubuntu arm64 fixture
-runs a single emulated CPU and uses the ARM virt machine's virtio MMIO network
-device with the same loopback-only forwarding and pinned SSH checks.
-[Canonical ARM QEMU example](https://ubuntu.com/server/docs/virtualization-qemu/)
-· [Canonical ARM QEMU firmware layout](https://ubuntu.com/hardware/docs/boards/how-to/ubuntu_supported/qemu-arm64/)
+the variable store. Both architectures use TCG.
+[Canonical ARM QEMU firmware layout](https://ubuntu.com/hardware/docs/boards/how-to/ubuntu_supported/qemu-arm64/)
+
+The Ubuntu arm64 CI cells carry OpenSSH over an isolated VirtIO serial port.
+The runner checks the private Unix socket belongs to its QEMU process. The guest
+opens the relay only after seeing the stock OpenSSH server respond locally.
+It forwards only to that guest loopback service. The host still authenticates
+the pinned Ed25519 key and verifies the new boot of the same guest. Each of
+these results records `ssh_transport=qemu-virtio-serial`.
+[QEMU VirtIO serial PCI device](https://github.com/qemu/qemu/blob/v8.2.2/hw/virtio/virtio-serial-pci.c)
 
 Each job retains a sanitized report as
 `ubuntu-24.04-<architecture>-<format>-pilot` or

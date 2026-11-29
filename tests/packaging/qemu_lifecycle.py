@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+from dataclasses import dataclass
 import hashlib
 import inspect
 import json
@@ -142,7 +143,10 @@ BOOT_CONSOLE_MARKERS = {
     for state in ("snapshot-scheduled", "snapshot-unavailable", "snapshot-observing",
                   "nic-present", "nic-absent", "nic-unknown",
                   "ipv4-present", "ipv4-absent", "ipv4-unknown", "port22-listening", "port22-closed",
-                  "port22-unknown", "ed25519-key-present", "ed25519-key-absent", "ed25519-key-unknown")
+                  "port22-unknown", "ed25519-key-present", "ed25519-key-absent", "ed25519-key-unknown",
+                  "loopback-banner-observed", "loopback-banner-refused", "loopback-banner-timeout",
+                  "loopback-banner-invalid", "loopback-banner-unavailable", "serial-relay-guard-failed",
+                  "serial-relay-unavailable", "serial-relay-ready", "serial-relay-session-failed")
 }
 GUEST_CONSOLE_WRITER = r"""
 import os, stat
@@ -164,7 +168,7 @@ def emit_console(marker):
             pass
 """
 GUEST_SNAPSHOT_PROBES = GUEST_CONSOLE_WRITER + r"""
-import json, signal, subprocess, sys, time
+import json, re, signal, socket, subprocess, sys, time
 
 def observe_network(mac, ipv4):
     try:
@@ -203,24 +207,66 @@ def observe_key():
     except OSError:
         return "ed25519-key-unknown"
 
-def collect_snapshot(mac, ipv4):
+def observe_loopback_banner():
+    deadline = time.monotonic() + 3
+    try:
+        with socket.create_connection(("127.0.0.1", 22), timeout=3) as peer:
+            banner = bytearray()
+            while len(banner) < 255 and b"\n" not in banner:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return "loopback-banner-timeout"
+                peer.settimeout(remaining)
+                chunk = peer.recv(255 - len(banner))
+                if not chunk:
+                    break
+                banner.extend(chunk)
+    except ConnectionRefusedError:
+        return "loopback-banner-refused"
+    except TimeoutError:
+        return "loopback-banner-timeout"
+    except OSError:
+        return "loopback-banner-unavailable"
+    first = bytes(banner).partition(b"\n")
+    if first[1] and re.fullmatch(rb"SSH-2\.0-OpenSSH_[\x21-\x7e]+(?: [\x20-\x7e]*)?\r", first[0]):
+        return "loopback-banner-observed"
+    return "loopback-banner-invalid"
+
+
+def collect_snapshot(mac, ipv4, option="", nonce=""):
     time.sleep(55)
-    signal.alarm(12)
+    signal.alarm(48 if option == "serial-relay" else 12)
     emit_console(b"package fixture console: snapshot-observing")
-    for state in (*observe_network(mac, ipv4), observe_listener(), observe_key()):
+    states = (*observe_network(mac, ipv4), observe_listener(), observe_key())
+    if option in {"loopback-banner", "serial-relay"}:
+        for attempt in range(8 if option == "serial-relay" else 1):
+            banner = observe_loopback_banner()
+            if banner == "loopback-banner-observed" or option != "serial-relay" or attempt == 7:
+                break
+            time.sleep(2)
+        states += (banner,)
+    for state in states:
         emit_console(b"package fixture console: " + state.encode("ascii"))
+    # A listening port alone can never activate the sideband transport.
+    if option == "serial-relay" and states[-1] == "loopback-banner-observed":
+        signal.alarm(0)
+        serve_serial_guest(nonce)
 """
 
-GUEST_BOOT_SNAPSHOT = GUEST_SNAPSHOT_PROBES + """
+GUEST_SNAPSHOT_MAIN = """
 if __name__ == "__main__":
     collect_snapshot(*sys.argv[1:])
 """
-GUEST_SEED_CONSOLE = GUEST_CONSOLE_WRITER + f"""
-import subprocess
+GUEST_BOOT_SNAPSHOT = GUEST_SNAPSHOT_PROBES + GUEST_SNAPSHOT_MAIN
 
-def launch_snapshot():
+
+def guest_bootcmd(snapshot):
+    return GUEST_CONSOLE_WRITER + f"""
+import subprocess, sys
+
+def launch_snapshot(options=()):
     emit_console({SEED_CONSOLE_MARKER!r})
-    args = ["/usr/bin/python3", "-I", "-B", "-c", {GUEST_BOOT_SNAPSHOT!r}, {GUEST_NETWORK_MAC!r}, {GUEST_SSH_IP!r}]
+    args = ["/usr/bin/python3", "-I", "-B", "-c", {snapshot!r}, {GUEST_NETWORK_MAC!r}, {GUEST_SSH_IP!r}, *options]
     # bootcmd may run before the system bus. Avoid waiting on systemd or
     # retaining any pipes that cloud-init waits to close before continuing.
     try:
@@ -232,8 +278,11 @@ def launch_snapshot():
         emit_console({BOOT_CONSOLE_PREFIX!r} + b"snapshot-scheduled")
 
 if __name__ == "__main__":
-    launch_snapshot()
+    launch_snapshot(sys.argv[1:])
 """
+
+
+GUEST_SEED_CONSOLE = guest_bootcmd(GUEST_BOOT_SNAPSHOT)
 
 
 # Run only over the pinned, fresh guest SSH connection. Before producing an
@@ -364,25 +413,35 @@ def command(args, work, *, timeout=30, stdin=None, check=True):
     return result
 
 
-def qemu_arguments(arch, port, firmware, *, distribution=None):
+@dataclass(frozen=True)
+class SerialEndpoint:
+    host_key_port: int
+    qemu_pid: int
+
+
+def qemu_arguments(arch, port, firmware, *, distribution=None, serial_ssh=False):
     require(1024 <= port <= 65535 and (arch != "arm64" or firmware), "invalid QEMU port or missing arm64 firmware")
+    require(not serial_ssh or (distribution, arch) == ("ubuntu", "arm64"), "serial SSH requires Ubuntu arm64")
     binary, machine = ARCH[arch]
-    if (distribution, arch) == ("ubuntu", "arm64"):
-        # Use the ARM virt machine's MMIO NIC and a single emulated CPU for this guest.
-        accelerator, cpu_count = "tcg,thread=single", "1"
-        nic = f"virtio-net-device,netdev=ssh,mac={GUEST_NETWORK_MAC}"
-    else:
-        accelerator, cpu_count = "tcg,thread=multi", "2"
-        nic = f"virtio-net-pci,netdev=ssh,romfile=,mac={GUEST_NETWORK_MAC}"
-    args = [binary, "-machine", machine, "-accel", accelerator, "-cpu", "max", "-smp", cpu_count, "-m", "3072",
+    nic = f"virtio-net-pci,netdev=ssh,romfile=,mac={GUEST_NETWORK_MAC}"
+    network = "user,id=ssh,restrict=on,ipv6=off"
+    if not serial_ssh:
+        network += f",hostfwd=tcp:127.0.0.1:{port}-{GUEST_SSH_IP}:22"
+    args = [binary, "-machine", machine, "-accel", "tcg,thread=multi", "-cpu", "max", "-smp", "2", "-m", "3072",
             "-nodefaults", "-no-user-config", "-display", "none", "-monitor", "none", "-serial", "file:serial.log",
             "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
-            "-netdev", f"user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:{port}-{GUEST_SSH_IP}:22",
+            "-netdev", network,
             "-device", nic,
             "-drive", "if=none,id=disk,file=overlay.qcow2,format=qcow2",
             "-device", "virtio-blk-pci,drive=disk,bootindex=1",
             "-drive", "if=none,id=seed,file=seed.iso,format=raw,readonly=on",
             "-device", "virtio-blk-pci,drive=seed"]
+    if serial_ssh:
+        from qemu_serial_ssh import PORT_NAME, SOCKET_NAME
+
+        args.extend(["-chardev", f"socket,id=serialssh,path={SOCKET_NAME},server=on,wait=off",
+                     "-device", "virtio-serial-pci",
+                     "-device", f"virtserialport,nr=1,chardev=serialssh,name={PORT_NAME}"])
     if distribution == "debian" and arch == "amd64":
         # Debian BTS #1111240 describes a pre-kernel GRUB failure with an ISA
         # serial console and no video device. Expose VGA without opening a display.
@@ -397,7 +456,9 @@ def trace_ssh_readiness(args):
     return (args.distribution, args.release, args.arch) == ("ubuntu", "24.04", "arm64")
 
 
-def make_seed(work, nonce, port, *, package_network=False):
+def make_seed(work, nonce, port, *, package_network=False, loopback_banner=False, serial_ssh=False):
+    require(not loopback_banner or package_network, "loopback banner requires the package guest seed")
+    require(not serial_ssh or loopback_banner, "serial SSH requires an authenticated guest seed and loopback banner")
     for name in ("client-key", "guest-key"):
         command(["ssh-keygen", "-q", "-t", "ed25519", "-C", "ovs-package-fixture", "-N", "", "-f", name], work)
     guest_public = (work / "guest-key.pub").read_text().strip()
@@ -416,7 +477,15 @@ def make_seed(work, nonce, port, *, package_network=False):
         # This boot uses a local CIDATA seed. Apply the seeded users and host
         # keys in cloud-init-local without waiting for network-online.
         metadata += "dsmode: local\n"
-        user_data["bootcmd"] = [["python3", "-I", "-B", "-c", GUEST_SEED_CONSOLE]]
+        bootcmd = ["python3", "-I", "-B", "-c", GUEST_SEED_CONSOLE]
+        if serial_ssh:
+            from qemu_serial_ssh import GUEST_RELAY
+
+            bootcmd[-1] = guest_bootcmd(GUEST_SNAPSHOT_PROBES + GUEST_RELAY + GUEST_SNAPSHOT_MAIN)
+            bootcmd.extend(["serial-relay", nonce])
+        elif loopback_banner:
+            bootcmd.append("loopback-banner")
+        user_data["bootcmd"] = [bootcmd]
         # Give the one isolated NIC a route to the SLIRP SSH peer without
         # depending on image-specific DHCP or adding a default gateway.
         network = {"version": 1, "config": [{
@@ -431,13 +500,22 @@ def make_seed(work, nonce, port, *, package_network=False):
 
 
 def ssh_arguments(port, *, readiness=False):
-    args = ["ssh", "-F", "/dev/null", "-T", "-p", str(port), "-i", "client-key",
+    serial = isinstance(port, SerialEndpoint)
+    proxy = "none"
+    if serial:
+        require(type(port.qemu_pid) is int and port.qemu_pid > 1, "invalid serial guest process")
+        proxy = f"/usr/bin/python3 -I -B serial-ssh-proxy.py {port.qemu_pid}"
+    args = ["ssh", "-F", "/dev/null", "-T", "-p", str(port.host_key_port if serial else port), "-i", "client-key",
             "-o", "UserKnownHostsFile=known-hosts", "-o", "GlobalKnownHostsFile=/dev/null",
             "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "UpdateHostKeys=no",
             "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "BatchMode=yes",
-            "-o", "ProxyCommand=none", "-o", "ProxyJump=none", "-o", "ClearAllForwardings=yes",
+            "-o", f"ProxyCommand={proxy}", "-o", "ProxyJump=none", "-o", "ClearAllForwardings=yes",
             "-o", "ForwardAgent=no", "-o", "ControlMaster=no"]
-    args += ["-o", "ConnectTimeout=12" if readiness else "ConnectTimeout=4"]
+    args += ["-o", "ConnectTimeout=12" if readiness or serial else "ConnectTimeout=4"]
+    if serial:
+        # Socket chardev stays alive across a guest reset. SSH keepalives bound
+        # connection loss without resubmitting an already authenticated command.
+        args += ["-o", "ProxyUseFdpass=yes", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=2"]
     if readiness:
         args.append("-v")
     return args + ["root@127.0.0.1"]
@@ -727,7 +805,8 @@ def exercise_installed_packages(work, port, args, nonce, before, *, schema_check
     report = json.loads(guest(work, port, operation, action="exercise", timeout=900).stdout)
     require(report.get("boot_id_before") == before["boot_id"], "exercise boot evidence differs")
     verify_upgrade_recovery_report(args, report)
-    reboot = guest(work, port, ["systemctl", "--no-block", "reboot"], action="reboot", timeout=15, check=False)
+    timeout = 30 if isinstance(port, SerialEndpoint) else 15
+    reboot = guest(work, port, ["systemctl", "--no-block", "reboot"], action="reboot", timeout=timeout, check=False)
     if reboot.returncode not in (0, 255):
         raise RuntimeError(guest_failure("reboot", reboot.stderr))
     return prefix
@@ -765,9 +844,20 @@ def qualification(args):
         work = Path(tmp).resolve()
         require(work.stat().st_mode & 0o077 == 0, "work directory is not private")
         nonce = secrets.token_hex(16)
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            port = listener.getsockname()[1]
+        serial_ssh = getattr(args, "virtio_serial_ssh", False)
+        require(not serial_ssh or trace_ssh_readiness(args), "serial SSH requires Ubuntu 24.04 arm64")
+        if serial_ssh:
+            from qemu_serial_ssh import HOST_KEY_PORT, SOCKET_NAME
+
+            port = HOST_KEY_PORT
+            require(not os.path.lexists(work / SOCKET_NAME), "private serial socket already exists")
+            proxy = Path(__file__).with_name("qemu_serial_ssh.py").read_bytes()
+            with (work / "serial-ssh-proxy.py").open("xb") as output:
+                output.write(proxy)
+        else:
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
         # If another process claims the port before QEMU binds it, the fresh
         # pinned host key prevents the driver from sending files to that process.
         offline_ovs = prepare_offline_inputs(work, args)
@@ -779,9 +869,12 @@ def qualification(args):
             copy_verified(args.firmware_code, work / "firmware-code.fd", args.firmware_code_sha256, MAX_FIRMWARE)
             copy_verified(args.firmware_vars, work / "firmware-vars.fd", args.firmware_vars_sha256, MAX_FIRMWARE)
         command(["qemu-img", "create", "-f", "qcow2", "-F", "raw", "-b", "base.raw", "overlay.qcow2"], work)
-        make_seed(work, nonce, port, package_network=True)
-        qemu = qemu_arguments(args.arch, port, bool(args.firmware_code), distribution=args.distribution)
+        make_seed(work, nonce, port, package_network=True, loopback_banner=trace_ssh_readiness(args),
+                  serial_ssh=serial_ssh)
+        qemu = qemu_arguments(args.arch, port, bool(args.firmware_code), distribution=args.distribution, serial_ssh=serial_ssh)
         with launched(qemu, work) as vm:
+            if serial_ssh:
+                port = SerialEndpoint(port, vm.pid)
             before = wait_guest(vm, work, port, args, nonce)
             prefix = exercise(work, port, args, nonce, before, offline_ovs)
             after = wait_guest(vm, work, port, args, nonce, before)
@@ -789,6 +882,8 @@ def qualification(args):
             report = accept_report(args, before, after, json.loads(result.stdout))
             if offline_ovs:
                 report[f"{args.distribution}_ovs_debs_sha256"] = args.offline_ovs_debs_sha256
+            if serial_ssh:
+                report["ssh_transport"] = "qemu-virtio-serial"
             return report
 
 
@@ -805,6 +900,7 @@ def main():
         parser.add_argument("--" + key, type=Path, required=required)
         parser.add_argument("--" + key + "-sha256", required=required)
     parser.add_argument("--boot-timeout", type=int, default=300, help="limit in seconds for each of the two boots (60-900)")
+    parser.add_argument("--virtio-serial-ssh", action="store_true", help="opt in to private Ubuntu 24.04 arm64 serial SSH")
     parser.add_argument("--verify-post-upgrade-recovery", action="store_true", help="exercise worker loss after a native Deb upgrade commits")
     parser.add_argument("--offline-ovs-debs", "--ubuntu-ovs-debs", type=Path,
                         help="reviewed Ubuntu 24.04 or Debian 13 OVS DEB manifest next to its exact packages")

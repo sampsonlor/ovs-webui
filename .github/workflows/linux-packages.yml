@@ -245,8 +245,12 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CANDIDATE_COMMIT"
           report_dir="$RUNNER_TEMP/ovs-package-pilot"
           mkdir -m 0700 "$report_dir"
+          transport=()
+          if test "$PILOT_DISTRIBUTION:$PILOT_ARCH" = ubuntu:arm64; then
+            transport+=(--virtio-serial-ssh)
+          fi
           python3 -B tests/packaging/ubuntu_qemu_pilot.py --distribution "$PILOT_DISTRIBUTION" --arch "$PILOT_ARCH" --format "$PILOT_FORMAT" \
-            --pair "$RUNNER_TEMP/ovs-package-pair" --candidate "$CANDIDATE_COMMIT" > "$report_dir/pilot.tmp"
+            --pair "$RUNNER_TEMP/ovs-package-pair" --candidate "$CANDIDATE_COMMIT" "${transport[@]}" > "$report_dir/pilot.tmp"
           mv "$report_dir/pilot.tmp" "$report_dir/pilot.json"
           printf 'Verified %s %s %s install, upgrade, removal, reinstall and reboot.\n' "$PILOT_DISTRIBUTION" "$PILOT_ARCH" "$PILOT_FORMAT" >> "$GITHUB_STEP_SUMMARY"
       - name: Retain the sanitized result of this one cell

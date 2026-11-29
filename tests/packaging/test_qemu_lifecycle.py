@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import os
+import socket
 from pathlib import Path
 import subprocess
 import tempfile
@@ -148,6 +149,41 @@ class QEMULifecycleTests(unittest.TestCase):
             with patch.dict(probe, {"open": lambda path, _mode: io.BytesIO(tables[path.endswith("6")])}):
                 self.assertEqual(probe["observe_listener"](), expected)
 
+    def test_noble_loopback_banner_demands_exact_complete_bounded_openssh_identification(self):
+        probe = {"__name__": "test_probe"}
+        exec(runner.GUEST_BOOT_SNAPSHOT, probe)
+        examples = (
+            ([b"SSH-2.0-Open", b"SSH_9.6p1 Ubuntu-3ubuntu13.19\r\n"], "loopback-banner-observed"),
+            ([b"SSH-2.0-OpenSSH_9.6", b""], "loopback-banner-invalid"),
+            ([b"SSH-2.0-OpenSSH_\x00\r\n"], "loopback-banner-invalid"),
+            ([b"HTTP/1.1 200 OK\r\n"], "loopback-banner-invalid"),
+            ([b"x" * 255], "loopback-banner-invalid"),
+            (TimeoutError(), "loopback-banner-timeout"),
+        )
+        for chunks, expected in examples:
+            with self.subTest(expected=expected):
+                connection = Mock()
+                connection.__enter__ = Mock(return_value=connection)
+                connection.__exit__ = Mock(return_value=False)
+                connection.recv.side_effect = chunks
+                with patch.object(socket, "create_connection", return_value=connection) as connect:
+                    self.assertEqual(probe["observe_loopback_banner"](), expected)
+                    connect.assert_called_once_with(("127.0.0.1", 22), timeout=3)
+                self.assertTrue(all(0 < call.args[0] <= 255 for call in connection.recv.call_args_list))
+                connection.send.assert_not_called()
+        # Kernel sockets exercise the real receive path while the fixture
+        # connector remains pinned to the guest loopback address and port.
+        client, server = socket.socketpair()
+        with client, server:
+            server.sendall(b"SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.19\r\n")
+            with patch.object(socket, "create_connection", return_value=client):
+                self.assertEqual(probe["observe_loopback_banner"](), "loopback-banner-observed")
+
+        for exception, expected in ((ConnectionRefusedError(), "loopback-banner-refused"),
+                                    (PermissionError(), "loopback-banner-unavailable")):
+            with self.subTest(expected=expected), patch.object(socket, "create_connection", side_effect=exception):
+                self.assertEqual(probe["observe_loopback_banner"](), expected)
+
     def test_bootcmd_launch_closes_all_standard_streams_and_reports_spawn_errors(self):
         seed = {"__name__": "test_seed"}
         exec(runner.GUEST_SEED_CONSOLE, seed)
@@ -224,7 +260,7 @@ class QEMULifecycleTests(unittest.TestCase):
                         self.assertEqual(args[args.index(flag) + 1], value)
                     if screen:
                         self.assertEqual(args, baseline + ["-device", "VGA"])
-                    elif (arch, distribution) != ("arm64", "ubuntu"):
+                    else:
                         self.assertEqual(args, baseline)
 
     def test_startup_classification_discards_truncated_line_preceding_tail(self):
@@ -304,18 +340,6 @@ class QEMULifecycleTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             runner.qemu_arguments("amd64", 22, False)
 
-    def test_noble_arm64_uses_mmio_network_and_single_cpu_with_the_same_isolation(self):
-        baseline = runner.qemu_arguments("arm64", 35487, True, distribution="debian")
-        noble = runner.qemu_arguments("arm64", 35487, True, distribution="ubuntu")
-        self.assertEqual(len(noble), len(baseline))
-        self.assertEqual([(a, b) for a, b in zip(baseline, noble) if a != b], [
-            ("tcg,thread=multi", "tcg,thread=single"),
-            ("2", "1"),
-            ("virtio-net-pci,netdev=ssh,romfile=,mac=52:54:00:12:34:56",
-             "virtio-net-device,netdev=ssh,mac=52:54:00:12:34:56"),
-        ])
-        self.assertIn("user,id=ssh,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:35487-10.0.2.15:22", noble)
-
     def test_seed_pins_fresh_server_key_and_restricts_client(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -363,6 +387,11 @@ class QEMULifecycleTests(unittest.TestCase):
             self.assertEqual(options[-1], "root@127.0.0.1")
             self.assertNotIn("write_files", payload)
             self.assertNotIn("runcmd", payload)
+            with patch.object(runner, "command", side_effect=fake_command):
+                runner.make_seed(work, "a" * 32, 35487, package_network=True, loopback_banner=True)
+            payload = json.loads((work / "user-data").read_text().split("\n", 1)[1])
+            self.assertEqual(payload["bootcmd"],
+                             [["python3", "-I", "-B", "-c", runner.GUEST_SEED_CONSOLE, "loopback-banner"]])
 
     def test_guest_witness_demands_same_machine_and_changed_boot(self):
         nonce = "a" * 32

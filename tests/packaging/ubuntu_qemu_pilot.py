@@ -352,9 +352,10 @@ def package_pair(root, commit, arch, kind):
     return pair
 
 
-def pilot(pair_root, commit, temp, arch, kind, distribution="ubuntu"):
+def pilot(pair_root, commit, temp, arch, kind, distribution="ubuntu", *, virtio_serial_ssh=False):
     require(distribution in RELEASES and kind in {"deb", "tar"},
             "unsupported package pilot distribution or format")
+    require(not virtio_serial_ssh or (distribution, arch) == ("ubuntu", "arm64"), "serial SSH requires Ubuntu arm64")
     pair = package_pair(pair_root.resolve(strict=True), commit, arch, kind)
     require(shutil.disk_usage(temp).free >= 6 << 30, "QEMU pilot requires 6 GiB of free runner storage")
     with tempfile.TemporaryDirectory(prefix=f"ovs-{distribution}-pilot-", dir=temp) as folder:
@@ -367,6 +368,8 @@ def pilot(pair_root, commit, temp, arch, kind, distribution="ubuntu"):
                 "--release", RELEASES[distribution], "--arch", arch, "--format", kind, "--boot-timeout", "450",
                 "--image", str(image), "--image-sha256", digest(image), "--offline-ovs-debs", str(manifest),
                 "--offline-ovs-debs-sha256", manifest_sha]
+        if virtio_serial_ssh:
+            args.append("--virtio-serial-ssh")
         if kind == "deb":
             args.append("--verify-post-upgrade-recovery")
         for slot, metadata in pair.items():
@@ -378,6 +381,8 @@ def pilot(pair_root, commit, temp, arch, kind, distribution="ubuntu"):
         env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": str(work), "TMPDIR": str(work), "LC_ALL": "C"}
         report = json.loads(command(args, work, timeout=1800, env=env))
         require(report[f"{distribution}_ovs_debs_sha256"] == manifest_sha, "QEMU OVS provenance differs")
+        require(report.get("ssh_transport") == ("qemu-virtio-serial" if virtio_serial_ssh else None),
+                "QEMU management transport differs")
         require(report["lifecycle"]["format"] == kind, "QEMU package format differs")
         for slot, metadata in pair.items():
             observed = report["lifecycle"][slot]
@@ -405,6 +410,7 @@ def main():
     parser.add_argument("--format", choices=("deb", "tar"), required=True)
     parser.add_argument("--pair", type=Path, required=True)
     parser.add_argument("--candidate", required=True)
+    parser.add_argument("--virtio-serial-ssh", action="store_true")
     args = parser.parse_args()
     host = platform.freedesktop_os_release() if sys.platform == "linux" else {}
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and sys.platform == "linux" and os.geteuid() != 0 and
@@ -412,7 +418,8 @@ def main():
             "Package lifecycle pilot requires the unprivileged native GitHub-hosted Ubuntu 24.04 runner")
     os.umask(0o077)
     temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-    print(json.dumps(pilot(args.pair, args.candidate, temp, args.arch, args.format, args.distribution), indent=2))
+    print(json.dumps(pilot(args.pair, args.candidate, temp, args.arch, args.format, args.distribution,
+                           virtio_serial_ssh=args.virtio_serial_ssh), indent=2))
 
 
 if __name__ == "__main__":
