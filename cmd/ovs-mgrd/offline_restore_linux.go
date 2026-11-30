@@ -13,6 +13,7 @@ import (
 	"github.com/sampsonlor/ovs-webui/internal/backupop"
 	"github.com/sampsonlor/ovs-webui/internal/repository"
 	"github.com/sampsonlor/ovs-webui/internal/repository/sqlite"
+	"github.com/sampsonlor/ovs-webui/internal/runtimecontrol"
 )
 
 const (
@@ -140,7 +141,12 @@ func runOfflineRestore(ctx context.Context, logger *slog.Logger, output io.Write
 	if command.checkIsolation {
 		result, err := backupop.CheckOfflineRestoreIsolation(ctx)
 		if err != nil {
-			logger.Error("restore_isolation_check_failed", "code", err.Error())
+			var check *runtimecontrol.RestoreIsolationError
+			if errors.As(err, &check) {
+				logger.Error("restore_isolation_check_failed", "code", err.Error(), "scope", check.Scope)
+			} else {
+				logger.Error("restore_isolation_check_failed", "code", err.Error())
+			}
 			return 1
 		}
 		if err := json.NewEncoder(output).Encode(result); err != nil {

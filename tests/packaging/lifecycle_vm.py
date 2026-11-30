@@ -1000,14 +1000,18 @@ def verify_reboot(nonce, native, arch):
 
 def check_restore_isolation(expected):
     result = run(RESTORE_CHECK, "--check-offline-restore-isolation", check=False, timeout=25)
+    failures = [entry for entry in map(json.loads, result.stderr.splitlines())
+                if entry.get("msg") == "restore_isolation_check_failed"]
     if isinstance(expected, str):
-        codes = [entry.get("code") for entry in map(json.loads, result.stderr.splitlines())
-                 if entry.get("msg") == "restore_isolation_check_failed"]
-        require(result.returncode == 1 and not result.stdout and codes == [expected],
-                "unexpected offline restore isolation refusal")
+        valid = result.returncode == 1 and not result.stdout and [entry.get("code") for entry in failures] == [expected]
     else:
-        require(result.returncode == 0 and json.loads(result.stdout) == {"status": "isolated", "pending_install": expected},
-                "expected exact service isolation report")
+        valid = result.returncode == 0 and json.loads(result.stdout) == {"status": "isolated", "pending_install": expected}
+    if not valid:
+        for entry in failures:
+            code, scope = entry.get("code", ""), entry.get("scope", "pair_gate")
+            if re.fullmatch(r"RESTORE_[A-Z_]{1,48}", code) and re.fullmatch(r"[a-z_]{1,32}", scope):
+                print(f"package fixture restore preflight: {code} {scope}", file=sys.stderr, flush=True)
+        raise RuntimeError("offline restore preflight result differs")
 
 
 def persistent_restore_masks():
@@ -1061,7 +1065,9 @@ def prepare_restore_isolation_trial(nonce, arch, host):
     print("package fixture stage: restore-isolation-negative-cases-verified", file=sys.stderr, flush=True)
 
     run("systemctl", "mask", *UNITS)
+    print("package fixture stage: restore-isolation-masks-installed", file=sys.stderr, flush=True)
     check_restore_isolation(False)
+    print("package fixture stage: restore-isolation-fresh-preflight-verified", file=sys.stderr, flush=True)
     masks = persistent_restore_masks()
     directory = os.open(DATABASES, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:

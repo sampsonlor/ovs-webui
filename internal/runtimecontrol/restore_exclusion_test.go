@@ -96,6 +96,16 @@ func TestRestoreIsolationRejectsChangesWithinOneObservation(t *testing.T) {
 	}
 }
 
+func TestRestoreIsolationReportsTheFailedQualification(t *testing.T) {
+	f := newRestoreIsolationFixture(t)
+	f.web.serviceProps["ControlPID"] = variant("u", 9)
+	_, err := f.observer.observe(t.Context())
+	var failure *RestoreIsolationError
+	if !errors.Is(err, errRestoreIsolationUnproven) || !errors.As(err, &failure) || failure.Scope != "web_unit_processes" {
+		t.Fatalf("missing fixed diagnostic scope: %#v", err)
+	}
+}
+
 func TestRestoreIsolationRequiresExplicitEmptyCgroupEvents(t *testing.T) {
 	if !emptyRestoreGroupEvents("populated 0\nfrozen 0\n") {
 		t.Fatal("did not recognize a kernel empty subtree")

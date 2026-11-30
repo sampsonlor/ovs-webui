@@ -105,7 +105,8 @@ GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
                                      *LIFECYCLE_STAGES, "ovs-baseline-verified", "readonly-inputs-guest-verified",
                                      "readonly-inputs-device-verified",
                                      "reboot-identity-verified", "boot-forwarding-verified",
-                                     "restore-isolation-negative-cases-verified", "restore-isolation-persistent-masks-verified",
+                                     "restore-isolation-negative-cases-verified", "restore-isolation-masks-installed",
+                                     "restore-isolation-fresh-preflight-verified", "restore-isolation-persistent-masks-verified",
                                      "restore-isolation-prepared", "restore-isolation-boot-verified", "restore-isolation-preflight-verified")}
 GUEST_STAGE_MARKERS.update({f"alma native RPM stage: {stage}".encode("ascii"): stage
                             for stage in ("guest-guard", "staged-inputs", "vendor-units-masked",
@@ -564,6 +565,7 @@ AUTH_DIAGNOSTIC_MARKERS = (
     (re.compile(rb"package fixture bootstrap elapsed ms: ([0-9]{1,7})"), "bootstrap elapsed ms"),
 )
 APT_ERROR_MARKER = re.compile(rb"package fixture apt error: ([A-Za-z0-9 .,:;()!?=+_%\-\[\]]{1,160})")
+RESTORE_PREFLIGHT_MARKER = re.compile(rb"package fixture restore preflight: (RESTORE_[A-Z_]{1,48} [a-z_]{1,32})")
 
 
 def guest_failure(action, stderr, *, transport_timeout=False, exit_status=None):
@@ -598,6 +600,10 @@ def guest_failure(action, stderr, *, transport_timeout=False, exit_status=None):
         category = next((GUEST_OVS_FAILURE_MARKERS[line] for line in lines if line in GUEST_OVS_FAILURE_MARKERS), None)
         if category is not None:
             detail += f", category: {category}"
+    if action in {"prepare-restore-isolation", "verify-restore-isolation"}:
+        failure = next((match[1] for line in lines if (match := RESTORE_PREFLIGHT_MARKER.fullmatch(line))), None)
+        if failure is not None:
+            detail += f", preflight: {failure.decode('ascii')}"
     return f"guest action {action} failed ({detail})"
 
 
