@@ -8,8 +8,11 @@ on:
       - 'tests/packaging/**'
       - '.github/workflows/linux-packages.yml'
       - 'cmd/ovs-mgrd/main_linux.go'
+      - 'cmd/ovs-mgrd/offline_restore_linux.go'
       - 'cmd/ovs-webd/main_linux.go'
+      - 'internal/backupop/restore_isolation_linux.go'
       - 'internal/backupop/startup_gate_linux.go'
+      - 'internal/runtimecontrol/restore_exclusion*.go'
   push:
     branches: [main]
     paths:
@@ -17,8 +20,11 @@ on:
       - 'tests/packaging/**'
       - '.github/workflows/linux-packages.yml'
       - 'cmd/ovs-mgrd/main_linux.go'
+      - 'cmd/ovs-mgrd/offline_restore_linux.go'
       - 'cmd/ovs-webd/main_linux.go'
+      - 'internal/backupop/restore_isolation_linux.go'
       - 'internal/backupop/startup_gate_linux.go'
+      - 'internal/runtimecontrol/restore_exclusion*.go'
   workflow_dispatch:
 
 permissions:

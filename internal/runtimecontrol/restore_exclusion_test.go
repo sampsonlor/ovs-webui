@@ -14,7 +14,7 @@ func TestRestoreIsolationRequiresBothPersistentExclusions(t *testing.T) {
 	}{
 		{"missing Manager mask", func(f *restoreIsolationFixture) { f.masks[0] = restoreFileProof{} }},
 		{"runtime-only Manager mask", func(f *restoreIsolationFixture) { f.states[0] = "masked-runtime" }},
-		{"unloaded Web unit", func(f *restoreIsolationFixture) { f.unloaded = true }},
+		{"unresolved Web unit", func(f *restoreIsolationFixture) { f.unresolved = true }},
 		{"unknown PID 1 bus owner", func(f *restoreIsolationFixture) { f.manager.ownerPID = 2 }},
 		{"untrusted host mount", func(f *restoreIsolationFixture) { f.host = restoreHostProof{} }},
 		{"Web cgroup descendants", func(f *restoreIsolationFixture) { f.populated = true }},
@@ -108,13 +108,13 @@ func TestRestoreIsolationRequiresExplicitEmptyCgroupEvents(t *testing.T) {
 }
 
 type restoreIsolationFixture struct {
-	observer            restoreIsolationObserver
-	manager, web        *systemdFixture
-	states              [2]string
-	masks               [2]restoreFileProof
-	host                restoreHostProof
-	cgroup              restoreFileProof
-	unloaded, populated bool
+	observer              restoreIsolationObserver
+	manager, web          *systemdFixture
+	states                [2]string
+	masks                 [2]restoreFileProof
+	host                  restoreHostProof
+	cgroup                restoreFileProof
+	unresolved, populated bool
 }
 
 func newRestoreIsolationFixture(t *testing.T) *restoreIsolationFixture {
@@ -163,13 +163,6 @@ func newRestoreIsolationFixture(t *testing.T) *restoreIsolationFixture {
 			unit := f.manager
 			switch args[3] {
 			case "GetNameOwner", "GetConnectionUnixProcessID", "GetConnectionUnixUser":
-			case "GetUnit":
-				if args[5] == f.web.unit.name {
-					if f.unloaded {
-						return nil, errors.New("unit not loaded")
-					}
-					unit = f.web
-				}
 			case "GetUnitFileState":
 				if args[5] == f.web.unit.name {
 					unit = f.web
@@ -178,6 +171,9 @@ func newRestoreIsolationFixture(t *testing.T) *restoreIsolationFixture {
 				return json.Marshal(map[string]any{"type": "s", "data": []any{f.states[index(unit.unit)]}})
 			case "GetAll":
 				if args[1] == f.web.unit.path {
+					if f.unresolved {
+						return nil, errors.New("unit properties unavailable")
+					}
 					unit = f.web
 				}
 			default:

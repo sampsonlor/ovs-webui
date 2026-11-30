@@ -109,6 +109,32 @@ scope. Enabling in-place installation requires the shared directory to be
 readable and searchable by both owners, both daemon binaries to include the
 startup gate, and all offline owner commands to remain stopped during recovery.
 
+### Check service isolation before in-place recovery
+
+An administrator can run the following command on the local host after
+stopping both management services and arranging persistent systemd masks for
+their package units. Run the check again after reboot or any change to the
+service or filesystem state.
+
+```sh
+/usr/libexec/ovs-mgrd --check-offline-restore-isolation
+```
+
+The check reads the two fixed service units from PID 1 and verifies the
+root-owned `/etc/systemd/system` masks, inactive service states, absence of
+queued jobs and empty service cgroups. It acquires the canonical startup lock
+exclusively and rechecks the evidence while holding it. Runtime-only masks
+and service drop-ins fail this check. The command leaves systemd settings,
+database files, process guard files and journal contents in place.
+
+Exit zero returns `{"status":"isolated","pending_install":false}`.
+When the canonical journal exists with its expected owner and mode,
+`pending_install` is `true` and the interruption needs recovery. An invalid
+marker or unavailable shared directory returns `RESTORE_INSTALL_UNAVAILABLE`.
+An already held startup lock returns `RESTORE_INSTALL_BUSY`. The preflight
+witness and lock expire with the command. Installation, journal verification,
+owner custody and post-install OVS reconciliation remain separate.
+
 ## Prepare a fresh offline destination
 
 Supply a separate, existing root-owned destination parent that the installed

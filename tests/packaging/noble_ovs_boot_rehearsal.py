@@ -378,7 +378,7 @@ def qualification(args):
                 reboot = qemu.guest(work, endpoint, ["systemctl", "--no-block", "reboot"], action="reboot",
                                     timeout=30, check=False)
                 require(reboot.returncode in (0, 255), "isolated guest did not accept reboot")
-            with qemu.boot_endpoint(work, port, after=True) as endpoint:
+            with qemu.boot_endpoint(work, port, control_path=qemu.SERIAL_AFTER_BOOT) as endpoint:
                 guest_after = qemu.wait_guest(vm, work, endpoint, probe, nonce, guest, require_package_fixture=False)
                 after = boot_identity(args, guest_after, overlay_identity(overlay, original, nonce))
                 require_changed_boot(before, after)

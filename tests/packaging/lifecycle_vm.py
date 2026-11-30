@@ -54,6 +54,8 @@ ORIGIN = "https://127.0.0.1:18443"
 OVERRIDE = Path("/etc/systemd/system/ovs-mgrd.service.d/95-package-ci.conf")
 MAX_ARCHIVE = 256 << 20
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+RESTORE_PENDING = DATABASES / "restore-install.pending"
+RESTORE_CHECK = "/usr/libexec/ovs-mgrd"
 EXERCISE_PREFLIGHT_STAGES = frozenset({
     "exercise-started", "exercise-guard-verified", "clean-guest-verified",
     "prior-artifact-verified", "candidate-artifact-verified",
@@ -996,6 +998,109 @@ def verify_reboot(nonce, native, arch):
     print(json.dumps({key: value for key, value in evidence.items() if key != "configuration"}, indent=2))
 
 
+def check_restore_isolation(expected):
+    result = run(RESTORE_CHECK, "--check-offline-restore-isolation", check=False, timeout=25)
+    if isinstance(expected, str):
+        codes = [entry.get("code") for entry in map(json.loads, result.stderr.splitlines())
+                 if entry.get("msg") == "restore_isolation_check_failed"]
+        require(result.returncode == 1 and not result.stdout and codes == [expected],
+                "unexpected offline restore isolation refusal")
+    else:
+        require(result.returncode == 0 and json.loads(result.stdout) == {"status": "isolated", "pending_install": expected},
+                "expected exact service isolation report")
+
+
+def persistent_restore_masks():
+    masks = {}
+    for unit in UNITS:
+        path = Path("/etc/systemd/system") / unit
+        info = path.lstat()
+        require(stat.S_ISLNK(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1 and os.readlink(path) == "/dev/null",
+                "expected a root-owned persistent service mask")
+        require(run("systemctl", "start", unit, check=False).returncode != 0, "masked management service could start")
+        masks[unit] = info.st_ino
+    require_inactive_units()
+    return masks
+
+
+def restore_slot_state():
+    stores = data_files()
+    for name in list(stores):
+        require(not any(os.path.lexists(name + suffix) for suffix in ("-wal", "-shm", "-journal")),
+                "stopped database still has a recovery sidecar")
+        guard = Path(name + ".lock")
+        stores[name].append(Path(name).stat().st_ino)
+        stores[str(guard)] = [*file_identity(guard), guard.stat().st_ino]
+    return stores
+
+
+def prepare_restore_isolation_trial(nonce, arch, host):
+    import fcntl
+
+    state = ROOT / nonce
+    boot = BOOT_ID.read_text().strip()
+    previous = state / "after-reboot.json"
+    require((host["distribution"], host["release"]) == ("ubuntu", "24.04") and private_file(previous),
+            "restore trial requires an accepted isolated Ubuntu package boot")
+    lifecycle = json.loads(previous.read_bytes())
+    require(lifecycle["boot_id_after"] == boot and lifecycle["host"]["arch"] == arch and lifecycle["format"] == "deb" and
+            lifecycle["boot_forwarding"] is True and not os.path.lexists(RESTORE_PENDING),
+            "restore trial must follow the exact completed DEB lifecycle")
+
+    check_restore_isolation("RESTORE_SERVICE_EXCLUSION_UNPROVEN")
+    run("systemctl", "stop", *reversed(UNITS))
+    require_inactive_units()
+    stores = restore_slot_state()
+    # Only the override made by this VM's lifecycle harness is moved; the
+    # package's original unit files are the objects qualified by the preflight.
+    require(file_identity(OVERRIDE) == lifecycle["configuration"][str(OVERRIDE)], "unexpected VM unit override")
+    OVERRIDE.rename(state / "restore-isolation-lifecycle-override.conf")
+    run("systemctl", "mask", "--runtime", *UNITS)
+    check_restore_isolation("RESTORE_SERVICE_EXCLUSION_UNPROVEN")
+    run("systemctl", "unmask", "--runtime", *UNITS)
+    print("package fixture stage: restore-isolation-negative-cases-verified", file=sys.stderr, flush=True)
+
+    run("systemctl", "mask", *UNITS)
+    check_restore_isolation(False)
+    masks = persistent_restore_masks()
+    directory = os.open(DATABASES, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        check_restore_isolation("RESTORE_INSTALL_BUSY")
+    finally:
+        os.close(directory)
+    print("package fixture stage: restore-isolation-persistent-masks-verified", file=sys.stderr, flush=True)
+
+    write_json(RESTORE_PENDING, {"scope": "disposable-restore-isolation-trial", "boot_id": boot})
+    check_restore_isolation(True)
+    require(restore_slot_state() == stores and ovs_config() == lifecycle["ovs_config_sha256"], "isolation trial altered live state")
+    forwarding()
+    write_json(state / "restore-isolation-trial.json",
+               {"before_boot_id": boot, "state_inode": DATABASES.stat().st_ino, "masks": masks, "stores": stores,
+                "pending": file_identity(RESTORE_PENDING), "ovs_config": lifecycle["ovs_config_sha256"]})
+    os.sync()
+    print("package fixture stage: restore-isolation-prepared", file=sys.stderr, flush=True)
+
+
+def verify_restore_isolation_trial(nonce, host):
+    path = ROOT / nonce / "restore-isolation-trial.json"
+    require((host["distribution"], host["release"]) == ("ubuntu", "24.04") and private_file(path),
+            "missing private pre-reboot isolation evidence")
+    planned = json.loads(path.read_bytes())
+    boot = BOOT_ID.read_text().strip()
+    require(boot != planned["before_boot_id"], "restore trial did not observe a new boot")
+    print("package fixture stage: restore-isolation-boot-verified", file=sys.stderr, flush=True)
+    check_restore_isolation(True)
+    print("package fixture stage: restore-isolation-preflight-verified", file=sys.stderr, flush=True)
+    require(persistent_restore_masks() == planned["masks"] and DATABASES.stat().st_ino == planned["state_inode"] and
+            file_identity(RESTORE_PENDING) == planned["pending"] and restore_slot_state() == planned["stores"],
+            "persistent exclusion or the stopped database pair changed")
+    require(ovs_config() == planned["ovs_config"], "OVS configuration changed across the isolation reboot")
+    forwarding()
+    print(json.dumps({"before_boot_id": planned["before_boot_id"], "after_boot_id": boot, "persistent_masks": True,
+                      "pending_marker_preserved": True, "closed_database_pair_preserved": True, "ovs_forwarding": True}))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
@@ -1019,6 +1124,8 @@ def main():
     worker.add_argument("--candidate-sha256", required=True)
     reboot = modes.add_parser("verify-reboot", help="verify after a harness-initiated VM reboot")
     reboot.add_argument("--nonce", required=True)
+    for mode in ("prepare-restore-isolation", "verify-restore-isolation"):
+        modes.add_parser(mode).add_argument("--nonce", required=True)
     args = parser.parse_args()
     if args.mode == "inspect":
         package = inspect_package(args.format, args.package, args.sha256, args.arch)
@@ -1035,6 +1142,10 @@ def main():
         elif args.mode == "upgrade-worker":
             require(native == "deb", "the upgrade worker requires a native Deb cell")
             upgrade_worker(args.nonce, arch, args.candidate, args.candidate_sha256)
+        elif args.mode == "prepare-restore-isolation":
+            prepare_restore_isolation_trial(args.nonce, arch, host)
+        elif args.mode == "verify-restore-isolation":
+            verify_restore_isolation_trial(args.nonce, host)
         else:
             verify_reboot(args.nonce, native, arch)
 

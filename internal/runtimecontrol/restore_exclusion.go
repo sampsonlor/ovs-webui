@@ -106,13 +106,13 @@ func (o restoreIsolationObserver) sample(ctx context.Context) (RestoreIsolationW
 
 func (o restoreIsolationObserver) sampleUnit(ctx context.Context, owner string, unit productUnit) (restoreUnitProof, bool) {
 	var proof restoreUnitProof
-	var path, state string
+	var state string
 	var properties, service busProperties
 	mask, ok := o.mask(unit)
-	// GetUnit only observes existing units. An unloaded masked unit is unknown;
-	// loading it would mutate PID 1's in-memory unit graph.
-	if !ok || !o.bus.get(ctx, &path, "o", owner, managerPath, managerIface, "GetUnit", "s", unit.name) || path != unit.path ||
-		!o.bus.get(ctx, &state, "s", owner, managerPath, managerIface, "GetUnitFileState", "s", unit.name) || state != "masked" ||
+	// Read the exact object path. PID 1 can resolve it from disk when the
+	// masked unit has not been referenced since boot. The property calls
+	// do not queue a job, and the reply must still name the canonical unit.
+	if !ok || !o.bus.get(ctx, &state, "s", owner, managerPath, managerIface, "GetUnitFileState", "s", unit.name) || state != "masked" ||
 		!o.bus.get(ctx, &properties, "a{sv}", owner, unit.path, propertyIface, "GetAll", "s", unitIface) ||
 		!o.bus.get(ctx, &service, "a{sv}", owner, unit.path, propertyIface, "GetAll", "s", serviceIface) {
 		return proof, false

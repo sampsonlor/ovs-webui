@@ -15,6 +15,17 @@ import qemu_lifecycle as runner
 
 
 class QEMULifecycleTests(unittest.TestCase):
+    def test_restore_isolation_requires_an_independent_boot_and_complete_witness(self):
+        first, second, third = ({"boot_id": boot} for boot in ("first", "second", "third"))
+        proof = {"before_boot_id": "second", "after_boot_id": "third", "persistent_masks": True,
+                 "pending_marker_preserved": True, "closed_database_pair_preserved": True, "ovs_forwarding": True}
+        self.assertEqual(runner.accept_restore_isolation(proof, first, second, third), proof)
+        for change in ({"after_boot_id": "second"}, {"persistent_masks": False}, {"ovs_forwarding": 1}, {"unknown": True}):
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                runner.accept_restore_isolation({**proof, **change}, first, second, third)
+        with self.assertRaises(RuntimeError):
+            runner.accept_restore_isolation({**proof, "after_boot_id": "first"}, first, second, first)
+
     def test_guest_readiness_timeout_distinguishes_pinned_ssh_and_authenticated_probe(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)

@@ -90,7 +90,7 @@ class SerialSSHTests(unittest.TestCase):
             work = Path(temp)
             with runner.boot_endpoint(work, base) as initial:
                 self.assertEqual(initial.control_path, runner.SERIAL_BEFORE_BOOT)
-            with runner.boot_endpoint(work, base, after=True) as rebooted:
+            with runner.boot_endpoint(work, base, control_path=runner.SERIAL_AFTER_BOOT) as rebooted:
                 self.assertEqual(rebooted.control_path, runner.SERIAL_AFTER_BOOT)
                 result = runner.wait_guest(SimpleNamespace(poll=lambda: None), work, rebooted, options, nonce, before)
         self.assertEqual(result, after)

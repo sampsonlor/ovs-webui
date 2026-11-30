@@ -42,6 +42,13 @@ func TestOfflineRestoreCLIOptions(t *testing.T) {
 		requested, invalid bool
 	}{
 		{name: "ordinary arguments", args: []string{"--backup-pair-root=/backup", "--database=/state/live.sqlite"}},
+		{name: "check canonical service isolation", args: []string{"--check-offline-restore-isolation"},
+			want: offlineRestoreCommand{checkIsolation: true}, requested: true},
+		{name: "explicitly disabled check", args: []string{"--check-offline-restore-isolation=false"}, requested: true, invalid: true},
+		{name: "check and custom database", args: []string{"--check-offline-restore-isolation", "--database=/state/other.db"}, requested: true, invalid: true},
+		{name: "check and stage", args: []string{"--check-offline-restore-isolation", "--verify-offline-restore-stage=" + offlineRestoreTestID,
+			"--restore-stage-root=/stage"}, requested: true, invalid: true},
+		{name: "check and positional argument", args: []string{"--check-offline-restore-isolation", "extra"}, requested: true, invalid: true},
 		{name: "stage", args: []string{"--stage-offline-restore-pair=" + offlineRestoreTestID, "--backup-pair-root=/backup", "--restore-stage-root=/stage"},
 			want: offlineRestoreCommand{backupID: offlineRestoreTestID, backupRoot: "/backup", stagingRoot: "/stage"}, requested: true},
 		{name: "verify", args: []string{"--verify-offline-restore-stage=" + offlineRestoreTestID, "--restore-stage-root=/stage"},
