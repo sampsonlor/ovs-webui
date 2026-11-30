@@ -11,6 +11,8 @@ on:
       - 'cmd/ovs-mgrd/offline_restore_linux.go'
       - 'cmd/ovs-webd/main_linux.go'
       - 'internal/backupop/restore_isolation_linux.go'
+      - 'internal/backupop/restore_custody*_linux.go'
+      - 'internal/backupop/restore_private_record_linux.go'
       - 'internal/backupop/startup_gate_linux.go'
       - 'internal/runtimecontrol/restore_exclusion*.go'
   push:
@@ -23,6 +25,8 @@ on:
       - 'cmd/ovs-mgrd/offline_restore_linux.go'
       - 'cmd/ovs-webd/main_linux.go'
       - 'internal/backupop/restore_isolation_linux.go'
+      - 'internal/backupop/restore_custody*_linux.go'
+      - 'internal/backupop/restore_private_record_linux.go'
       - 'internal/backupop/startup_gate_linux.go'
       - 'internal/runtimecontrol/restore_exclusion*.go'
   workflow_dispatch:

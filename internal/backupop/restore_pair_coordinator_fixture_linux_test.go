@@ -131,7 +131,7 @@ func (f *fixtureRestorePair) publish(ctx context.Context, id string) (Journal, e
 	if err != nil {
 		return Journal{}, err
 	}
-	if err := writePrivateJournal(os.NewFile(uintptr(fd), fixtureReviewName), wire); err != nil {
+	if err := writePrivateRestoreRecord(os.NewFile(uintptr(fd), fixtureReviewName), wire); err != nil {
 		return Journal{}, err
 	}
 	if err := f.lease.Sync(); err != nil {

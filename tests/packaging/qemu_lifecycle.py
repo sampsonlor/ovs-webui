@@ -107,7 +107,9 @@ GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
                                      "reboot-identity-verified", "boot-forwarding-verified",
                                      "restore-isolation-negative-cases-verified", "restore-isolation-masks-installed",
                                      "restore-isolation-fresh-preflight-verified", "restore-isolation-persistent-masks-verified",
-                                     "restore-isolation-prepared", "restore-isolation-boot-verified", "restore-isolation-preflight-verified")}
+                                     "restore-isolation-prepared", "restore-isolation-boot-verified", "restore-isolation-preflight-verified",
+                                     "restore-custody-competing-descriptor-verified", "restore-custody-held",
+                                     "restore-custody-reopened", "restore-custody-released")}
 GUEST_STAGE_MARKERS.update({f"alma native RPM stage: {stage}".encode("ascii"): stage
                             for stage in ("guest-guard", "staged-inputs", "vendor-units-masked",
                                           "transaction-review", "transaction-returned", "post-selinux", "post-vendor-units",
@@ -565,7 +567,7 @@ AUTH_DIAGNOSTIC_MARKERS = (
     (re.compile(rb"package fixture bootstrap elapsed ms: ([0-9]{1,7})"), "bootstrap elapsed ms"),
 )
 APT_ERROR_MARKER = re.compile(rb"package fixture apt error: ([A-Za-z0-9 .,:;()!?=+_%\-\[\]]{1,160})")
-RESTORE_PREFLIGHT_MARKER = re.compile(rb"package fixture restore preflight: (RESTORE_[A-Z_]{1,48} [a-z_]{1,32})")
+RESTORE_PREFLIGHT_MARKER = re.compile(rb"package fixture restore preflight: ((?:RESTORE_[A-Z_]{1,48}|STORAGE_COMMIT_UNKNOWN) [a-z_]{1,32})")
 
 
 def guest_failure(action, stderr, *, transport_timeout=False, exit_status=None):
@@ -981,6 +983,13 @@ def accept_restore_isolation(report, first, second, third):
     return report
 
 
+def accept_restore_custody(report):
+    required = {"ownership_survived_reboot", "web_access_denied_while_held", "original_metadata_restored",
+                "lease_conflict_refused_before_pending", "release_retry_verified"}
+    require(report.keys() == required and all(value is True for value in report.values()), "restore custody reboot proof differs")
+    return report
+
+
 def qualification(args):
     with tempfile.TemporaryDirectory(prefix="ovs-package-qemu-") as tmp:
         work = Path(tmp).resolve()
@@ -1036,14 +1045,17 @@ def qualification(args):
                 report = accept_report(args, before, after, json.loads(result.stdout))
                 if args.verify_restore_isolation:
                     guest(work, second, prefix + ["prepare-restore-isolation", "--nonce", nonce],
-                          action="prepare-restore-isolation", timeout=120)
+                          action="prepare-restore-isolation", timeout=210)
                     reboot_guest(work, second)
             if args.verify_restore_isolation:
                 with boot_endpoint(work, port, control_path=SERIAL_ISOLATION_BOOT) as third:
                     isolated = wait_guest(vm, work, third, args, nonce, after)
                     result = guest(work, third, prefix + ["verify-restore-isolation", "--nonce", nonce],
-                                   action="verify-restore-isolation", timeout=90)
-                report["restore_isolation"] = accept_restore_isolation(json.loads(result.stdout), before, after, isolated)
+                                   action="verify-restore-isolation", timeout=210)
+                witness = json.loads(result.stdout)
+                require(witness.keys() == {"isolation", "custody"}, "incomplete restore reboot trial")
+                report["restore_isolation"] = accept_restore_isolation(witness["isolation"], before, after, isolated)
+                report["restore_custody"] = accept_restore_custody(witness["custody"])
             if offline_ovs:
                 report[f"{args.distribution}_ovs_debs_sha256"] = args.offline_ovs_debs_sha256
             if serial_ssh:

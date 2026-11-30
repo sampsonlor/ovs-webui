@@ -3,11 +3,7 @@
 package backupop
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
-	"io"
-	"os"
 
 	"golang.org/x/sys/unix"
 )
@@ -20,12 +16,6 @@ const pendingName = "restore-install.pending"
 type journalStore struct {
 	parent int
 	owner  uint32
-}
-
-func (s journalStore) safeParent() bool {
-	var st unix.Stat_t
-	return uint32(os.Geteuid()) == s.owner && unix.Fstat(s.parent, &st) == nil &&
-		st.Uid == s.owner && st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Mode&0022 == 0
 }
 
 func (s journalStore) publishPending(j Journal) error {
@@ -86,65 +76,17 @@ func (s journalStore) verifyTerminal(name string, j Journal) error {
 }
 
 func (s journalStore) read(name, review string) (Journal, error) {
-	if !s.safeParent() {
-		return Journal{}, errJournal
-	}
-	const flags = unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
-	fd, err := unix.Openat(s.parent, name, flags, 0)
+	content, err := privateRestoreRecords(s).read(name, maxJournalBytes)
 	if err != nil {
 		return Journal{}, err
-	}
-	file := os.NewFile(uintptr(fd), name)
-	defer file.Close()
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil || st.Uid != s.owner || st.Nlink != 1 ||
-		st.Mode != unix.S_IFREG|0600 || st.Size < 1 || st.Size > maxJournalBytes {
-		return Journal{}, errJournal
-	}
-	content, err := io.ReadAll(io.LimitReader(file, maxJournalBytes+1))
-	if err != nil || int64(len(content)) != st.Size {
-		return Journal{}, errJournal
 	}
 	return decodeJournal(content, review)
 }
 
 func (s journalStore) publish(name string, j Journal) error {
 	content, err := j.encode()
-	if err != nil || !s.safeParent() {
+	if err != nil {
 		return errJournal
 	}
-	var nonce [16]byte
-	if _, err := rand.Read(nonce[:]); err != nil {
-		return err
-	}
-	temp := ".restore-install-" + hex.EncodeToString(nonce[:])
-	const flags = unix.O_WRONLY | unix.O_CREAT | unix.O_EXCL | unix.O_CLOEXEC | unix.O_NOFOLLOW
-	fd, err := unix.Openat(s.parent, temp, flags, 0600)
-	if err != nil {
-		return err
-	}
-	defer unix.Unlinkat(s.parent, temp, 0)
-	file := os.NewFile(uintptr(fd), temp)
-	if err := writePrivateJournal(file, content); err != nil {
-		return err
-	}
-	if err := unix.Renameat2(s.parent, temp, s.parent, name, unix.RENAME_NOREPLACE); err != nil {
-		return err
-	}
-	// A visible decision stays in place when synchronization fails. No
-	// database replacement can be attempted without a successful sync.
-	return unix.Fsync(s.parent)
-}
-
-func writePrivateJournal(file *os.File, content []byte) (result error) {
-	defer func() {
-		result = errors.Join(result, file.Close())
-	}()
-	if err := file.Chmod(0600); err != nil {
-		return err
-	}
-	if _, err := file.Write(content); err != nil {
-		return err
-	}
-	return file.Sync()
+	return privateRestoreRecords(s).publish(name, content)
 }

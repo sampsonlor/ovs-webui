@@ -18,6 +18,8 @@ import (
 
 const (
 	checkRestoreIsolationFlag = "check-offline-restore-isolation"
+	restoreCustodyFlag        = "offline-restore-custody"
+	restoreCustodyIDFlag      = "restore-custody-id"
 	stageRestoreFlag          = "stage-offline-restore-pair"
 	verifyRestoreFlag         = "verify-offline-restore-stage"
 	restoreRootFlag           = "restore-stage-root"
@@ -29,6 +31,7 @@ const (
 type offlineRestoreFlags struct {
 	flags                          *flag.FlagSet
 	checkIsolation                 bool
+	custodyAction, custodyID       string
 	backupID, stageID, stagingRoot string
 	prepareID, verifyFreshID       string
 	fresh                          backupop.FreshRestoreRequest
@@ -36,6 +39,8 @@ type offlineRestoreFlags struct {
 
 type offlineRestoreCommand struct {
 	checkIsolation       bool
+	custodyAction        string
+	custodyID            string
 	backupID, backupRoot string
 	stageID, stagingRoot string
 	fresh                *backupop.FreshRestoreRequest
@@ -45,6 +50,8 @@ type offlineRestoreCommand struct {
 func registerOfflineRestoreFlags(flags *flag.FlagSet) *offlineRestoreFlags {
 	o := &offlineRestoreFlags{flags: flags}
 	flags.BoolVar(&o.checkIsolation, checkRestoreIsolationFlag, false, "Check persistent service exclusion and the canonical offline restore gate")
+	flags.StringVar(&o.custodyAction, restoreCustodyFlag, "", "Hold, verify, or release custody of the offline packaged Web state directory")
+	flags.StringVar(&o.custodyID, restoreCustodyIDFlag, "", "Exact offline directory custody operation UUID")
 	flags.StringVar(&o.backupID, stageRestoreFlag, "", "Copy an exact backup pair into a private offline restore stage")
 	flags.StringVar(&o.stageID, verifyRestoreFlag, "", "Verify an exact sealed offline restore stage")
 	flags.StringVar(&o.stagingRoot, restoreRootFlag, "", "Existing root-owned private directory for sealed restore stages")
@@ -64,11 +71,13 @@ func registerOfflineRestoreFlags(flags *flag.FlagSet) *offlineRestoreFlags {
 }
 
 func (o *offlineRestoreFlags) command(backupRoot string) (offlineRestoreCommand, bool, error) {
-	var checkIsolation, stage, verify, prepare, verifyFresh, stagingRoot, sourceRoot, extra, targetOptions, preparationOptions bool
+	var checkIsolation, custody, stage, verify, prepare, verifyFresh, stagingRoot, sourceRoot, extra, targetOptions, preparationOptions bool
 	o.flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case checkRestoreIsolationFlag:
 			checkIsolation = true
+		case restoreCustodyFlag, restoreCustodyIDFlag:
+			custody = true
 		case stageRestoreFlag:
 			stage = true
 		case verifyRestoreFlag:
@@ -91,6 +100,13 @@ func (o *offlineRestoreFlags) command(backupRoot string) (offlineRestoreCommand,
 			extra = true
 		}
 	})
+	if custody {
+		if o.flags.NFlag() != 2 || o.flags.NArg() != 0 ||
+			!backupop.ValidRestoreCustodyAction(o.custodyAction) || !apitypes.ManagementID(o.custodyID) {
+			return offlineRestoreCommand{}, true, repository.ErrInvalid
+		}
+		return offlineRestoreCommand{custodyAction: o.custodyAction, custodyID: o.custodyID}, true, nil
+	}
 	if checkIsolation {
 		if !o.checkIsolation || o.flags.NFlag() != 1 || o.flags.NArg() != 0 {
 			return offlineRestoreCommand{}, true, repository.ErrInvalid
@@ -138,6 +154,10 @@ func absoluteMaintenanceRoot(path string) bool {
 }
 
 func runOfflineRestore(ctx context.Context, logger *slog.Logger, output io.Writer, command offlineRestoreCommand) int {
+	if command.custodyAction != "" {
+		report, err := backupop.RunOfflineRestoreCustody(ctx, command.custodyAction, command.custodyID)
+		return reportOfflineRestoreCustody(logger, output, report, err)
+	}
 	if command.checkIsolation {
 		result, err := backupop.CheckOfflineRestoreIsolation(ctx)
 		if err != nil {
@@ -171,6 +191,32 @@ func runOfflineRestore(ctx context.Context, logger *slog.Logger, output io.Write
 		result, err = sqlite.VerifyStagedRestorePair(ctx, command.stagingRoot, command.stageID)
 	}
 	return reportOfflineRestore(logger, output, result, err)
+}
+
+func reportOfflineRestoreCustody(logger *slog.Logger, output io.Writer, report backupop.RestoreCustodyReport, err error) int {
+	if err != nil {
+		var check *runtimecontrol.RestoreIsolationError
+		code, scope := "RESTORE_CUSTODY_UNAVAILABLE", "custody"
+		switch {
+		case errors.As(err, &check):
+			code, scope = check.Error(), check.Scope
+		case errors.Is(err, repository.ErrConflict):
+			code = "RESTORE_CUSTODY_CONFLICT"
+		case errors.Is(err, repository.ErrNotFound):
+			code = "RESTORE_CUSTODY_NOT_FOUND"
+		case errors.Is(err, repository.ErrCanceled):
+			code = "RESTORE_CUSTODY_CANCELED"
+		case errors.Is(err, repository.ErrCommitUnknown):
+			code = "STORAGE_COMMIT_UNKNOWN"
+		}
+		logger.Error("restore_custody_failed", "code", code, "scope", scope)
+		return 1
+	}
+	if err := json.NewEncoder(output).Encode(report); err != nil {
+		logger.Error("restore_custody_failed", "code", "RESTORE_CUSTODY_REPORT_UNAVAILABLE")
+		return 1
+	}
+	return 0
 }
 
 func reportOfflineRestore(logger *slog.Logger, output io.Writer, result any, err error) int {
