@@ -152,7 +152,8 @@ type View struct {
 // Snapshot is one coherent, immutable projection of mgrd's current monitor.
 // Dependencies contain only digests of the relevant structural/native fields.
 type Port struct {
-	VLANMigration                   *VLANMigrationTarget `json:"-"`
+	// ExecutionView clones this private snapshot by encoding it as JSON.
+	VLANMigration                   *VLANMigrationTarget `json:"vlan_migration,omitempty"`
 	QinQ                            *QinQContext
 	QinQSupported                   bool
 	Binding                         Binding

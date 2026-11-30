@@ -55,6 +55,14 @@ func TestVLANMigrationReviewRequiresFreshLinuxBindingAndInvalidatesLostEvents(t 
 		first.Member.ManagementID != f.binding.ManagementID || first.Bridge.Table != "Bridge" {
 		t.Fatalf("incomplete current physical target: %+v", first)
 	}
+	execution, err := f.service.ExecutionView(t.Context(), []candidate.Binding{bind})
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable := execution.Candidate.Ports[bind.ManagementID].VLANMigration
+	if executable == nil || *executable != *first {
+		t.Fatalf("the native execution snapshot dropped the reviewed device: %+v", executable)
+	}
 	f.service.SampleDevices(t.Context())
 	if again := current(); again == nil || *first != *again {
 		t.Fatalf("routine observation changed the review without a relationship or device change: %+v", again)

@@ -644,7 +644,9 @@ rollbackCases.forEach(([assisted, name]) => test(name, async ({
   const starting = page.waitForResponse(apiReply('POST', '/transactions'));
   await start.click();
   const applyReply = await starting;
-  expect(applyReply.status()).toBe(202);
+  const problem = applyReply.ok() ? undefined : (await applyReply.json().catch(() => null))?.code;
+  expect(applyReply.status(), typeof problem === 'string' && /^[A-Z0-9_]{1,80}$/.test(problem)
+    ? `Safe Apply admission (${problem})` : 'Safe Apply admission').toBe(202);
   expect(applyReply.request().postDataJSON()).toMatchObject({
     mode: 'safe-apply',
     candidate_id: staged.id,
