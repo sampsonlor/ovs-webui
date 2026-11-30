@@ -15,11 +15,38 @@ import (
 type vlanImportDispatchManager struct {
 	authn.Manager
 	checked string
+	refusal error
 }
 
 func (m *vlanImportDispatchManager) CheckAuth(_ context.Context, _ string, check authn.Check) (authn.Claims, error) {
 	m.checked = check.Capability
+	if m.refusal != nil {
+		return authn.Claims{}, m.refusal
+	}
 	return authn.Claims{}, apitypes.Fail(403, "CAPABILITY_DENIED")
+}
+
+func TestVLANMigrationRefusalsMarkCommandNotStarted(t *testing.T) {
+	for _, tc := range []struct {
+		operation, code string
+		status          int
+	}{
+		{"importVLANConfiguration", "CONFIG_MIGRATION_REVIEW_REQUIRED", 422},
+		{"importVLANConfiguration", "CONFIG_MIGRATION_TARGET_CHANGED", 409},
+		{"importVLANConfiguration", "CONFIG_MIGRATION_TARGET_UNPROVEN", 409},
+		{"changeCandidate", "CONFIG_MIGRATION_RESTAGE_REQUIRED", 409},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			manager := &vlanImportDispatchManager{refusal: apitypes.Fail(tc.status, tc.code)}
+			auth := NewAuthentication(manager, nil).WithWorkspace(&Workspace{auth: manager})
+			op := &apicontract.Operation{ID: tc.operation, Domain: "workspace"}
+			_, err := auth.Execute(t.Context(), publicapi.Subject{}, publicapi.Query{Operation: op}, requests.Command{Domain: op.Domain})
+			var problem *apitypes.Problem
+			if !errors.As(err, &problem) || problem.Code != tc.code || problem.CommandEffect != "not-started" {
+				t.Fatalf("pre-stage refusal retained an uncertain command receipt: %v", err)
+			}
+		})
+	}
 }
 
 func (*vlanImportDispatchManager) ExecuteAuth(context.Context, string, authn.Command) (apitypes.Result, error) {

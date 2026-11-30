@@ -53,7 +53,7 @@ func (r *Repository) buildVLANCheckpointRestore(ctx context.Context, tx *sql.Tx,
 	}
 	mappings := []configtransfer.Mapping{{SourceID: reviewed.Mapping.Source, DestinationID: reviewed.Mapping.Destination,
 		DestinationMemberID: reviewed.Mapping.Member}}
-	cmd, snapshot, err := r.prepareVLANTransfer(ctx, e, requestID, document, reviewed.Generation, true, mappings, bindings)
+	cmd, snapshot, err := r.prepareVLANTransfer(ctx, e, requestID, document, reviewed.Generation, true, false, mappings, bindings)
 	if err == nil && snapshot.Schema != checkpoint.Recovery.SchemaDigest {
 		return plan.Command{}, plan.Snapshot{}, apitypes.Fail(409, "CHECKPOINT_REVIEW_CHANGED")
 	}

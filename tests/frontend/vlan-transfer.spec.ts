@@ -14,6 +14,7 @@ import type {
   Validation,
   VLANConfigurationExport,
   VLANConfigurationImportCommand,
+  VLANMigrationTarget,
   VLANCheckpointRestoreCommand,
   Workspace,
 } from '../../clients/typescript/public-v1.generated';
@@ -28,11 +29,13 @@ const fixture = JSON.parse(readFileSync(path, 'utf8')) as {
   accounts: Record<string, string>;
   dbSocket: string;
   vlanTransfer: { id: string; port: string };
+  vlanMigrationSystem: { id: string; port: string };
   checkpointDestination: { id: string; port: string };
 };
 const account = 'browser-vlan-transfer';
 const exportPath = '/configuration/vlan-export';
 const importPath = '/configuration/vlan-imports';
+const migrationPath = '/configuration/vlan-migration-targets';
 
 function apiReply(method: string, endpoint: string) {
   return (response: Response) =>
@@ -197,7 +200,7 @@ test('native Port VLAN export and cross-generation mappings stage through Candid
   await upload('foreign-generation.json', foreign);
   await expect(
     page.getByText(
-      'The source generation differs. Choose a current destination Port and review its member for each source Port.',
+      'Choose a destination Port on the current hardware and review its Bridge and Interface.',
     ),
   ).toBeVisible();
   await expect(stage).toBeDisabled();
@@ -206,10 +209,20 @@ test('native Port VLAN export and cross-generation mappings stage through Candid
   const session = await apiRead<Session>(page, '/session');
   const portMapping = { source_id: foreignPortID, destination_id: id };
   const member = currentPort.interface_refs[0].id;
+  const review = await apiRead<VLANMigrationTarget>(page, migrationPath + '/' + id);
+  expect(review).toMatchObject({
+    bridge_id: currentPort.bridge_ref.id, member_id: member, shape: 'standalone-internal', ifindex: 0,
+    instance_generation: document.instance_generation, port_id: id,
+  });
+  const migrationMapping = { ...portMapping, destination_member_id: member,
+    destination_bridge_id: review.bridge_id, destination_review_revision: review.review_revision };
   const rejectedMappings: { mappings: VLANConfigurationImportCommand['mappings']; status: number; code: string }[] = [
     { mappings: [], status: 422, code: 'CONFIG_MAPPING_REQUIRED' },
     { mappings: [portMapping], status: 422, code: 'CONFIG_MAPPING_REQUIRED' },
     { mappings: [{ ...portMapping, destination_member_id: randomUUID() }], status: 409, code: 'CONFIG_DESTINATION_MEMBER_CHANGED' },
+    { mappings: [{ ...portMapping, destination_member_id: member }], status: 422, code: 'CONFIG_MIGRATION_REVIEW_REQUIRED' },
+    { mappings: [{ ...migrationMapping, destination_bridge_id: randomUUID() }], status: 409, code: 'CONFIG_MIGRATION_TARGET_CHANGED' },
+    { mappings: [{ ...migrationMapping, destination_review_revision: '0'.repeat(64) }], status: 409, code: 'CONFIG_MIGRATION_TARGET_CHANGED' },
   ];
   for (const { mappings, status, code } of rejectedMappings) {
     const request = requestID();
@@ -256,9 +269,10 @@ test('native Port VLAN export and cross-generation mappings stage through Candid
     .getByLabel(`Destination Port for ${foreignPortID}`, { exact: true })
     .selectOption(id);
   await expect(importPanel.getByText(member, { exact: true })).toBeVisible();
+  await expect(importPanel.getByText(currentPort.bridge_ref.id, { exact: true })).toBeVisible();
   await page
     .getByRole('checkbox', {
-      name: 'I reviewed the VLAN fields, destination Ports and members.',
+      name: 'I reviewed the VLAN fields and the mapped destination Bridges, Ports and Interfaces.',
       exact: true,
     })
     .check();
@@ -273,7 +287,7 @@ test('native Port VLAN export and cross-generation mappings stage through Candid
     .request()
     .postDataJSON();
   expect(command.expected_generation).toBe(document.instance_generation);
-  expect(command.mappings).toEqual([{ ...portMapping, destination_member_id: member }]);
+  expect(command.mappings).toEqual([migrationMapping]);
   expect(
     JSON.parse(Buffer.from(command.document_base64, 'base64').toString('utf8')),
   ).toEqual(foreign);
@@ -466,11 +480,15 @@ function nativePortConfiguration(raw: string) {
   return { configuration: port, marker };
 }
 
-test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the exact native Port on rollback', async ({
+const rollbackCases = [
+  [false, 'native Port VLAN Exact Restore reaches shared Safe Apply and restores the exact native Port on rollback'],
+  [true, 'native cross-generation system Interface migration proves Linux evidence, Safe Apply and rollback'],
+] as const;
+rollbackCases.forEach(([assisted, name]) => test(name, async ({
   page,
 }) => {
-  const { id, port } = fixture.vlanTransfer;
-  const user = 'browser-vlan-rollback';
+  const { id, port } = assisted ? fixture.vlanMigrationSystem : fixture.vlanTransfer;
+  const user = assisted ? 'browser-vlan-migration' : 'browser-vlan-rollback';
   const password = fixture.accounts[user];
   await page.goto(fixture.origin + '/admin/configuration-transfer');
   await page.getByLabel('Username', { exact: true }).fill(user);
@@ -484,7 +502,7 @@ test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the 
 
   const before = (await apiRead<Workspace>(page, '/workspace')).candidate!;
   expect(before.intents).toEqual([]);
-  const native = nativeState();
+  const native = nativeState(port);
   const originalPort = nativePortConfiguration(native.port);
   const memberUUID = vsctl('get', 'Interface', port, '_uuid');
   const destination = await apiRead<Port>(page, `/ports/${id}`);
@@ -500,6 +518,33 @@ test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the 
     member: { management_id: member, ovs_uuid: memberUUID },
     vlan: { vlan_mode: 'access', tag: [10], trunks: [] },
   });
+  const destinationBinding = document.ports[0].binding;
+  const mappings: VLANConfigurationImportCommand['mappings'] = [];
+  let sourceID = id;
+  let review: VLANMigrationTarget | null = null;
+  if (assisted) {
+    expect(document.ports[0].shape).toBe('standalone-system');
+    await expect.poll(async () => {
+      const response = await page.context().request.get(fixture.origin + '/api/v1' + migrationPath + '/' + id);
+      if (response.ok()) review = await response.json();
+      return response.status();
+    }).toBe(200);
+    const proof = review as VLANMigrationTarget | null;
+    expect(proof).toMatchObject({
+      instance_generation: generation, bridge_id: destination.bridge_ref.id, member_id: member,
+      port_id: id, shape: 'standalone-system', ifindex: Number(vsctl('get', 'Interface', port, 'ifindex')),
+    });
+    expect(proof!.ifindex).toBeGreaterThan(0);
+    const sourceGeneration = randomUUID();
+    sourceID = randomUUID();
+    document.instance_generation = sourceGeneration;
+    document.ports[0].binding = { ...destinationBinding, management_id: sourceID, ovs_uuid: randomUUID(), instance_generation: sourceGeneration };
+    document.ports[0].member = { ...document.ports[0].member, management_id: randomUUID(), ovs_uuid: randomUUID(), instance_generation: sourceGeneration };
+    mappings.push({ source_id: sourceID, destination_id: id, destination_member_id: member,
+      destination_bridge_id: proof!.bridge_id, destination_review_revision: proof!.review_revision });
+  } else {
+    mappings.push({ source_id: sourceID, destination_id: id, destination_member_id: member });
+  }
   const restoredTag = 23;
   document.ports[0].vlan.tag = [restoredTag];
 
@@ -522,10 +567,17 @@ test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the 
     buffer: Buffer.from(JSON.stringify(document)),
   });
   const exact = page.getByRole('region', { name: 'Stage Port VLAN Exact Restore', exact: true });
-  await exact.getByLabel(`Destination Port for ${id}`, { exact: true }).selectOption(id);
-  await expect(exact.getByText(`Destination member ${member}`, { exact: true })).toBeVisible();
+  await exact.getByLabel(`Destination Port for ${sourceID}`, { exact: true }).selectOption(id);
+  if (assisted) {
+    const evidence = exact.getByLabel('Reviewed destination', { exact: true });
+    await expect(evidence.getByText('Observed Linux interface index', { exact: true })).toBeVisible();
+    await expect(evidence.getByText(destination.bridge_ref.id, { exact: true })).toBeVisible();
+  } else {
+    await expect(exact.getByText(`Destination member ${member}`, { exact: true })).toBeVisible();
+  }
   await exact.getByRole('checkbox', {
-    name: 'I reviewed the VLAN fields, destination Ports and members.',
+    name: assisted ? 'I reviewed the VLAN fields and the mapped destination Bridges, Ports and Interfaces.'
+      : 'I reviewed the VLAN fields, destination Ports and members.',
     exact: true,
   }).check();
   const staging = page.waitForResponse(apiReply('POST', importPath));
@@ -535,7 +587,7 @@ test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the 
   expect(stageReply.request().postDataJSON()).toMatchObject({
     mode: 'exact-restore',
     expected_generation: generation,
-    mappings: [{ source_id: id, destination_id: id, destination_member_id: member }],
+    mappings,
   });
   const staged: Candidate = await stageReply.json();
   expect(staged).toMatchObject({
@@ -545,7 +597,7 @@ test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the 
       operation: 'port.vlan.set',
       object: {
         management_id: id,
-        ovs_uuid: document.ports[0].binding.ovs_uuid,
+        ovs_uuid: destinationBinding.ovs_uuid,
         table: 'Port',
         instance_generation: generation,
       },
@@ -587,12 +639,14 @@ test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the 
   const start = page.getByRole('button', { name: 'Start Safe Apply', exact: true });
   await expect(start).toBeEnabled();
   expect(commands).toEqual(['/api/v1' + importPath, '/api/v1/validations', '/api/v1/session/reauthentication']);
-  expect(nativeState()).toEqual(native);
+  expect(nativeState(port)).toEqual(native);
 
   const starting = page.waitForResponse(apiReply('POST', '/transactions'));
   await start.click();
   const applyReply = await starting;
-  expect(applyReply.status()).toBe(202);
+  const problem = applyReply.ok() ? undefined : (await applyReply.json().catch(() => null))?.code;
+  expect(applyReply.status(), typeof problem === 'string' && /^[A-Z0-9_]{1,80}$/.test(problem)
+    ? `Safe Apply admission (${problem})` : 'Safe Apply admission').toBe(202);
   expect(applyReply.request().postDataJSON()).toMatchObject({
     mode: 'safe-apply',
     candidate_id: staged.id,
@@ -622,7 +676,7 @@ test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the 
   });
   expect(applied.allowed_actions).toContain('rollback');
   expect(vsctl('get', 'Port', port, 'tag')).toBe(String(restoredTag));
-  const appliedNative = nativeState();
+  const appliedNative = nativeState(port);
   const appliedMarker = nativePortConfiguration(appliedNative.port).marker;
   expect(appliedMarker).toMatch(/^[a-f0-9]{64}$/);
   expect(appliedMarker).not.toBe(originalPort.marker);
@@ -663,7 +717,7 @@ test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the 
   expect(BigInt(recovered.sequence)).toBeGreaterThan(BigInt(applied.sequence));
   expect(vsctl('get', 'Port', port, 'tag')).toBe('10');
   expect(vsctl('get', 'Interface', port, '_uuid')).toBe(memberUUID);
-  const after = nativeState();
+  const after = nativeState(port);
   const restoredPort = nativePortConfiguration(after.port);
   expect(restoredPort.configuration).toEqual(originalPort.configuration);
   expect(restoredPort.marker).toMatch(/^[a-f0-9]{64}$/);
@@ -676,7 +730,7 @@ test('native Port VLAN Exact Restore reaches shared Safe Apply and restores the 
     '/api/v1/transactions',
     '/api/v1' + decisionPath,
   ]);
-});
+}));
 
 test('native rolling VLAN checkpoint stages a reviewed destination Candidate without changing OVS', async ({ page }) => {
   const user = 'browser-vlan-checkpoint';

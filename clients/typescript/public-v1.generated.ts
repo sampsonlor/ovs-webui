@@ -251,7 +251,8 @@ export type OpenFlowReadEvidence = { "bridge_id": Id; "instance_generation": Id;
 export type OpenFlowSnapshotReference = { "id": Id; "bridge_id": Id; "instance_generation": Id; "observed_at": DateTime; "expires_at": DateTime; "retained_rows": number; "truncated": boolean };
 export type OpenFlowReadPage = { "snapshot": OpenFlowSnapshotReference; "evidence": OpenFlowReadEvidence; "offset": number; "next_offset"?: number };
 export type VLANConfigurationExport = { "document_base64": string; "sha256": string };
-export type VLANConfigurationImportCommand = { "request_id": RequestId; "document_base64": string; "expected_generation": Id; "mode"?: "merge" | "exact-restore"; "mappings": Array<{ "source_id": Id; "destination_id": Id; "destination_member_id"?: Id }> };
+export type VLANConfigurationImportCommand = { "request_id": RequestId; "document_base64": string; "expected_generation": Id; "mode"?: "merge" | "exact-restore"; "mappings": Array<{ "source_id": Id; "destination_id": Id; "destination_member_id"?: Id; "destination_bridge_id"?: Id; "destination_review_revision"?: string }> };
+export type VLANMigrationTarget = { "instance_generation": Id; "port_id": Id; "bridge_id": Id; "member_id": Id; "shape": "standalone-system" | "standalone-internal"; "bridge_name": string; "member_name": string; "ifindex": number; "pci_address"?: string; "review_revision": string };
 export type VLANCheckpointRestoreCommand = { "request_id": RequestId; "checkpoint_id": Id; "checkpoint_sha256": string; "expected_generation": Id; "mapping": { "source_id": Id; "destination_id": Id; "destination_member_id": Id } };
 export type BridgePage = { "snapshot_id": Id; "instance_generation": (Id | null); "items": Array<Bridge>; "next_cursor": (string | null); "truncated": boolean; [key: string]: unknown };
 export type InterfacePage = { "snapshot_id": Id; "instance_generation": (Id | null); "items": Array<Interface>; "next_cursor": (string | null); "truncated": boolean; "source"?: Source; "availability"?: string; "reason"?: (string | null); "coverage"?: { [key: string]: unknown }; [key: string]: unknown };
@@ -418,6 +419,7 @@ export interface Operations {
   readOpenFlowSnapshot: { method: "GET"; path: "/openflow/snapshots/{snapshot_id}"; body: never; response: OpenFlowReadPage };
   readVLANConfigurationExport: { method: "GET"; path: "/configuration/vlan-export"; body: never; response: VLANConfigurationExport };
   importVLANConfiguration: { method: "POST"; path: "/configuration/vlan-imports"; body: VLANConfigurationImportCommand; response: Candidate };
+  readVLANMigrationTarget: { method: "GET"; path: "/configuration/vlan-migration-targets/{port_id}"; body: never; response: VLANMigrationTarget };
   restoreVLANCheckpointToCandidate: { method: "POST"; path: "/checkpoints/restore-to-candidate"; body: VLANCheckpointRestoreCommand; response: Candidate };
   setManagementDebug: { method: "POST"; path: "/health/debug"; body: ManagementDebugCommand; response: Accepted };
   restartManagementService: { method: "POST"; path: "/health/service-restarts"; body: ManagementServiceRestartCommand; response: Accepted };

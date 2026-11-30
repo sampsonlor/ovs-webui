@@ -33,6 +33,8 @@ type vlanTransferMapping struct {
 	Source      string `json:"source_id"`
 	Destination string `json:"destination_id"`
 	Member      string `json:"destination_member_id"`
+	Bridge      string `json:"destination_bridge_id"`
+	Review      string `json:"destination_review_revision"`
 }
 
 func canStageVLANImport(claims authn.Claims) bool {
@@ -70,7 +72,8 @@ func (r *Repository) buildVLANImport(ctx context.Context, claims authn.Claims, e
 		if !apitypes.ManagementID(row.Source) || !apitypes.ManagementID(row.Destination) || destinations[row.Source] != "" {
 			return invalid("CONFIG_MAPPING_INVALID")
 		}
-		mappings = append(mappings, configtransfer.Mapping{SourceID: row.Source, DestinationID: row.Destination, DestinationMemberID: row.Member})
+		mappings = append(mappings, configtransfer.Mapping{SourceID: row.Source, DestinationID: row.Destination,
+			DestinationMemberID: row.Member, DestinationBridgeID: row.Bridge, ReviewRevision: row.Review})
 		destinations[row.Source] = row.Destination
 	}
 	ports := make([]string, 0, len(source.Ports))
@@ -92,19 +95,23 @@ func (r *Repository) buildVLANImport(ctx context.Context, claims authn.Claims, e
 	if err != nil {
 		return plan.Command{}, plan.Snapshot{}, err
 	}
-	return r.prepareVLANTransfer(ctx, e, requestID, document, request.Generation, exact, mappings, bindings)
+	return r.prepareVLANTransfer(ctx, e, requestID, document, request.Generation, exact, source.Generation != request.Generation, mappings, bindings)
 }
 
-func (r *Repository) prepareVLANTransfer(ctx context.Context, e plan.Envelope, requestID string, document []byte, generation string, exact bool, mappings []configtransfer.Mapping, bindings []plan.Binding) (plan.Command, plan.Snapshot, error) {
+func (r *Repository) prepareVLANTransfer(ctx context.Context, e plan.Envelope, requestID string, document []byte, generation string, exact, assisted bool, mappings []configtransfer.Mapping, bindings []plan.Binding) (plan.Command, plan.Snapshot, error) {
 	current, err := r.candidateSnapshot(ctx, append(plan.Bindings(e.Candidate), bindings...))
 	if err != nil {
 		return plan.Command{}, plan.Snapshot{}, err
 	}
-	planTransfer := configtransfer.PlanMerge
-	if exact {
-		planTransfer = configtransfer.PlanExactRestore
+	var transfer configtransfer.MergePlan
+	switch {
+	case assisted:
+		transfer, err = configtransfer.PlanAssistedMigration(document, generation, current, mappings, exact)
+	case exact:
+		transfer, err = configtransfer.PlanExactRestore(document, generation, current, mappings)
+	default:
+		transfer, err = configtransfer.PlanMerge(document, generation, current, mappings)
 	}
-	transfer, err := planTransfer(document, generation, current, mappings)
 	if err != nil {
 		return plan.Command{}, plan.Snapshot{}, err
 	}
@@ -123,6 +130,39 @@ func (r *Repository) prepareVLANTransfer(ctx context.Context, e plan.Envelope, r
 		}
 	}
 	return plan.Command{RequestID: requestID, Operation: "stage", Intents: intents}, current, nil
+}
+
+func (r *Repository) readVLANMigrationTarget(ctx context.Context, q querier, claims authn.Claims, id string) (any, error) {
+	if !canStageVLANImport(claims) {
+		return nil, apitypes.Fail(403, "CAPABILITY_DENIED")
+	}
+	bindings, err := vlanTransferBindings(ctx, q, claims, []string{id})
+	if err != nil {
+		return nil, err
+	}
+	current, err := r.candidateSnapshot(ctx, bindings)
+	if err != nil {
+		return nil, err
+	}
+	review, shape, err := configtransfer.ReviewMigrationTarget(current, id)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkRefs(ctx, q, claims, []apitypes.Ref{
+		{Kind: "bridge", ID: review.Bridge.ManagementID}, {Kind: "interface", ID: review.Member.ManagementID},
+	}); err != nil {
+		return nil, err
+	}
+	body := map[string]any{
+		"instance_generation": current.Generation, "port_id": id, "bridge_id": review.Bridge.ManagementID,
+		"member_id": review.Member.ManagementID, "shape": shape, "review_revision": review.Revision,
+		"bridge_name": current.Topology.Nodes[review.Bridge.ManagementID].Name,
+		"member_name": current.Topology.Nodes[review.Member.ManagementID].Name, "ifindex": review.IfIndex,
+	}
+	if review.PCI != "" {
+		body["pci_address"] = review.PCI
+	}
+	return body, nil
 }
 
 func vlanTransferBindings(ctx context.Context, q querier, claims authn.Claims, ids []string) ([]plan.Binding, error) {

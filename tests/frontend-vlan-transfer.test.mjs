@@ -64,9 +64,24 @@ await test('VLAN mappings require unique reviewed Ports and members across gener
   assert.equal(vlanTransferMappings(document, generation, true, { [source]: target, [other]: { ...target, id: other } }), null);
   assert.equal(vlanTransferMappings(document, next, true, { [source]: target, [other]: { ...target, id: other } }), null);
   const another = { ...target, id: other, member: id(20) };
-  assert.deepEqual(vlanTransferMappings(document, next, true, { [source]: target, [other]: another }), [
-    { source_id: source, destination_id: dest, destination_member_id: id(19) },
-    { source_id: other, destination_id: other, destination_member_id: id(20) },
+  const picks = { [source]: target, [other]: another };
+  const firstReview = { port_id: dest, bridge_id: id(21), member_id: id(19), instance_generation: next,
+    shape: 'standalone-system', ifindex: 12, review_revision: 'a'.repeat(64) };
+  const secondReview = { ...firstReview, port_id: other, bridge_id: id(22), member_id: id(20),
+    shape: 'standalone-internal', ifindex: 0, review_revision: 'b'.repeat(64) };
+  const reviews = { [source]: firstReview, [other]: secondReview };
+  assert.equal(vlanTransferMappings(document, next, true, picks), null);
+  assert.equal(vlanTransferMappings(document, next, true, picks, 'merge', {
+    ...reviews, [source]: { ...firstReview, ifindex: 0 },
+  }), null);
+  assert.equal(vlanTransferMappings(document, next, true, picks, 'merge', {
+    ...reviews, [source]: { ...firstReview, member_id: id(66) },
+  }), null);
+  assert.deepEqual(vlanTransferMappings(document, next, true, picks, 'merge', reviews), [
+    { source_id: source, destination_id: dest, destination_member_id: id(19),
+      destination_bridge_id: id(21), destination_review_revision: firstReview.review_revision },
+    { source_id: other, destination_id: other, destination_member_id: id(20),
+      destination_bridge_id: id(22), destination_review_revision: secondReview.review_revision },
   ]);
   assert.deepEqual(vlanTransferMappings(document, generation, true, {
     [source]: { ...target, generation }, [other]: { ...another, generation },

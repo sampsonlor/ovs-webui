@@ -67,6 +67,10 @@ func reconcileRestoreCustody(ctx context.Context, root *os.File, owner restoreOw
 	report := RestoreCustodyReport{ID: id}
 	fd := int(root.Fd())
 	records := privateRestoreRecords{parent: fd, owner: 0}
+	install, err := hasRestoreInstallDirectory(fd, id)
+	if err != nil || install {
+		return report, repository.ErrConflict
+	}
 	pending, err := readCustodyRecord(records, pairedInstallPending, id, owner)
 	if err != nil {
 		return report, err

@@ -52,6 +52,8 @@ type Mapping struct {
 	SourceID            string
 	DestinationID       string
 	DestinationMemberID string
+	DestinationBridgeID string
+	ReviewRevision      string
 }
 
 type PortChange struct {
@@ -59,6 +61,7 @@ type PortChange struct {
 	SourceMember, DestinationMember candidate.Binding
 	Shape                           PortShape
 	Before, After                   candidate.VLAN
+	Migration                       *candidate.VLANMigrationTarget
 }
 
 type MergePlan struct {
@@ -84,6 +87,12 @@ func (p MergePlan) CandidateIntents(current candidate.Snapshot) ([]candidate.Int
 			return nil, apitypes.Fail(409, "CONFIG_SNAPSHOT_CHANGED")
 		}
 		result[i] = vlanIntent(repository.NewID(), change.Destination, change.After)
+		if change.Migration != nil {
+			if port.VLANMigration == nil || *port.VLANMigration != *change.Migration {
+				return nil, apitypes.Fail(409, "CONFIG_MIGRATION_TARGET_CHANGED")
+			}
+			result[i].VLANMigration = change.Migration
+		}
 	}
 	return result, nil
 }
@@ -152,16 +161,40 @@ func Decode(data []byte) (Document, error) {
 // composes only present fields. The plan contains no native write operations or
 // instructions to reuse configuration authority from an imported identity.
 func PlanMerge(data []byte, expectedGeneration string, current candidate.Snapshot, mappings []Mapping) (MergePlan, error) {
-	return planVLANTransfer(data, expectedGeneration, current, mappings, false)
+	return planVLANTransfer(data, expectedGeneration, current, mappings, false, false)
 }
 
 // PlanExactRestore requires complete source fields and an explicitly reviewed
 // target member for every destination, including a same-generation restore.
 func PlanExactRestore(data []byte, expectedGeneration string, current candidate.Snapshot, mappings []Mapping) (MergePlan, error) {
-	return planVLANTransfer(data, expectedGeneration, current, mappings, true)
+	return planVLANTransfer(data, expectedGeneration, current, mappings, true, false)
 }
 
-func planVLANTransfer(data []byte, expectedGeneration string, current candidate.Snapshot, mappings []Mapping, exact bool) (MergePlan, error) {
+// PlanAssistedMigration imports across generations through an explicitly
+// reviewed present-day topology and, for system Interfaces, host observation.
+func PlanAssistedMigration(data []byte, expectedGeneration string, current candidate.Snapshot, mappings []Mapping, exact bool) (MergePlan, error) {
+	return planVLANTransfer(data, expectedGeneration, current, mappings, exact, true)
+}
+
+func ReviewMigrationTarget(current candidate.Snapshot, id string) (candidate.VLANMigrationTarget, PortShape, error) {
+	port, shape, err := exactPort(current, id)
+	if err != nil {
+		return candidate.VLANMigrationTarget{}, "", err
+	}
+	review := port.VLANMigration
+	if !validSnapshot(current) || review == nil || !digest(review.Revision) || !apitypes.UUID(review.Boot) ||
+		!validBinding(review.Bridge, current.Generation, "Bridge") || !validBinding(review.Member, current.Generation, "Interface") ||
+		current.Topology.Nodes[port.Members[0]].Binding != review.Member ||
+		current.Topology.Nodes[review.Bridge.ManagementID].Binding != review.Bridge ||
+		!slices.Contains(current.Topology.Nodes[review.Bridge.ManagementID].Links, port.Binding) ||
+		shape == StandaloneSystem && (review.IfIndex <= 0 || !digest(review.DeviceIdentity)) ||
+		shape == StandaloneInternal && (review.IfIndex != 0 || review.DeviceIdentity != "" || review.PCI != "") {
+		return candidate.VLANMigrationTarget{}, "", apitypes.Fail(409, "CONFIG_MIGRATION_TARGET_UNPROVEN")
+	}
+	return *review, shape, nil
+}
+
+func planVLANTransfer(data []byte, expectedGeneration string, current candidate.Snapshot, mappings []Mapping, exact, migration bool) (MergePlan, error) {
 	document, err := Decode(data)
 	if err != nil {
 		return MergePlan{}, err
@@ -183,6 +216,7 @@ func planVLANTransfer(data []byte, expectedGeneration string, current candidate.
 	}
 	slices.SortFunc(document.Ports, func(a, b PortDocument) int { return strings.Compare(a.Binding.ManagementID, b.Binding.ManagementID) })
 	intents := make([]candidate.Intent, 0, len(document.Ports))
+	reviews := make(map[string]candidate.VLANMigrationTarget, len(mappings))
 	var beforeImages []candidate.Intent
 	nativeTargets := make(map[string]bool, len(document.Ports))
 	for _, item := range document.Ports {
@@ -198,6 +232,19 @@ func planVLANTransfer(data []byte, expectedGeneration string, current candidate.
 		member := current.Topology.Nodes[port.Members[0]].Binding
 		if target.memberID != "" && member.ManagementID != target.memberID {
 			return MergePlan{}, apitypes.Fail(409, "CONFIG_DESTINATION_MEMBER_CHANGED")
+		}
+		if migration {
+			if !apitypes.ManagementID(target.bridgeID) || !digest(target.reviewRevision) {
+				return MergePlan{}, apitypes.Fail(422, "CONFIG_MIGRATION_REVIEW_REQUIRED")
+			}
+			review, _, err := ReviewMigrationTarget(current, id)
+			if err != nil {
+				return MergePlan{}, err
+			}
+			if review.Bridge.ManagementID != target.bridgeID || review.Member != member || review.Revision != target.reviewRevision {
+				return MergePlan{}, apitypes.Fail(409, "CONFIG_MIGRATION_TARGET_CHANGED")
+			}
+			reviews[id] = review
 		}
 		if current.Generation == document.Generation && id == item.Binding.ManagementID {
 			if port.Binding != item.Binding {
@@ -242,14 +289,19 @@ func planVLANTransfer(data []byte, expectedGeneration string, current candidate.
 			SourceMember: source.Member, DestinationMember: current.Topology.Nodes[member].Binding,
 			Before: copyVLAN(item.Before), After: copyVLAN(item.Value),
 		})
+		if review, ok := reviews[item.Object.ManagementID]; ok {
+			plan.Changes[len(plan.Changes)-1].Migration = &review
+		}
 	}
 	return plan, nil
 }
 
 type resolvedPort struct {
-	id       string
-	memberID string
-	explicit bool
+	id             string
+	memberID       string
+	bridgeID       string
+	reviewRevision string
+	explicit       bool
 }
 
 func mappedPorts(document Document, generation string, mappings []Mapping, exact bool) (map[string]resolvedPort, error) {
@@ -270,7 +322,8 @@ func mappedPorts(document Document, generation string, mappings []Mapping, exact
 		if requireMember && mapping.DestinationMemberID == "" {
 			return nil, apitypes.Fail(422, "CONFIG_MAPPING_REQUIRED")
 		}
-		targets[mapping.SourceID] = resolvedPort{id: mapping.DestinationID, memberID: mapping.DestinationMemberID, explicit: true}
+		targets[mapping.SourceID] = resolvedPort{id: mapping.DestinationID, memberID: mapping.DestinationMemberID,
+			bridgeID: mapping.DestinationBridgeID, reviewRevision: mapping.ReviewRevision, explicit: true}
 	}
 	seen := make(map[string]bool, len(targets))
 	for _, item := range document.Ports {

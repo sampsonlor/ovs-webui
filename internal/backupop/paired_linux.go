@@ -102,6 +102,16 @@ func CreateOfflinePair(ctx context.Context, req PairRequest) (sqlite.BackupPairM
 	}
 	ctx, cancel := context.WithTimeout(ctx, 100*time.Second)
 	defer cancel()
+	for _, path := range []string{req.ManagerDatabase, req.WebDatabase} {
+		if path == CanonicalManagerDatabase || path == CanonicalWebDatabase {
+			release, err := HoldPairedStartup(path)
+			if err != nil {
+				return sqlite.BackupPairManifest{}, err
+			}
+			defer release()
+			break
+		}
+	}
 	manager, err := sqlite.OpenCurrentSchema(ctx, sqlite.Options{
 		Path: req.ManagerDatabase, Kind: repository.Manager, SoftwareVersion: req.Version,
 	})

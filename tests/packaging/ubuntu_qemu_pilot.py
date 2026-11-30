@@ -252,11 +252,12 @@ def download_archive_packages(work, arch, distribution, sources_text, versions):
     status = apt / "status"
     status.touch()
     env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "HOME": str(apt), "APT_CONFIG": str(apt_config)}
+    retries = 5 if distribution == "ubuntu" else 2
     opts = ["-o", "Dir::Etc::sourceparts=-", "-o", f"Dir::Etc::sourcelist={sources}",
             "-o", f"Dir::State::lists={apt / 'lists'}", "-o", f"Dir::State::status={status}", "-o", f"Dir::Cache={apt / 'cache'}",
             "-o", "APT::Get::AllowUnauthenticated=false", "-o", "Acquire::AllowInsecureRepositories=false",
             "-o", "Acquire::AllowDowngradeToInsecureRepositories=false", "-o", "Acquire::Languages=none",
-            "-o", "Acquire::Retries=2", "-o", "Acquire::https::Timeout=25"]
+            "-o", f"Acquire::Retries={retries}", "-o", "Acquire::https::Timeout=25"]
     command(["apt-get", *opts, "-o", "APT::Update::Error-Mode=any", "update"], apt, timeout=240, capture=False, env=env)
     if distribution == "debian":
         verify_debian_release_files(apt / "lists")
@@ -377,7 +378,7 @@ def pilot(pair_root, commit, temp, arch, kind, distribution="ubuntu", *, virtio_
         if kind == "deb":
             args.append("--verify-post-upgrade-recovery")
         if (distribution, kind) == ("ubuntu", "deb"):
-            args.append("--verify-restore-isolation")
+            args.extend(("--verify-restore-isolation", "--verify-restore-install"))
         for slot, metadata in pair.items():
             args += [f"--{slot}", str(metadata["file"]), f"--{slot}-sha256", metadata["sha256"]]
         if firmware is not None:
@@ -385,7 +386,7 @@ def pilot(pair_root, commit, temp, arch, kind, distribution="ubuntu", *, virtio_
             args.extend(firmware_args)
         print(f"Running the {distribution} {arch} {kind} installation, upgrade, removal and reboot cell", file=sys.stderr, flush=True)
         env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": str(work), "TMPDIR": str(work), "LC_ALL": "C"}
-        report = json.loads(command(args, work, timeout=1800, env=env))
+        report = json.loads(command(args, work, timeout=2280 if (distribution, kind) == ("ubuntu", "deb") else 1800, env=env))
         require(report[f"{distribution}_ovs_debs_sha256"] == manifest_sha, "QEMU OVS provenance differs")
         require(report.get("ssh_transport") == ("qemu-virtio-serial" if virtio_serial_ssh else None),
                 "QEMU management transport differs")

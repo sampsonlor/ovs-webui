@@ -1,9 +1,10 @@
-import type { Port, PortsPage, Session, VLANConfigurationImportCommand } from '../../clients/typescript/public-v1.generated';
+import type { Port, PortsPage, Session, VLANConfigurationImportCommand, VLANMigrationTarget } from '../../clients/typescript/public-v1.generated';
 import { has } from './policy.ts';
 
 export const vlanTransferRoute = '/admin/configuration-transfer';
 export const vlanExportPath = '/configuration/vlan-export';
 export const vlanImportPath = '/configuration/vlan-imports';
+export const vlanMigrationTargetPath = '/configuration/vlan-migration-targets';
 export const vlanTransferMaxPorts = 8;
 export const vlanTransferMaxBytes = 24 * 1024;
 
@@ -134,14 +135,16 @@ export function hasExactVlanFields(document: VlanTransferDocument): boolean {
 }
 
 export function vlanTransferMappings(document: VlanTransferDocument, generation: string, manual: boolean,
-  destinations: Record<string, TransferTarget>, mode: VlanTransferMode = 'merge'): VlanTransferMapping[] | null {
+  destinations: Record<string, TransferTarget>, mode: VlanTransferMode = 'merge',
+  reviews: Record<string, VLANMigrationTarget> = {}): VlanTransferMapping[] | null {
   if (!managementID.test(generation)) return null;
   if (!manual && mode === 'merge') return document.instance_generation === generation ? [] : null;
   if (mode === 'exact-restore' && !hasExactVlanFields(document)) return null;
-  const requireMember = mode === 'exact-restore' || document.instance_generation !== generation;
+  const migration = document.instance_generation !== generation;
+  const requireMember = mode === 'exact-restore' || migration;
   const mappings: VlanTransferMapping[] = [];
   const used = new Set<string>();
-  for (const { binding } of document.ports) {
+  for (const { binding, shape } of document.ports) {
     const destination = destinations[binding.management_id];
     if (!destination || destination.generation !== generation || !managementID.test(destination.id) || used.has(destination.id)) return null;
     used.add(destination.id);
@@ -150,6 +153,15 @@ export function vlanTransferMappings(document: VlanTransferDocument, generation:
       if (!managementID.test(destination.member) || used.has(destination.member)) return null;
       used.add(destination.member);
       mapping.destination_member_id = destination.member;
+    }
+    if (migration) {
+      const review = reviews[binding.management_id];
+      if (!review || review.port_id !== destination.id || review.member_id !== destination.member ||
+          review.instance_generation !== generation || review.shape !== shape || !managementID.test(review.bridge_id) ||
+          !shaPattern.test(review.review_revision) || !Number.isInteger(review.ifindex) ||
+          (shape === 'standalone-system' ? review.ifindex < 1 : review.ifindex !== 0)) return null;
+      mapping.destination_bridge_id = review.bridge_id;
+      mapping.destination_review_revision = review.review_revision;
     }
     mappings.push(mapping);
   }
@@ -162,6 +174,9 @@ export function vlanTransferError(code: string): string {
   if (code === 'CONFIG_EXPORT_SCOPE_CHANGED') return 'The export did not match the selected Ports and generation.';
   if (code === 'CONFIG_DOCUMENT_INVALID') return 'The file is invalid for the managed Port VLAN format.';
   if (code === 'CONFIG_MAPPING_REQUIRED') return 'Review explicit destination mappings before staging again.';
+  if (code === 'CONFIG_MIGRATION_REVIEW_REQUIRED') return 'Load and review the destination Bridge and Interface for each cross-generation mapping.';
+  if (code === 'CONFIG_MIGRATION_TARGET_UNPROVEN') return 'The destination evidence is unavailable. For a system Interface, wait for a fresh Linux device observation and review again.';
+  if (code === 'CONFIG_MIGRATION_TARGET_CHANGED' || code === 'CONFIG_MIGRATION_RESTAGE_REQUIRED') return 'The reviewed destination changed. Select and review the current destination again.';
   if (code === 'CONFIG_EXACT_FIELDS_REQUIRED') return 'Exact Restore requires an explicit VLAN mode, tag and trunk list for every source Port.';
   if (code === 'CONFIG_DESTINATION_MEMBER_CHANGED') return 'A destination member changed. Refresh the Port inventory and review the mappings again.';
   if (code === 'CONFIG_EXACT_BEFORE_UNSUPPORTED') return 'A destination has VLAN settings outside the supported Exact Restore scope.';

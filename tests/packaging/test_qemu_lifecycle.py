@@ -15,6 +15,31 @@ import qemu_lifecycle as runner
 
 
 class QEMULifecycleTests(unittest.TestCase):
+    def test_restore_install_requires_four_boots_and_two_exact_reconciliations(self):
+        ids = [f"00000000-0000-4000-8000-{index:012d}" for index in range(1, 10)]
+        boots = [{"boot_id": identity} for identity in ids[:4]]
+        retained = {"previous_generation": ids[4], "generation": ids[5], "ovsdb_root": ids[7],
+                    "review_sha256": "a" * 64, "forwarding_verified": True, "wrong_review_refused": True}
+        fresh = {**retained, "generation": ids[6], "ovsdb_root": ids[8], "review_sha256": "b" * 64}
+        proof = {
+            "before_boot_id": ids[2], "after_boot_id": ids[3], "mixed_pair_survived_reboot": True,
+            "mixed_pair_abort_restored_original": True, "installed_pair_matches_review": True, "lost_advance_report_recovered": True,
+            "install_retry_verified": True,
+            "original_directory_metadata_restored": True, "old_browser_session_revoked": True, "old_api_token_revoked": True,
+            "operator_authenticated_with_restored_pair": True, "fresh_confdb_same_names_new_identities": True,
+            "retained": retained, "fresh": fresh,
+        }
+        self.assertEqual(runner.accept_restore_install(proof, *boots), proof)
+        bad = ({"before_boot_id": ids[1]}, {"after_boot_id": ids[2]}, {"mixed_pair_abort_restored_original": 1},
+               {"fresh": {**fresh, "ovsdb_root": retained["ovsdb_root"]}},
+               {"fresh": {**fresh, "generation": retained["generation"]}},
+               {"fresh": {**fresh, "review_sha256": retained["review_sha256"]}},
+               {"fresh": {**fresh, "wrong_review_refused": False}},
+               {"retained": {**retained, "forwarding_verified": False}})
+        for change in bad:
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                runner.accept_restore_install({**proof, **change}, *boots)
+
     def test_restore_custody_requires_every_reboot_and_release_observation(self):
         proof = {"ownership_survived_reboot": True, "web_access_denied_while_held": True, "original_metadata_restored": True,
                  "lease_conflict_refused_before_pending": True, "release_retry_verified": True}
@@ -108,6 +133,17 @@ class QEMULifecycleTests(unittest.TestCase):
         self.assertIn(runner.SERIAL_BEFORE_BOOT, argv)
         self.assertNotIn("ControlMaster=auto", argv)
         self.assertNotIn("-E", argv)
+
+    def test_restore_install_fourth_boot_has_its_own_admitted_serial_control_socket(self):
+        port = runner.SerialEndpoint(22222, 1234, runner.SERIAL_INSTALL_BOOT)
+        boot = runner.ssh_arguments(port, readiness=True, boot_probe=True)
+        resumed = runner.ssh_arguments(port)
+        self.assertEqual(boot[boot.index("-S") + 1], "serial-install.sock")
+        self.assertEqual(resumed[resumed.index("-S") + 1], "serial-install.sock")
+        self.assertIn("ControlMaster=auto", boot)
+        self.assertIn("ControlMaster=no", resumed)
+        with self.assertRaisesRegex(RuntimeError, "invalid serial boot control socket"):
+            runner.ssh_arguments(runner.SerialEndpoint(22222, 1234, "other.sock"))
 
     def test_readiness_categories_only_report_complete_allowlisted_information(self):
         prefix = b"package fixture readiness: root-user\n"

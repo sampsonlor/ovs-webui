@@ -82,6 +82,8 @@ func run() int {
 	ovsUID := flag.Uint("ovsdb-peer-uid", 0, "Required OVSDB Unix peer UID")
 	acceptEvidence := flag.String("reconcile-ovsdb", "", "Offline: accept an exact reviewed inventory evidence digest, assign a new generation, then exit")
 	acceptReason := flag.String("reconciliation-reason", "", "Administrative reason for offline identity reconciliation")
+	reviewRestoreOVS := flag.Bool("review-offline-restore-ovsdb", false, "Review the native OVSDB identity of the restored Manager database while both services remain masked")
+	acceptRestoreOVS := flag.String("accept-offline-restore-ovsdb", "", "Accept the exact offline restore review SHA256 and allocate a new generation")
 	localSpanningTree := flag.String("local-spanning-tree-bridges", "", "Reviewed immutable Bridge IDs permitted to prepare STP/RSTP drafts; no execution grant, independent of topology and Port authority")
 	localIsolation := flag.String("local-isolation-ports", "", "Independent reviewed immutable Port IDs permitted for native protected-Port Safe Apply")
 	localMulticast := flag.String("local-multicast-bridges", "", "Independent reviewed immutable Bridge IDs permitted for native multicast Safe Apply")
@@ -137,7 +139,8 @@ func run() int {
 	flag.Parse()
 	restoreCommand, restoreRequested, restoreErr := restoreStage.command(*backupRoot)
 	checkpointCommand, checkpointRequested, checkpointErr := checkpoint.command()
-	if *version && !restoreRequested && !checkpointRequested {
+	reconcileRestore, reconcileFlagsValid := restoreReconciliationFlags(flag.CommandLine)
+	if *version && !restoreRequested && !checkpointRequested && !reconcileRestore {
 		fmt.Println(buildinfo.SoftwareVersion())
 		return 0
 	}
@@ -215,7 +218,7 @@ func run() int {
 	if *revokeTelemetryRole != "" {
 		actions++
 	}
-	for _, enabled := range []bool{*initialize, *initAuthKey, *bootstrap != "", *grantTreeRole != "", *revokeTreeRole != "", *grantQoSRole != "", *revokeQoSRole != "", *initSecret, *rotateSecret, *restore, *acceptEvidence != "", *createBackupPair, *verifyBackupPair != "", restoreRequested, checkpointRequested} {
+	for _, enabled := range []bool{*initialize, *initAuthKey, *bootstrap != "", *grantTreeRole != "", *revokeTreeRole != "", *grantQoSRole != "", *revokeQoSRole != "", *initSecret, *rotateSecret, *restore, *acceptEvidence != "", *createBackupPair, *verifyBackupPair != "", restoreRequested, checkpointRequested, reconcileRestore} {
 		if enabled {
 			actions++
 		}
@@ -225,7 +228,20 @@ func run() int {
 		return 2
 	}
 	syscall.Umask(0077)
-	if actions == 0 {
+	if reconcileRestore {
+		if !reconcileFlagsValid || *database != backupop.CanonicalManagerDatabase || *ovsUID != 0 ||
+			(*reviewRestoreOVS && (*acceptRestoreOVS != "" || *acceptReason != "")) ||
+			(!*reviewRestoreOVS && (!digestSHA256(*acceptRestoreOVS) || len(*acceptReason) < 8 ||
+				len(*acceptReason) > 512 || strings.ContainsAny(*acceptReason, "\r\n"))) {
+			logger.Error("invalid_process_configuration", "code", "RESTORE_RECONCILIATION_CONFIGURATION_INVALID")
+			return 2
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+		defer stop()
+		options := ovsprovider.Options{Socket: *ovsSocket, DatabaseFile: *ovsFile, Logger: logger}
+		return runRestoreReconciliation(ctx, logger, os.Stdout, options, *acceptRestoreOVS, *acceptReason)
+	}
+	if !*createBackupPair && *verifyBackupPair == "" && !restoreRequested {
 		release, err := backupop.HoldPairedStartup(*database)
 		if err != nil {
 			logger.Error("paired_restore_startup_blocked", "code", err.Error())

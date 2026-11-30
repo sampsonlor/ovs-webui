@@ -5,13 +5,14 @@ package inventory
 import (
 	"context"
 	"database/sql"
-	domain "github.com/sampsonlor/ovs-webui/internal/inventory"
-	"github.com/sampsonlor/ovs-webui/internal/repository"
-	"github.com/sampsonlor/ovs-webui/internal/repository/sqlite"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	domain "github.com/sampsonlor/ovs-webui/internal/inventory"
+	"github.com/sampsonlor/ovs-webui/internal/repository"
+	"github.com/sampsonlor/ovs-webui/internal/repository/sqlite"
 )
 
 func TestPersistentIdentitiesTombstonesAndReviewedReconciliation(t *testing.T) {
@@ -82,5 +83,68 @@ func TestPersistentIdentitiesTombstonesAndReviewedReconciliation(t *testing.T) {
 	})
 	if err != nil || audits != 1 {
 		t.Fatal("review audit missing", err)
+	}
+}
+
+func TestRestoredReviewRequiresTheCurrentEpochAndNativeEvidence(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	options := sqlite.Options{Path: filepath.Join(dir, "manager.db"), Kind: repository.Manager, SoftwareVersion: "test"}
+	if err := sqlite.Initialize(ctx, options); err != nil {
+		t.Fatal(err)
+	}
+	store, err := sqlite.OpenCurrentSchema(ctx, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	reg, _ := New(store)
+	target := domain.Observation{Evidence: evidence(), Rows: domain.Rows{"Port": {"same-native-id": {UUID: "same-native-id"}}}}
+	before, err := reg.Reconcile(ctx, target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.ReviewRestored(ctx); err == nil {
+		t.Fatal("an ordinary generation was admitted to the offline restore workflow")
+	}
+	markRestored := func() {
+		t.Helper()
+		err := store.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, "UPDATE auth_state SET epoch=? WHERE singleton=1", repository.NewID()); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, "UPDATE inventory_state SET state='reconciliation-required',reason='management-restore',pending_digest='',restore_required=1 WHERE singleton=1")
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	markRestored()
+	first, err := reg.ReviewRestored(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	markRestored()
+	review, err := reg.ReviewRestored(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const reason = "Reviewed restore of exact native database"
+	if _, err := reg.AcceptRestored(ctx, target, first.Digest(target), reason); err == nil {
+		t.Fatal("digest was reusable across two security epochs")
+	}
+	changed := target
+	changed.Evidence.File.Inode++
+	if _, err := reg.AcceptRestored(ctx, changed, review.Digest(target), reason); err == nil {
+		t.Fatal("review allowed a different native database file")
+	}
+	next, err := reg.AcceptRestored(ctx, target, review.Digest(target), reason)
+	if err != nil || next.Generation == before.Generation || next.State != "confirmed" ||
+		next.Bindings["Port/same-native-id"].ManagementID == before.Bindings["Port/same-native-id"].ManagementID {
+		t.Fatalf("restore did not allocate fresh identities: %v", err)
 	}
 }

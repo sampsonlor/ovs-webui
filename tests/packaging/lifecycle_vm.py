@@ -966,6 +966,8 @@ def exercise(args, arch, host):
     report["configuration"] = original_config
     report["original_token_ref"] = original_token
     write_json(state / "credentials.json", credentials)
+    if getattr(args, "verify_restore_install", False):
+        write_json(state / "restore-install-login.json", {"password": password, "previous": credentials})
     write_json(state / "before-reboot.json", report)
     print(json.dumps({key: value for key, value in report.items() if key != "configuration"}, indent=2))
 
@@ -1181,6 +1183,331 @@ def verify_restore_isolation_trial(nonce, host):
     }))
 
 
+def restore_install_stage(name):
+    print(f"package fixture stage: restore-install-{name}", file=sys.stderr, flush=True)
+
+
+def restore_install_action(*args, refused=None, timeout=120):
+    result = run(RESTORE_CHECK, *args, check=False, timeout=timeout)
+    if refused is None and result.returncode == 0:
+        return json.loads(result.stdout)
+    codes, failures = [], []
+    for line in result.stderr.splitlines():
+        try:
+            error = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(error, dict):
+            continue
+        code, scope = error.get("code", ""), error.get("scope", "install")
+        codes.append((code, scope))
+        if error.get("msg") in ("restore_install_failed", "reconciliation_failed"):
+            failures.append(code)
+    if refused is not None and result.returncode == 1 and not result.stdout and failures == [refused]:
+        return None
+    for code, scope in codes:
+        if re.fullmatch(r"RESTORE_[A-Z_]{1,48}|STORAGE_COMMIT_UNKNOWN|OVSDB_NOT_OBSERVED|"
+                        r"OVSDB_RECONCILIATION_EVIDENCE_UNAVAILABLE|RECONCILIATION_EVIDENCE_CHANGED", code) and re.fullmatch(r"[a-z_]{1,32}", scope):
+            print(f"package fixture restore preflight: {code} {scope}", file=sys.stderr, flush=True)
+    raise RuntimeError("offline restore install command result differs")
+
+
+def restore_inventory():
+    path = DATABASES / "manager/manager.db"
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as connection:
+        row = connection.execute("SELECT i.generation, i.state, i.restore_required, a.epoch FROM inventory_state i "
+                                 "JOIN auth_state a ON a.singleton=i.singleton WHERE i.singleton=1").fetchone()
+    require(row is not None and all(uuid.UUID(row[index]).version == 4 for index in (0, 3)), "fixture inventory or auth epoch missing")
+    return row
+
+
+def fixture_ovs_root():
+    rows = json.loads(output("ovs-vsctl", "--timeout=5", f"--db=unix:{OVS_RUN}/db.sock",
+                             "--format=json", "--columns=_uuid", "list", "Open_vSwitch"))["data"]
+    [[(kind, identity)]] = rows
+    require(kind == "uuid" and str(uuid.UUID(identity)) == identity, "unexpected fixture OVSDB root")
+    return identity
+
+
+def require_fixture_ovs_file_handle():
+    pid, _ = ovs_identity()[0]
+    process = Path(f"/proc/{pid}")
+    status = (process / "status").read_text()
+    require(re.search(r"^Uid:\s+0\s+0\s+0\s+0\s*$", status, re.M), "OVSDB service does not run as root")
+    target = OVS_DB.stat()
+    for fd in (process / "fd").iterdir():
+        try:
+            opened = fd.stat()
+        except FileNotFoundError:
+            continue
+        if (opened.st_dev, opened.st_ino) == (target.st_dev, target.st_ino):
+            return
+    raise RuntimeError("real OVSDB service does not hold the expected conf.db inode")
+
+
+def prepared_install_source(state, nonce, stage_id, label, web_gid):
+    prepared = Path("/var/tmp") / f"ovs-webui-restore-{nonce}-{label}"
+    prepared.mkdir(mode=0o700)
+    os.chown(prepared, 0, web_gid)
+    prepared.chmod(0o710)
+    common = ["--restore-stage-root", str(state / "restore-sealed"), "--restore-destination-root", str(prepared)]
+    for kind, daemon in (("manager", "ovs-mgrd"), ("web", "ovs-webd")):
+        common.extend((f"--restore-{kind}-sha256", file_identity(Path("/usr/libexec") / daemon)[3]))
+    keys = ("--restore-manager-auth-key", DATABASES / "manager/auth.key",
+            "--restore-web-session-key", DATABASES / "web/session.key", "--restore-public-origin", ORIGIN)
+    manifest = restore_install_action("--prepare-fresh-restore-stage", stage_id, *common, *keys, timeout=195)
+    verify = ["--verify-fresh-restore-stage", stage_id, *common]
+    require(manifest["stage_id"] == stage_id and manifest["state"] == "offline-prepared" and
+            manifest["ovs_reconciliation_required"] is True and restore_install_action(*verify) == manifest,
+            "prepared restore did not pass independent verification")
+    return verify, {kind: manifest[kind]["sha256"] for kind in ("manager", "web")}
+
+
+def begin_restore_install(source, current, desired):
+    identity = str(uuid.uuid4())
+    check_restore_custody("hold", identity, "held")
+    expect_web_database_access(False)
+    review = restore_install_action("--offline-restore-install", "review", "--restore-custody-id", identity, *source)
+    checksum = review["review_sha256"]
+    require(review["id"] == identity and review["status"] == "reviewed" and re.fullmatch(r"[a-f0-9]{64}", checksum),
+            "in-place restore review does not match directory custody")
+    for kind, digest in desired.items():
+        path = str(DATABASES / kind / f"{kind}.db")
+        require(review[f"{kind}_before_sha256"] == current[path][3] and review[f"{kind}_prepared_sha256"] == digest,
+                "the install review does not bind the exact before and prepared images")
+    options = ["--restore-custody-id", identity, "--restore-install-review-sha256", checksum]
+    restore_install_action("--offline-restore-install", "advance", *options[:-1], "0" * 64, refused="RESTORE_INSTALL_CONFLICT")
+    require(restore_slot_state() == current, "an unreviewed digest changed the current pair")
+    return options
+
+
+def advance_restore_install(options, action, expected):
+    receipt = restore_install_action("--offline-restore-install", action, *options)
+    require(receipt["id"] == options[1] and receipt["review_sha256"] == options[-1] and receipt["status"] == expected,
+            "in-place restore has an unexpected terminal or intermediate receipt")
+    return receipt
+
+
+def advance_with_lost_restore_report(options):
+    with open("/dev/full", "wb", buffering=0) as sink:
+        result = subprocess.run([RESTORE_CHECK, "--offline-restore-install", "advance", *options],
+                                stdout=sink, stderr=subprocess.PIPE, check=False, timeout=120)
+    failures = [entry for entry in map(json.loads, result.stderr.splitlines()) if entry.get("msg") == "restore_install_failed"]
+    require(result.returncode == 1 and [entry.get("code") for entry in failures] == ["RESTORE_INSTALL_REPORT_UNAVAILABLE"],
+            "the first exchange did not lose its committed report at the expected boundary")
+
+
+def prove_installed_slots(original, desired, count):
+    live = restore_slot_state()
+    replaced = 0
+    for kind, checksum in desired.items():
+        path = str(DATABASES / kind / f"{kind}.db")
+        require(live[path + ".lock"] == original[path + ".lock"] and live[path][:3] == original[path][:3],
+                "in-place restore changed a guard or database ownership")
+        require(checksum != original[path][3], "prepared slot is not a distinct database image")
+        if live[path][3] == checksum and live[path][4] != original[path][4]:
+            replaced += 1
+        else:
+            require(live[path] == original[path], "unexpected image in the canonical database directory")
+    require(replaced == count, "unexpected number of prepared images in the canonical directories")
+    return live
+
+
+def prepare_restore_install_trial(nonce, host):
+    import pwd
+
+    state = ROOT / nonce
+    previous = state / "restore-isolation-trial.json"
+    login = state / "restore-install-login.json"
+    require((host["distribution"], host["release"]) == ("ubuntu", "24.04") and private_file(previous) and private_file(login),
+            "restore install requires the reviewed Ubuntu DEB isolation trial")
+    plan = json.loads(previous.read_bytes())
+    boot = BOOT_ID.read_text().strip()
+    require(boot != plan["before_boot_id"] and persistent_restore_masks() == plan["masks"],
+            "restore install does not follow the isolated recovery boot")
+    check_restore_isolation(False)
+    original = restore_slot_state()
+    require(original == plan["stores"] and restore_web_directory() == plan["original_web"] and ovs_config() == plan["ovs_config"],
+            "restore source differs from previous closed native state")
+    previous_generation, generation_state, restore_required, previous_epoch = restore_inventory()
+    # The regular package reboot may latch host-restarted on the original
+    # generation before the restore-specific barrier has been established.
+    require(generation_state in ("confirmed", "reconciliation-required") and restore_required == 0,
+            "backup must have the original generation and no pending restore")
+    account = pwd.getpwnam(ACCOUNT)
+    archive, sealed = (state / name for name in ("restore-backup", "restore-sealed"))
+    for directory in (archive, sealed):
+        directory.mkdir(mode=0o700)
+    processes = ovs_identity()
+    with watch_forwarding():
+        pair = restore_install_action("--create-offline-backup-pair", "--backup-pair-root", archive,
+                                      "--webd-uid", account.pw_uid, "--webd-gid", account.pw_gid)
+        stage = restore_install_action("--stage-offline-restore-pair", pair["id"],
+                                       "--backup-pair-root", archive, "--restore-stage-root", sealed)
+        require(restore_install_action("--verify-offline-restore-stage", stage["id"], "--restore-stage-root", sealed) == stage,
+                "the stopped pair did not publish and verify its sealed restore source")
+        restore_install_stage("backup-sealed")
+        source, desired = prepared_install_source(state, nonce, stage["id"], "retained", account.pw_gid)
+        restore_install_stage("candidate-prepared")
+        abort = begin_restore_install(source, original, desired)
+        advance_restore_install(abort, "advance", "installing")
+        prove_installed_slots(original, desired, 1)
+        advance_restore_install(abort, "abort", "aborted")
+        advance_restore_install(abort, "verify", "aborted")
+        require(restore_slot_state() == original and restore_web_directory() == plan["original_web"], "abort did not restore both original slots")
+        check_restore_isolation(False)
+        expect_web_database_access(True)
+        restore_install_stage("abort-verified")
+        options = begin_restore_install(source, original, desired)
+        advance_with_lost_restore_report(options)
+        mixed = prove_installed_slots(original, desired, 1)
+        check_restore_isolation(True)
+        require(ovs_identity() == processes and ovs_config() == plan["ovs_config"], "install staging altered the active OVS configuration")
+    write_json(state / "restore-install-trial.json",
+               {"boot": boot, "ovs_config": plan["ovs_config"], "ovs_root": fixture_ovs_root(), "ovs_inode": OVS_DB.stat().st_ino,
+                "stage": stage["id"], "masks": plan["masks"], "original": original, "original_web": plan["original_web"],
+                "mixed": mixed, "pending": file_identity(RESTORE_PENDING), "options": options,
+                "desired": desired, "generation": previous_generation, "previous_epoch": previous_epoch})
+    os.sync()
+    restore_install_stage("mixed-pair")
+
+
+def reconcile_installed_ovs(expected_previous, expected_root, bad_digest, prior_epochs):
+    options = ["--ovsdb-socket", f"{OVS_RUN}/db.sock", "--ovsdb-file", str(OVS_DB)]
+    before = restore_inventory()
+    epoch = before[3]
+    require(before[:3] == (expected_previous, "reconciliation-required", 1) and epoch not in prior_epochs,
+            "installed pair did not rotate authority and require OVS reconciliation")
+    require_fixture_ovs_file_handle()
+    processes, configuration = ovs_identity(), ovs_config()
+    review = restore_install_action("--review-offline-restore-ovsdb", *options)
+    checksum = review["review_sha256"]
+    require(review["status"] == "review-required" and review["previous_generation"] == review["generation"] == expected_previous and
+            review["ovsdb_root"] == expected_root == fixture_ovs_root() and
+            all(re.fullmatch(r"[a-f0-9]{64}", review[key]) for key in ("review_sha256", "ovsdb_schema_sha256")) and
+            checksum != bad_digest, "restore review is not bound to the observed OVS database identity")
+    reason = ("--reconciliation-reason", "package fixture reviewed Open_vSwitch identity")
+    restore_install_action("--accept-offline-restore-ovsdb", bad_digest, *reason, *options, refused="RECONCILIATION_EVIDENCE_CHANGED")
+    require(restore_inventory() == before, "refused OVS review changed the pending inventory generation")
+    with watch_forwarding():
+        receipt = restore_install_action("--accept-offline-restore-ovsdb", checksum, *reason, *options)
+    generation = receipt["generation"]
+    require(receipt == {**review, "status": "reconciled", "generation": generation} and generation != expected_previous and
+            restore_inventory() == (generation, "confirmed", 0, epoch), "accepted OVS review did not establish the exact new generation")
+    require_fixture_ovs_file_handle()
+    require(ovs_identity() == processes and ovs_config() == configuration, "offline reconciliation changed the live OVS fixture")
+    return {"previous_generation": expected_previous, "generation": generation, "ovsdb_root": expected_root,
+            "review_sha256": checksum, "wrong_review_refused": True, "forwarding_verified": True}, epoch
+
+
+def start_reconciled_application(state, login, expected_ovs_config):
+    saved = state / "restore-isolation-lifecycle-override.conf"
+    saved.rename(OVERRIDE)
+    run("systemctl", "unmask", *UNITS)
+    run("systemctl", "daemon-reload")
+    run("systemctl", "start", *UNITS, timeout=45)
+    verify_ready()
+    previous = login["previous"]
+    require(api("/api/v1/session", cookie=previous["cookie"])[0] == 401, "old browser session survived the installed backup")
+    path = f"/api/v1/requests/{previous['request']}?domain=management&epoch={previous['epoch']}"
+    require(api(path, bearer=previous["bearer"])[0] == 401, "old API token survived the installed backup")
+    status, session, headers = api("/api/v1/sessions", "POST",
+                                   {"provider": "local", "username": "admin", "password": login["password"]}, timeout=25)
+    require(status == 201 and session["principal_id"] == previous["principal"], "restored operator could not authenticate")
+    cookie = headers["Set-Cookie"].split(";", 1)[0]
+    require(cookie != previous["cookie"] and api("/api/v1/session", cookie=cookie)[0] == 200 and ovs_config() == expected_ovs_config,
+            "new restored session or exact OVS configuration verification failed")
+    forwarding()
+
+
+def verify_restore_install_trial(nonce, host):
+    import pwd
+    from provision_dummy_ovs import UNIT
+
+    state = ROOT / nonce
+    witness = state / "restore-install-trial.json"
+    secret = state / "restore-install-login.json"
+    require((host["distribution"], host["release"]) == ("ubuntu", "24.04") and private_file(witness) and private_file(secret),
+            "restore completion must consume the private Ubuntu DEB install trial")
+    plan, login = (json.loads(path.read_bytes()) for path in (witness, secret))
+    boot = BOOT_ID.read_text().strip()
+    require(boot != plan["boot"] and persistent_restore_masks() == plan["masks"] and
+            file_identity(RESTORE_PENDING) == plan["pending"] and restore_slot_state() == plan["mixed"],
+            "mixed pair, pending installation or management masks changed across reboot")
+    require(ovs_config() == plan["ovs_config"] and OVS_DB.stat().st_ino == plan["ovs_inode"] and fixture_ovs_root() == plan["ovs_root"],
+            "retained conf.db or its forwarding configuration changed across reboot")
+    check_restore_isolation(True)
+    expect_web_database_access(False)
+    advance_restore_install(plan["options"], "verify", "installing")
+    restore_install_stage("mixed-boot-verified")
+    with watch_forwarding():
+        installed = advance_restore_install(plan["options"], "install", "installed")
+        require(advance_restore_install(plan["options"], "install", "installed") == installed and
+                advance_restore_install(plan["options"], "verify", "installed") == installed,
+                "installation retry did not recover the same terminal receipt")
+    prove_installed_slots(plan["original"], plan["desired"], 2)
+    originals = DATABASES / f".restore-install-{plan['options'][1]}"
+    info = originals.lstat()
+    require(stat.S_ISDIR(info.st_mode) and (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (0, 0, 0o700),
+            "original database archive is accessible outside root")
+    for kind in ("manager", "web"):
+        original = DATABASES / kind / f"{kind}.db"
+        archived = originals / original.name
+        require([*file_identity(archived), archived.stat().st_ino] == plan["original"][str(original)],
+                "installed restore did not preserve the original closed database archive")
+    require(restore_web_directory() == plan["original_web"] and persistent_restore_masks() == plan["masks"],
+            "terminal installation did not restore directory metadata with the services still masked")
+    check_restore_isolation(False)
+    expect_web_database_access(True)
+    restore_install_stage("terminal-verified")
+    retained, retained_epoch = reconcile_installed_ovs(plan["generation"], plan["ovs_root"], "0" * 64, (plan["previous_epoch"],))
+    restore_install_stage("retained-ovs-reconciled")
+    start_reconciled_application(state, login, plan["ovs_config"])
+    restore_install_stage("retained-auth-verified")
+
+    # Reinstall a newly prepared pair from the same sealed source so the next
+    # reconciliation exercises a fresh conf.db and independently rotated epochs.
+    run("systemctl", "stop", *reversed(UNITS))
+    OVERRIDE.rename(state / "restore-isolation-lifecycle-override.conf")
+    run("systemctl", "mask", *UNITS)
+    persistent_restore_masks()
+    source, desired = prepared_install_source(state, nonce, plan["stage"], "fresh", pwd.getpwnam(ACCOUNT).pw_gid)
+    previous = restore_slot_state()
+    options = begin_restore_install(source, previous, desired)
+    with watch_forwarding():
+        advance_restore_install(options, "install", "installed")
+    prove_installed_slots(previous, desired, 2)
+    check_restore_isolation(False)
+
+    # Only this VM's separately guarded OVS unit and private conf.db are
+    # changed here. Restarting with an absent file initializes the fixture.
+    ovs_identity()
+    run("systemctl", "stop", UNIT)
+    old_conf = state / "retained-conf.db"
+    require(not os.path.lexists(old_conf), "fresh initialization would replace retained OVS evidence")
+    original_conf = file_identity(OVS_DB)
+    OVS_DB.rename(old_conf)
+    run("systemctl", "start", UNIT, timeout=85)
+    new_config, new_root = ovs_config(), fixture_ovs_root()
+    require(file_identity(old_conf) == original_conf and new_config != plan["ovs_config"] and new_root != plan["ovs_root"] and
+            OVS_DB.stat().st_ino != old_conf.stat().st_ino, "fresh conf.db reused the retained OVS identity")
+    forwarding()
+    restore_install_stage("fresh-confdb-started")
+    fresh, _ = reconcile_installed_ovs(plan["generation"], new_root, retained["review_sha256"], (plan["previous_epoch"], retained_epoch))
+    require(fresh["generation"] != retained["generation"], "fresh conf.db reused the retained accepted generation")
+    restore_install_stage("fresh-ovs-reconciled")
+    start_reconciled_application(state, login, new_config)
+    secret.unlink()
+    print(json.dumps({
+        "before_boot_id": plan["boot"], "after_boot_id": boot, "mixed_pair_survived_reboot": True,
+        "lost_advance_report_recovered": True,
+        "mixed_pair_abort_restored_original": True, "installed_pair_matches_review": True, "install_retry_verified": True,
+        "original_directory_metadata_restored": True, "old_browser_session_revoked": True, "old_api_token_revoked": True,
+        "operator_authenticated_with_restored_pair": True, "fresh_confdb_same_names_new_identities": True,
+        "retained": retained, "fresh": fresh,
+    }))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
@@ -1198,13 +1525,14 @@ def main():
     lifecycle.add_argument("--candidate-sha256", required=True)
     lifecycle.add_argument("--sqlite-checker-sha256", help="use the reviewed native checker for closed Alma fixture snapshots")
     lifecycle.add_argument("--verify-post-upgrade-recovery", action="store_true", help="exercise worker loss after a native Deb upgrade commits")
+    lifecycle.add_argument("--verify-restore-install", action="store_true", help="retain private synthetic inputs for the Ubuntu restore install trial")
     worker = modes.add_parser("upgrade-worker", help="execute the single preauthorized upgrade inside the lifecycle fixture")
     worker.add_argument("--nonce", required=True)
     worker.add_argument("--candidate", type=Path, required=True)
     worker.add_argument("--candidate-sha256", required=True)
     reboot = modes.add_parser("verify-reboot", help="verify after a harness-initiated VM reboot")
     reboot.add_argument("--nonce", required=True)
-    for mode in ("prepare-restore-isolation", "verify-restore-isolation"):
+    for mode in ("prepare-restore-isolation", "verify-restore-isolation", "prepare-restore-install", "verify-restore-install"):
         modes.add_parser(mode).add_argument("--nonce", required=True)
     args = parser.parse_args()
     if args.mode == "inspect":
@@ -1218,6 +1546,8 @@ def main():
             exercise_stage("exercise-guard-verified")
             require(args.format in (native, "tar"), "format is outside this VM's acceptance cell")
             require(not args.verify_post_upgrade_recovery or args.format == "deb", "post-upgrade recovery currently requires a native Deb cell")
+            require(not args.verify_restore_install or (host["distribution"], args.format) == ("ubuntu", "deb"),
+                    "restore installation currently requires an Ubuntu DEB cell")
             exercise(args, arch, host)
         elif args.mode == "upgrade-worker":
             require(native == "deb", "the upgrade worker requires a native Deb cell")
@@ -1226,6 +1556,10 @@ def main():
             prepare_restore_isolation_trial(args.nonce, arch, host)
         elif args.mode == "verify-restore-isolation":
             verify_restore_isolation_trial(args.nonce, host)
+        elif args.mode == "prepare-restore-install":
+            prepare_restore_install_trial(args.nonce, host)
+        elif args.mode == "verify-restore-install":
+            verify_restore_install_trial(args.nonce, host)
         else:
             verify_reboot(args.nonce, native, arch)
 

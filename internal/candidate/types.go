@@ -33,6 +33,7 @@ type VLAN struct {
 	CVLANs []int   `json:"cvlans"`
 }
 type Intent struct {
+	VLANMigration     *VLANMigrationTarget `json:"vlan_migration,omitempty"`
 	TelemetryProtocol string               `json:"protocol,omitempty"`
 	TelemetryTargets  []string             `json:"targets,omitempty"`
 	TelemetrySettings map[string]*int64    `json:"settings,omitempty"`
@@ -59,16 +60,17 @@ type Intent struct {
 	MTURequest        int                  `json:"mtu_request,omitempty"`
 }
 type StoredIntent struct {
-	Telemetry    *TelemetryChange    `json:"telemetry_change,omitempty"`
-	QoSCreation  *QoSCreation        `json:"qos_creation,omitempty"`
-	QoS          *QoSChange          `json:"qos_change,omitempty"`
-	Multicast    *MulticastChange    `json:"multicast_change,omitempty"`
-	Isolation    *IsolationChange    `json:"isolation_change,omitempty"`
-	SpanningTree *SpanningTreeChange `json:"spanning_tree_change,omitempty"`
-	Topology     *TopologyChange     `json:"topology_change,omitempty"`
-	Policing     *PolicingChange     `json:"policing_change,omitempty"`
-	QinQ         *QinQContext        `json:"qinq_context,omitempty"`
-	MTU          *MTUChange          `json:"mtu_change,omitempty"`
+	VLANMigration *VLANMigrationTarget `json:"vlan_migration,omitempty"`
+	Telemetry     *TelemetryChange     `json:"telemetry_change,omitempty"`
+	QoSCreation   *QoSCreation         `json:"qos_creation,omitempty"`
+	QoS           *QoSChange           `json:"qos_change,omitempty"`
+	Multicast     *MulticastChange     `json:"multicast_change,omitempty"`
+	Isolation     *IsolationChange     `json:"isolation_change,omitempty"`
+	SpanningTree  *SpanningTreeChange  `json:"spanning_tree_change,omitempty"`
+	Topology      *TopologyChange      `json:"topology_change,omitempty"`
+	Policing      *PolicingChange      `json:"policing_change,omitempty"`
+	QinQ          *QinQContext         `json:"qinq_context,omitempty"`
+	MTU           *MTUChange           `json:"mtu_change,omitempty"`
 	// IPC fields are explicit: strict request decoding deliberately does not
 	// infer encoding/json's anonymous-field promotion rules.
 	ID           string                `json:"intent_id"`
@@ -150,6 +152,8 @@ type View struct {
 // Snapshot is one coherent, immutable projection of mgrd's current monitor.
 // Dependencies contain only digests of the relevant structural/native fields.
 type Port struct {
+	// ExecutionView clones this private snapshot by encoding it as JSON.
+	VLANMigration                   *VLANMigrationTarget `json:"vlan_migration,omitempty"`
 	QinQ                            *QinQContext
 	QinQSupported                   bool
 	Binding                         Binding
@@ -165,6 +169,45 @@ type Port struct {
 	FloodVLANs                      []int
 	STP, RSTP                       bool
 }
+
+// VLANMigrationTarget binds a reviewed cross-generation mapping to the current
+// Bridge, Interface and host observation. It is never part of the public
+// changeCandidate input or exported configuration document.
+type VLANMigrationTarget struct {
+	Bridge         Binding `json:"bridge"`
+	Member         Binding `json:"member"`
+	Boot           string  `json:"boot"`
+	IfIndex        int     `json:"ifindex"`
+	PCI            string  `json:"pci,omitempty"`
+	DeviceIdentity string  `json:"device_identity,omitempty"`
+	Revision       string  `json:"review_revision"`
+}
+
+func matchesVLANMigration(review, current *VLANMigrationTarget) bool {
+	if review == nil {
+		return true
+	}
+	if current == nil {
+		return false
+	}
+	actual := *current
+	if review.Revision == "" {
+		// Compensation and post-commit observation retain the durable native
+		// identity. A manager restart invalidates a draft's review epoch, but
+		// must still allow guarded recovery of an already-sent transaction.
+		actual.Revision = ""
+	}
+	return *review == actual
+}
+
+func (i *StoredIntent) retainVLANMigrationIdentity() {
+	if i.VLANMigration != nil {
+		binding := *i.VLANMigration
+		binding.Revision = ""
+		i.VLANMigration = &binding
+	}
+}
+
 type Snapshot struct {
 	Telemetry                            map[string]TelemetryTarget
 	QoSCreate                            QoSCreateState

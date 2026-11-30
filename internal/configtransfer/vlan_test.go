@@ -178,6 +178,46 @@ func TestMergeDistinguishesOmittedFieldsAndExplicitEmptySets(t *testing.T) {
 	expectProblem(t, err, "CONFIG_SNAPSHOT_CHANGED")
 }
 
+func TestAssistedMigrationRetainsReviewedTargetAndBlocksChangedEvidence(t *testing.T) {
+	source, dest := fixtureSnapshot(1), fixtureSnapshot(2)
+	tag, requested := 12, []int{14}
+	src := fixturePort(&source, 10, "system", observedVLAN("native-tagged", &tag, 200))
+	dst := fixturePort(&dest, 20, "system", observedVLAN("native-tagged", &tag, 201))
+	doc := fixtureDocument(source, src, StandaloneSystem, VLANFields{Tag: &requested})
+	data := marshalDocument(t, doc)
+	placement := Mapping{SourceID: src.Binding.ManagementID, DestinationID: dst.Binding.ManagementID, DestinationMemberID: dst.Members[0]}
+	_, err := PlanAssistedMigration(data, dest.Generation, dest, []Mapping{placement}, false)
+	expectProblem(t, err, "CONFIG_MIGRATION_REVIEW_REQUIRED")
+	placement.DestinationBridgeID = fixtureID(4020)
+	placement.ReviewRevision = candidate.Digest("fresh review")
+	_, err = PlanAssistedMigration(data, dest.Generation, dest, []Mapping{placement}, false)
+	expectProblem(t, err, "CONFIG_MIGRATION_TARGET_UNPROVEN")
+	dst.VLANMigration = &candidate.VLANMigrationTarget{Bridge: dest.Topology.Nodes[placement.DestinationBridgeID].Binding,
+		Member: dest.Topology.Nodes[dst.Members[0]].Binding, Boot: fixtureID(3), IfIndex: 17,
+		DeviceIdentity: candidate.Digest("current device object"), Revision: placement.ReviewRevision}
+	dest.Ports[dst.Binding.ManagementID] = dst
+	transfer, err := PlanAssistedMigration(data, dest.Generation, dest, []Mapping{placement}, false)
+	if err != nil || len(transfer.Changes) != 1 || !slices.Equal(transfer.Changes[0].After.Trunks, []int{201}) {
+		t.Fatalf("assisted Merge lost destination fields: %+v, %v", transfer, err)
+	}
+	intents := draftIntents(t, transfer, dest)
+	staged, err := candidate.Prepare(candidate.Envelope{}, candidate.Command{Operation: "stage", Intents: intents}, dest)
+	if err != nil || len(staged.Candidate.Intents) != 1 || staged.Candidate.Intents[0].VLANMigration == nil {
+		t.Fatalf("Candidate lost the reviewed target: %+v, %v", staged, err)
+	}
+	newReview := *dst.VLANMigration
+	newReview.Revision = candidate.Digest("same ifindex in a new epoch")
+	dst.VLANMigration = &newReview
+	dest.Ports[dst.Binding.ManagementID] = dst
+	if checks, _ := candidate.Checks(staged.Candidate, dest); candidate.Passed(checks) {
+		t.Fatalf("validation accepted obsolete physical evidence: %+v", checks)
+	}
+	_, err = transfer.CandidateIntents(dest)
+	expectProblem(t, err, "CONFIG_MIGRATION_TARGET_CHANGED")
+	_, err = PlanAssistedMigration(data, dest.Generation, dest, []Mapping{placement}, false)
+	expectProblem(t, err, "CONFIG_MIGRATION_TARGET_CHANGED")
+}
+
 func TestMergeRequiresIdentityMappingAndMatchingShape(t *testing.T) {
 	source := fixtureSnapshot(1)
 	target := fixtureSnapshot(2)

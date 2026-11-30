@@ -264,18 +264,20 @@ func (a *Authentication) Execute(ctx context.Context, s publicapi.Subject, q pub
 		var problem *apitypes.Problem
 		if q.Operation.ID == "changeCandidate" && errors.As(err, &problem) {
 			switch problem.Code {
-			case "ETAG_MISMATCH", "CONFLICT_SNAPSHOT_CHANGED", "RESOLUTION_REQUIRED", "INVALID_RESOLUTION", "INVALID_INTENT", "UNSUPPORTED_CONFIGURATION", "INTENT_BINDING_MISMATCH", "DUPLICATE_FIELD_INTENT", "OBJECT_BINDING_CHANGED", "NATIVE_CONFIGURATION_UNKNOWN", "CANDIDATE_RESERVED", "CANDIDATE_CONSUMED":
+			case "ETAG_MISMATCH", "CONFLICT_SNAPSHOT_CHANGED", "RESOLUTION_REQUIRED", "INVALID_RESOLUTION", "INVALID_INTENT", "UNSUPPORTED_CONFIGURATION", "INTENT_BINDING_MISMATCH", "DUPLICATE_FIELD_INTENT", "OBJECT_BINDING_CHANGED", "NATIVE_CONFIGURATION_UNKNOWN", "CANDIDATE_RESERVED", "CANDIDATE_CONSUMED", "CONFIG_MIGRATION_RESTAGE_REQUIRED":
 				problem.CommandEffect = "not-started"
 			}
 		}
 		// This planner refusal occurs before the Candidate can be staged.
-		if q.Operation.ID == "importVLANConfiguration" && errors.As(err, &problem) &&
-			problem.Status == 409 && problem.Code == "CONFIG_DESTINATION_MEMBER_CHANGED" {
-			problem.CommandEffect = "not-started"
+		if q.Operation.ID == "importVLANConfiguration" && errors.As(err, &problem) && problem.Status == 409 {
+			switch problem.Code {
+			case "CONFIG_DESTINATION_MEMBER_CHANGED", "CONFIG_MIGRATION_TARGET_CHANGED", "CONFIG_MIGRATION_TARGET_UNPROVEN":
+				problem.CommandEffect = "not-started"
+			}
 		}
 		if q.Operation.ID == "importVLANConfiguration" && errors.As(err, &problem) && problem.Status == 422 {
 			switch problem.Code {
-			case "CONFIG_DOCUMENT_INVALID", "CONFIG_DOCUMENT_LIMIT", "CONFIG_SCOPE_INVALID", "CONFIG_MAPPING_INVALID", "CONFIG_MAPPING_REQUIRED", "CONFIG_EXACT_FIELDS_REQUIRED":
+			case "CONFIG_DOCUMENT_INVALID", "CONFIG_DOCUMENT_LIMIT", "CONFIG_SCOPE_INVALID", "CONFIG_MAPPING_INVALID", "CONFIG_MAPPING_REQUIRED", "CONFIG_EXACT_FIELDS_REQUIRED", "CONFIG_MIGRATION_REVIEW_REQUIRED":
 				problem.CommandEffect = "not-started"
 			}
 		}
