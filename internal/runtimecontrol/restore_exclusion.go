@@ -169,7 +169,10 @@ func stoppedMaskedUnit(p, service busProperties, unit productUnit) (restoreUnitP
 		!p.read("DropInPaths", "as", &dropIns) || len(dropIns) != 0 {
 		return proof, "unit_identity"
 	}
-	if !p.read("InvocationID", "ay", &invocation) || len(invocation) != len(proof.invocation) ||
+	// systemd encodes a null InvocationID as an empty byte array. This is
+	// valid for a cold masked unit after reboot. Preserve a previous
+	// invocation ID when one is available so an intervening start is visible.
+	if !p.read("InvocationID", "ay", &invocation) || len(invocation) != 0 && len(invocation) != len(proof.invocation) ||
 		!p.read("StateChangeTimestampMonotonic", "t", &proof.stateChange) ||
 		!p.read("InactiveExitTimestampMonotonic", "t", &proof.exitInactive) ||
 		!p.read("InactiveEnterTimestampMonotonic", "t", &proof.enterInactive) {

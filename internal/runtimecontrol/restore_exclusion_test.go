@@ -37,6 +37,8 @@ func TestRestoreIsolationRequiresBothPersistentExclusions(t *testing.T) {
 		{"overridden unit", func(f *restoreIsolationFixture) {
 			f.web.unitProps["DropInPaths"] = variant("as", []string{"/etc/other.conf"})
 		}},
+		{"missing invocation evidence", func(f *restoreIsolationFixture) { delete(f.web.unitProps, "InvocationID") }},
+		{"invalid invocation length", func(f *restoreIsolationFixture) { f.web.unitProps["InvocationID"] = variant("ay", []int{1}) }},
 		{"nonzero main PID", func(f *restoreIsolationFixture) { f.web.serviceProps["MainPID"] = variant("u", 8) }},
 		{"nonzero control PID", func(f *restoreIsolationFixture) { f.web.serviceProps["ControlPID"] = variant("u", 7) }},
 		{"incomplete process proof", func(f *restoreIsolationFixture) { delete(f.web.serviceProps, "ControlPID") }},
@@ -50,6 +52,21 @@ func TestRestoreIsolationRequiresBothPersistentExclusions(t *testing.T) {
 				t.Fatalf("unsafe service evidence accepted: proof=%#v err=%v", proof, err)
 			}
 		})
+	}
+}
+
+func TestRestoreIsolationAcceptsColdMaskedUnitsWithoutAnInvocation(t *testing.T) {
+	f := newRestoreIsolationFixture(t)
+	previous := f.web.unitProps["InvocationID"]
+	f.manager.unitProps["InvocationID"] = variant("ay", []int{})
+	f.web.unitProps["InvocationID"] = variant("ay", []int{})
+	proof, err := f.observer.observe(t.Context())
+	if err != nil || proof.manager.invocation != ([16]uint8{}) || proof.web.invocation != ([16]uint8{}) {
+		t.Fatalf("could not qualify freshly booted masked units: %v", err)
+	}
+	f.web.unitProps["InvocationID"] = previous
+	if err := f.observer.recheck(t.Context(), proof); !errors.Is(err, errRestoreIsolationChanged) {
+		t.Fatalf("new service invocation was not fenced: %v", err)
 	}
 }
 
