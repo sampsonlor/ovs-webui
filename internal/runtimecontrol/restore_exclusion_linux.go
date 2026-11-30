@@ -41,7 +41,7 @@ func restoreHostIdentity() (restoreHostProof, bool) {
 	}
 	for _, source := range []struct {
 		self, manager string
-		stamp         *restoreFileProof
+		stamp         *restoreNamespaceProof
 	}{
 		{"/proc/self/ns/mnt", "/proc/1/ns/mnt", &proof.mount},
 		{"/proc/self/ns/cgroup", "/proc/1/ns/cgroup", &proof.cgroups},
@@ -53,7 +53,7 @@ func restoreHostIdentity() (restoreHostProof, bool) {
 			return proof, false
 		}
 		if source.stamp != nil {
-			*source.stamp = restoreStamp(self)
+			*source.stamp = restoreNamespaceStamp(self)
 		}
 	}
 	var socket unix.Stat_t
@@ -183,4 +183,10 @@ func restoreEvidenceDir(fd int, info *unix.Stat_t) bool {
 
 func restoreStamp(st unix.Stat_t) restoreFileProof {
 	return restoreFileProof{uint64(st.Dev), uint64(st.Ino), int64(st.Ctim.Sec), int64(st.Ctim.Nsec)}
+}
+
+func restoreNamespaceStamp(st unix.Stat_t) restoreNamespaceProof {
+	// nsfs can recreate the stat inode and its timestamps between lookups.
+	// The namespace retains the same filesystem device and inode number.
+	return restoreNamespaceProof{uint64(st.Dev), uint64(st.Ino)}
 }

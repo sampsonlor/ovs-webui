@@ -81,6 +81,8 @@ func TestRestoreIsolationWitnessFencesPairGateRecheck(t *testing.T) {
 		}},
 		{"bus restarted", func(f *restoreIsolationFixture) { f.host.busSocket.inode++ }},
 		{"boot changed", func(f *restoreIsolationFixture) { f.host.boot = "different" }},
+		{"mount namespace changed", func(f *restoreIsolationFixture) { f.host.mount.inode++ }},
+		{"cgroup namespace changed", func(f *restoreIsolationFixture) { f.host.cgroups.inode++ }},
 		{"cgroup re-created", func(f *restoreIsolationFixture) { f.cgroup.inode++ }},
 	} {
 		t.Run(test.name, func(t *testing.T) {

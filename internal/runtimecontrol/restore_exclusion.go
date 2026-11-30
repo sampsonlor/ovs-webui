@@ -40,9 +40,14 @@ type restoreFileProof struct {
 	changeSec, changeN int64
 }
 
+type restoreNamespaceProof struct {
+	device, inode uint64
+}
+
 type restoreHostProof struct {
-	boot                      string
-	mount, cgroups, busSocket restoreFileProof
+	boot           string
+	mount, cgroups restoreNamespaceProof
+	busSocket      restoreFileProof
 }
 
 type restoreUnitProof struct {
@@ -114,7 +119,10 @@ func (o restoreIsolationObserver) sample(ctx context.Context) (RestoreIsolationW
 		return result, "web_" + failure
 	}
 	latest, hostOK := o.host()
-	if !hostOK || host != latest || ctx.Err() != nil {
+	if ctx.Err() != nil {
+		return result, "canceled"
+	}
+	if !hostOK || host != latest {
 		return result, "host_changed"
 	}
 	return RestoreIsolationWitness{host: host, owner: owner, manager: managerProof, web: webProof}, ""
