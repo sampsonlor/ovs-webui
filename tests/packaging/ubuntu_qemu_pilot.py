@@ -376,6 +376,8 @@ def pilot(pair_root, commit, temp, arch, kind, distribution="ubuntu", *, virtio_
             args.append("--readonly-inputs")
         if kind == "deb":
             args.append("--verify-post-upgrade-recovery")
+        if (distribution, kind) == ("ubuntu", "deb"):
+            args.append("--verify-restore-isolation")
         for slot, metadata in pair.items():
             args += [f"--{slot}", str(metadata["file"]), f"--{slot}-sha256", metadata["sha256"]]
         if firmware is not None:

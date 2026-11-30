@@ -43,6 +43,7 @@ GUEST_SSH_IP = "10.0.2.15"
 NOBLE_ARM64_PROBE_SECONDS = 30
 SERIAL_BEFORE_BOOT = "serial-before.sock"
 SERIAL_AFTER_BOOT = "serial-after.sock"
+SERIAL_ISOLATION_BOOT = "serial-isolation.sock"
 GUEST_NETWORK_MAC = "52:54:00:12:34:56"
 QEMU_ERROR_PREFIXES = (b"qemu-system-x86_64:", b"qemu-system-aarch64:", b"qemu:")
 QEMU_STARTUP_ERRORS = (
@@ -60,7 +61,7 @@ LIFECYCLE_STAGES = ("prior-installed", "operator-bootstrap-verified", "pre-upgra
                     "default-removal-preserved-state", "reinstall-verified")
 POST_UPGRADE_RECOVERY = "worker-terminated-after-deb-commit"
 GUEST_ACTIONS = frozenset({"prepare", "upload-input", "readonly-inputs", "stage-offline-ovs", "stage-native-ovs-rpms", "start-ovs-fixture", "observe-ovs-fixture",
-                           "exercise", "reboot", "verify-reboot"})
+                           "exercise", "reboot", "verify-reboot", "prepare-restore-isolation", "verify-restore-isolation"})
 GUEST_FIXTURE_STAGES = (
     "ovs-fixture-guard-verified", "ovs-fixture-inputs-verified", "ovs-fixture-unit-prepared",
     "ovs-fixture-unit-starting", "ovs-fixture-service-guard-verified", "ovs-fixture-service-paths-verified",
@@ -103,7 +104,10 @@ GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
                        for stage in (*GUEST_FIXTURE_STAGES, *GUEST_EXERCISE_STAGES,
                                      *LIFECYCLE_STAGES, "ovs-baseline-verified", "readonly-inputs-guest-verified",
                                      "readonly-inputs-device-verified",
-                                     "reboot-identity-verified", "boot-forwarding-verified")}
+                                     "reboot-identity-verified", "boot-forwarding-verified",
+                                     "restore-isolation-negative-cases-verified", "restore-isolation-masks-installed",
+                                     "restore-isolation-fresh-preflight-verified", "restore-isolation-persistent-masks-verified",
+                                     "restore-isolation-prepared", "restore-isolation-boot-verified", "restore-isolation-preflight-verified")}
 GUEST_STAGE_MARKERS.update({f"alma native RPM stage: {stage}".encode("ascii"): stage
                             for stage in ("guest-guard", "staged-inputs", "vendor-units-masked",
                                           "transaction-review", "transaction-returned", "post-selinux", "post-vendor-units",
@@ -524,7 +528,7 @@ def ssh_arguments(port, *, readiness=False, boot_probe=False):
     require(not boot_probe or serial and readiness, "serial master admission requires a boot probe")
     if serial:
         require(type(port.qemu_pid) is int and port.qemu_pid > 1, "invalid serial guest process")
-        require(port.control_path in (SERIAL_BEFORE_BOOT, SERIAL_AFTER_BOOT), "invalid serial boot control socket")
+        require(port.control_path in (SERIAL_BEFORE_BOOT, SERIAL_AFTER_BOOT, SERIAL_ISOLATION_BOOT), "invalid serial boot control socket")
     proxy = "/usr/bin/false" if serial else "none"
     if boot_probe:
         proxy = f"/usr/bin/python3 -I -B serial-ssh-proxy.py {port.qemu_pid}"
@@ -561,6 +565,7 @@ AUTH_DIAGNOSTIC_MARKERS = (
     (re.compile(rb"package fixture bootstrap elapsed ms: ([0-9]{1,7})"), "bootstrap elapsed ms"),
 )
 APT_ERROR_MARKER = re.compile(rb"package fixture apt error: ([A-Za-z0-9 .,:;()!?=+_%\-\[\]]{1,160})")
+RESTORE_PREFLIGHT_MARKER = re.compile(rb"package fixture restore preflight: (RESTORE_[A-Z_]{1,48} [a-z_]{1,32})")
 
 
 def guest_failure(action, stderr, *, transport_timeout=False, exit_status=None):
@@ -595,6 +600,10 @@ def guest_failure(action, stderr, *, transport_timeout=False, exit_status=None):
         category = next((GUEST_OVS_FAILURE_MARKERS[line] for line in lines if line in GUEST_OVS_FAILURE_MARKERS), None)
         if category is not None:
             detail += f", category: {category}"
+    if action in {"prepare-restore-isolation", "verify-restore-isolation"}:
+        failure = next((match[1] for line in lines if (match := RESTORE_PREFLIGHT_MARKER.fullmatch(line))), None)
+        if failure is not None:
+            detail += f", preflight: {failure.decode('ascii')}"
     return f"guest action {action} failed ({detail})"
 
 
@@ -646,11 +655,11 @@ def serial_master_control(work, endpoint, operation, timeout=3):
 
 
 @contextmanager
-def boot_endpoint(work, port, *, after=False):
+def boot_endpoint(work, port, *, control_path=SERIAL_BEFORE_BOOT):
     if not isinstance(port, SerialEndpoint):
         yield port
         return
-    endpoint = SerialEndpoint(port.host_key_port, port.qemu_pid, SERIAL_AFTER_BOOT if after else SERIAL_BEFORE_BOOT)
+    endpoint = SerialEndpoint(port.host_key_port, port.qemu_pid, control_path)
     require(not os.path.lexists(work / endpoint.control_path), "serial control socket already exists")
     try:
         yield endpoint
@@ -924,11 +933,15 @@ def exercise_installed_packages(work, port, args, nonce, before, *, schema_check
     report = json.loads(guest(work, port, operation, action="exercise", timeout=900).stdout)
     require(report.get("boot_id_before") == before["boot_id"], "exercise boot evidence differs")
     verify_upgrade_recovery_report(args, report)
+    reboot_guest(work, port)
+    return prefix
+
+
+def reboot_guest(work, port):
     timeout = 30 if isinstance(port, SerialEndpoint) else 15
     reboot = guest(work, port, ["systemctl", "--no-block", "reboot"], action="reboot", timeout=timeout, check=False)
     if reboot.returncode not in (0, 255):
         raise RuntimeError(guest_failure("reboot", reboot.stderr))
-    return prefix
 
 
 def accept_report(args, before, after, report):
@@ -956,6 +969,16 @@ def verify_upgrade_recovery_report(args, report):
                 "missing exact post-upgrade recovery evidence")
     else:
         require("post_upgrade_recovery" not in report, "unexpected post-upgrade recovery evidence")
+
+
+def accept_restore_isolation(report, first, second, third):
+    require(len({first["boot_id"], second["boot_id"], third["boot_id"]}) == 3 and report == {
+        "before_boot_id": second["boot_id"], "after_boot_id": third["boot_id"], "persistent_masks": True,
+        "pending_marker_preserved": True, "closed_database_pair_preserved": True, "ovs_forwarding": True,
+    } and all(report[key] is True for key in ("persistent_masks", "pending_marker_preserved",
+                                            "closed_database_pair_preserved", "ovs_forwarding")),
+        "restore service isolation or independent boot evidence differs")
+    return report
 
 
 def qualification(args):
@@ -1007,10 +1030,20 @@ def qualification(args):
             with boot_endpoint(work, port) as first:
                 before = wait_guest(vm, work, first, args, nonce)
                 prefix = exercise(work, first, args, nonce, before, offline_ovs, readonly_rows=readonly_rows)
-            with boot_endpoint(work, port, after=True) as second:
+            with boot_endpoint(work, port, control_path=SERIAL_AFTER_BOOT) as second:
                 after = wait_guest(vm, work, second, args, nonce, before)
                 result = guest(work, second, prefix + ["verify-reboot", "--nonce", nonce], action="verify-reboot", timeout=300)
-            report = accept_report(args, before, after, json.loads(result.stdout))
+                report = accept_report(args, before, after, json.loads(result.stdout))
+                if args.verify_restore_isolation:
+                    guest(work, second, prefix + ["prepare-restore-isolation", "--nonce", nonce],
+                          action="prepare-restore-isolation", timeout=120)
+                    reboot_guest(work, second)
+            if args.verify_restore_isolation:
+                with boot_endpoint(work, port, control_path=SERIAL_ISOLATION_BOOT) as third:
+                    isolated = wait_guest(vm, work, third, args, nonce, after)
+                    result = guest(work, third, prefix + ["verify-restore-isolation", "--nonce", nonce],
+                                   action="verify-restore-isolation", timeout=90)
+                report["restore_isolation"] = accept_restore_isolation(json.loads(result.stdout), before, after, isolated)
             if offline_ovs:
                 report[f"{args.distribution}_ovs_debs_sha256"] = args.offline_ovs_debs_sha256
             if serial_ssh:
@@ -1034,10 +1067,11 @@ def main():
         required = not key.startswith("firmware")
         parser.add_argument("--" + key, type=Path, required=required)
         parser.add_argument("--" + key + "-sha256", required=required)
-    parser.add_argument("--boot-timeout", type=int, default=300, help="limit in seconds for each of the two boots (60-900)")
+    parser.add_argument("--boot-timeout", type=int, default=300, help="limit in seconds for each boot (60-900)")
     parser.add_argument("--virtio-serial-ssh", action="store_true", help="opt in to private Ubuntu 24.04 arm64 serial SSH")
     parser.add_argument("--readonly-inputs", action="store_true", help="use a read-only block for reviewed serial SSH pilot inputs")
     parser.add_argument("--verify-post-upgrade-recovery", action="store_true", help="exercise worker loss after a native Deb upgrade commits")
+    parser.add_argument("--verify-restore-isolation", action="store_true", help="check persistent restore isolation after an additional Ubuntu DEB boot")
     parser.add_argument("--offline-ovs-debs", "--ubuntu-ovs-debs", type=Path,
                         help="reviewed Ubuntu 24.04 or Debian 13 OVS DEB manifest next to its exact packages")
     parser.add_argument("--offline-ovs-debs-sha256", "--ubuntu-ovs-debs-sha256",
@@ -1046,6 +1080,8 @@ def main():
     require(sys.platform == "linux" and os.geteuid() != 0, "run the launcher as an unprivileged Linux host user")
     require(release_supported(args.distribution, args.release, args.format), "unsupported distribution/release/format cell")
     require(not args.verify_post_upgrade_recovery or args.format == "deb", "post-upgrade recovery currently requires a native Deb cell")
+    require(not args.verify_restore_isolation or (args.distribution, args.format) == ("ubuntu", "deb"),
+            "restore isolation currently requires the Ubuntu DEB cell")
     require((args.offline_ovs_debs is None) == (args.offline_ovs_debs_sha256 is None),
             "provide both offline OVS manifest and SHA-256")
     require(60 <= args.boot_timeout <= 900 and args.prior_sha256 != args.candidate_sha256, "invalid boot budget or package pair")

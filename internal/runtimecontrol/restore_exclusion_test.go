@@ -14,7 +14,7 @@ func TestRestoreIsolationRequiresBothPersistentExclusions(t *testing.T) {
 	}{
 		{"missing Manager mask", func(f *restoreIsolationFixture) { f.masks[0] = restoreFileProof{} }},
 		{"runtime-only Manager mask", func(f *restoreIsolationFixture) { f.states[0] = "masked-runtime" }},
-		{"unloaded Web unit", func(f *restoreIsolationFixture) { f.unloaded = true }},
+		{"unresolved Web unit", func(f *restoreIsolationFixture) { f.unresolved = true }},
 		{"unknown PID 1 bus owner", func(f *restoreIsolationFixture) { f.manager.ownerPID = 2 }},
 		{"untrusted host mount", func(f *restoreIsolationFixture) { f.host = restoreHostProof{} }},
 		{"Web cgroup descendants", func(f *restoreIsolationFixture) { f.populated = true }},
@@ -37,6 +37,8 @@ func TestRestoreIsolationRequiresBothPersistentExclusions(t *testing.T) {
 		{"overridden unit", func(f *restoreIsolationFixture) {
 			f.web.unitProps["DropInPaths"] = variant("as", []string{"/etc/other.conf"})
 		}},
+		{"missing invocation evidence", func(f *restoreIsolationFixture) { delete(f.web.unitProps, "InvocationID") }},
+		{"invalid invocation length", func(f *restoreIsolationFixture) { f.web.unitProps["InvocationID"] = variant("ay", []int{1}) }},
 		{"nonzero main PID", func(f *restoreIsolationFixture) { f.web.serviceProps["MainPID"] = variant("u", 8) }},
 		{"nonzero control PID", func(f *restoreIsolationFixture) { f.web.serviceProps["ControlPID"] = variant("u", 7) }},
 		{"incomplete process proof", func(f *restoreIsolationFixture) { delete(f.web.serviceProps, "ControlPID") }},
@@ -53,6 +55,21 @@ func TestRestoreIsolationRequiresBothPersistentExclusions(t *testing.T) {
 	}
 }
 
+func TestRestoreIsolationAcceptsColdMaskedUnitsWithoutAnInvocation(t *testing.T) {
+	f := newRestoreIsolationFixture(t)
+	previous := f.web.unitProps["InvocationID"]
+	f.manager.unitProps["InvocationID"] = variant("ay", []int{})
+	f.web.unitProps["InvocationID"] = variant("ay", []int{})
+	proof, err := f.observer.observe(t.Context())
+	if err != nil || proof.manager.invocation != ([16]uint8{}) || proof.web.invocation != ([16]uint8{}) {
+		t.Fatalf("could not qualify freshly booted masked units: %v", err)
+	}
+	f.web.unitProps["InvocationID"] = previous
+	if err := f.observer.recheck(t.Context(), proof); !errors.Is(err, errRestoreIsolationChanged) {
+		t.Fatalf("new service invocation was not fenced: %v", err)
+	}
+}
+
 func TestRestoreIsolationWitnessFencesPairGateRecheck(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -64,6 +81,8 @@ func TestRestoreIsolationWitnessFencesPairGateRecheck(t *testing.T) {
 		}},
 		{"bus restarted", func(f *restoreIsolationFixture) { f.host.busSocket.inode++ }},
 		{"boot changed", func(f *restoreIsolationFixture) { f.host.boot = "different" }},
+		{"mount namespace changed", func(f *restoreIsolationFixture) { f.host.mount.inode++ }},
+		{"cgroup namespace changed", func(f *restoreIsolationFixture) { f.host.cgroups.inode++ }},
 		{"cgroup re-created", func(f *restoreIsolationFixture) { f.cgroup.inode++ }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -96,6 +115,16 @@ func TestRestoreIsolationRejectsChangesWithinOneObservation(t *testing.T) {
 	}
 }
 
+func TestRestoreIsolationReportsTheFailedQualification(t *testing.T) {
+	f := newRestoreIsolationFixture(t)
+	f.web.serviceProps["ControlPID"] = variant("u", 9)
+	_, err := f.observer.observe(t.Context())
+	var failure *RestoreIsolationError
+	if !errors.Is(err, errRestoreIsolationUnproven) || !errors.As(err, &failure) || failure.Scope != "web_unit_processes" {
+		t.Fatalf("missing fixed diagnostic scope: %#v", err)
+	}
+}
+
 func TestRestoreIsolationRequiresExplicitEmptyCgroupEvents(t *testing.T) {
 	if !emptyRestoreGroupEvents("populated 0\nfrozen 0\n") {
 		t.Fatal("did not recognize a kernel empty subtree")
@@ -108,13 +137,13 @@ func TestRestoreIsolationRequiresExplicitEmptyCgroupEvents(t *testing.T) {
 }
 
 type restoreIsolationFixture struct {
-	observer            restoreIsolationObserver
-	manager, web        *systemdFixture
-	states              [2]string
-	masks               [2]restoreFileProof
-	host                restoreHostProof
-	cgroup              restoreFileProof
-	unloaded, populated bool
+	observer              restoreIsolationObserver
+	manager, web          *systemdFixture
+	states                [2]string
+	masks                 [2]restoreFileProof
+	host                  restoreHostProof
+	cgroup                restoreFileProof
+	unresolved, populated bool
 }
 
 func newRestoreIsolationFixture(t *testing.T) *restoreIsolationFixture {
@@ -163,13 +192,6 @@ func newRestoreIsolationFixture(t *testing.T) *restoreIsolationFixture {
 			unit := f.manager
 			switch args[3] {
 			case "GetNameOwner", "GetConnectionUnixProcessID", "GetConnectionUnixUser":
-			case "GetUnit":
-				if args[5] == f.web.unit.name {
-					if f.unloaded {
-						return nil, errors.New("unit not loaded")
-					}
-					unit = f.web
-				}
 			case "GetUnitFileState":
 				if args[5] == f.web.unit.name {
 					unit = f.web
@@ -178,6 +200,9 @@ func newRestoreIsolationFixture(t *testing.T) *restoreIsolationFixture {
 				return json.Marshal(map[string]any{"type": "s", "data": []any{f.states[index(unit.unit)]}})
 			case "GetAll":
 				if args[1] == f.web.unit.path {
+					if f.unresolved {
+						return nil, errors.New("unit properties unavailable")
+					}
 					unit = f.web
 				}
 			default:

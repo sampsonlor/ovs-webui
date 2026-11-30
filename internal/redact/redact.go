@@ -21,6 +21,7 @@ var messages = map[string]bool{
 	"authentication_degraded": true, "bootstrap_failed": true, "local_administrator_initialized": true,
 	"service_start_failed": true, "service_started": true, "service_stopped": true, "service_stopping": true,
 	"paired_restore_startup_blocked":    true,
+	"restore_isolation_check_failed":    true,
 	"session_key_initialization_failed": true, "session_key_initialized": true,
 	"invalid_public_api_configuration": true, "ipc_request_rejected": true,
 	"security_action_failed": true, "security_action_completed": true,

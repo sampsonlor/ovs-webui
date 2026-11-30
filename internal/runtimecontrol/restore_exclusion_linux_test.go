@@ -65,3 +65,17 @@ func TestRestoreExclusionRefusesVolatileMaskFilesystems(t *testing.T) {
 		t.Fatal("unsupported or volatile mask filesystem was accepted")
 	}
 }
+
+func TestRestoreExclusionUsesKernelNamespaceIdentity(t *testing.T) {
+	namespace := unix.Stat_t{Dev: 4, Ino: 5, Ctim: unix.Timespec{Sec: 10}}
+	priorNamespace := restoreNamespaceStamp(namespace)
+	priorFile := restoreStamp(namespace)
+	namespace.Ctim.Sec++
+	if restoreNamespaceStamp(namespace) != priorNamespace || restoreStamp(namespace) == priorFile {
+		t.Fatal("ephemeral nsfs timestamps must not affect namespace identity or weaken file identity")
+	}
+	namespace.Ino++
+	if restoreNamespaceStamp(namespace) == priorNamespace {
+		t.Fatal("a different namespace inode must change the witness")
+	}
+}

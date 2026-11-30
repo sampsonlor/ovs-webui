@@ -26,7 +26,7 @@ func HoldPairedStartup(database string) (func(), error) {
 	if database != CanonicalManagerDatabase && database != CanonicalWebDatabase {
 		return func() {}, nil
 	}
-	root, err := openPairedStateRoot(0, "/", "var", "lib", "ovs-webui")
+	root, err := openCanonicalPairedStateRoot()
 	if errors.Is(err, unix.ENOENT) {
 		return func() {}, nil
 	}
@@ -35,6 +35,10 @@ func HoldPairedStartup(database string) (func(), error) {
 	}
 	defer unix.Close(root)
 	return holdPairedStartup(root, 0)
+}
+
+func openCanonicalPairedStateRoot() (int, error) {
+	return openPairedStateRoot(0, "/", "var", "lib", "ovs-webui")
 }
 
 // Pin the existing directory without following any symlink. The intermediate
