@@ -25409,7 +25409,190 @@
             }
           }
         },
-        "description": "Stages a reviewed Port VLAN Merge or Exact Restore on the current Candidate revision. Merge preserves omitted fields. Exact Restore requires explicit mode, tag and trunks and a current Port and member ID for every destination. Both require Candidate review and validation before any native write."
+        "description": "Stages a reviewed Port VLAN Merge or Exact Restore on the current Candidate revision. Merge preserves omitted fields. Exact Restore requires explicit mode, tag and trunks and a current Port and member ID for every destination. Cross-generation imports additionally require the reviewed destination Bridge and review revision from the migration target read. Both require Candidate review and validation before any native write."
+      }
+    },
+    "/configuration/vlan-migration-targets/{port_id}": {
+      "get": {
+        "operationId": "readVLANMigrationTarget",
+        "summary": "readVLANMigrationTarget",
+        "x-capability": "state.read",
+        "x-service-issue": 48,
+        "x-service-state": "implemented",
+        "x-resource-kind": "port",
+        "parameters": [
+          {
+            "name": "port_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authoritative representation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VLANMigrationTarget"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Reads the destination Bridge and sole Interface for an authorized cross-generation Port VLAN mapping. A system Interface requires a fresh independently observed Linux link. A review revision invalidates on destination or device observation changes."
       }
     },
     "/checkpoints/restore-to-candidate": {
@@ -44612,6 +44795,15 @@
                 },
                 "destination_member_id": {
                   "$ref": "#/components/schemas/Id"
+                },
+                "destination_bridge_id": {
+                  "$ref": "#/components/schemas/Id"
+                },
+                "destination_review_revision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
+                  "pattern": "^[a-f0-9]{64}$"
                 }
               },
               "required": [
@@ -44629,6 +44821,69 @@
           "document_base64",
           "expected_generation",
           "mappings"
+        ],
+        "additionalProperties": false
+      },
+      "VLANMigrationTarget": {
+        "type": "object",
+        "properties": {
+          "instance_generation": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "port_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "bridge_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "member_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "shape": {
+            "type": "string",
+            "enum": [
+              "standalone-system",
+              "standalone-internal"
+            ]
+          },
+          "bridge_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "member_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "ifindex": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "pci_address": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 12,
+            "pattern": "^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]$"
+          },
+          "review_revision": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "instance_generation",
+          "port_id",
+          "bridge_id",
+          "member_id",
+          "shape",
+          "bridge_name",
+          "member_name",
+          "ifindex",
+          "review_revision"
         ],
         "additionalProperties": false
       },

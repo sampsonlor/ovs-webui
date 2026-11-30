@@ -702,8 +702,15 @@ const vlanDocumentPayload = {...string(32768),pattern:'^[A-Za-z0-9+/]+={0,2}$'};
 s.VLANConfigurationExport = closed({document_base64:vlanDocumentPayload,sha256:{...string(64),pattern:'^[a-f0-9]{64}$'}});
 s.VLANConfigurationImportCommand = optionalFields(command({document_base64:vlanDocumentPayload,expected_generation:id,
  mode:choices('merge','exact-restore'),
- mappings:array(optionalFields(closed({source_id:id,destination_id:id,destination_member_id:id}),['destination_member_id']),8),
+ mappings:array(optionalFields(closed({source_id:id,destination_id:id,destination_member_id:id,
+  destination_bridge_id:id,destination_review_revision:{...string(64),pattern:'^[a-f0-9]{64}$'}}),
+  ['destination_member_id','destination_bridge_id','destination_review_revision']),8),
 }),['mode']);
+s.VLANMigrationTarget = optionalFields(closed({
+ instance_generation:id,port_id:id,bridge_id:id,member_id:id,shape:choices('standalone-system','standalone-internal'),
+ bridge_name:string(128),member_name:string(128),ifindex:integer(0,2147483647),
+ pci_address:{...string(12),pattern:'^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\\.[0-7]$'},review_revision:{...string(64),pattern:'^[a-f0-9]{64}$'},
+}),['pci_address']);
 s.VLANCheckpointRestoreCommand = command({checkpoint_id:id,checkpoint_sha256:{...string(64),pattern:'^[a-f0-9]{64}$'},
  expected_generation:id,mapping:closed({source_id:id,destination_id:id,destination_member_id:id}),
 });
@@ -831,10 +838,13 @@ add('/configuration/vlan-export','get','readVLANConfigurationExport','VLANConfig
 add('/configuration/vlan-imports','post','importVLANConfiguration','Candidate','configuration.import',48,{
  domain:'workspace',status:200,etag:true,body:'VLANConfigurationImportCommand',
 });
+add('/configuration/vlan-migration-targets/{port_id}','get','readVLANMigrationTarget','VLANMigrationTarget','state.read',48,{kind:'port'});
+api.paths['/configuration/vlan-migration-targets/{port_id}'].get['x-service-state'] = 'implemented';
+api.paths['/configuration/vlan-migration-targets/{port_id}'].get.description = 'Reads the destination Bridge and sole Interface for an authorized cross-generation Port VLAN mapping. A system Interface requires a fresh independently observed Linux link. A review revision invalidates on destination or device observation changes.';
 api.paths['/configuration/vlan-export'].get['x-service-state'] = 'implemented';
 api.paths['/configuration/vlan-export'].get.description = 'Exports deterministic JSON for up to eight currently authorized standalone managed Ports. The response includes the original bytes and SHA-256.';
 api.paths['/configuration/vlan-imports'].post['x-service-state'] = 'implemented';
-api.paths['/configuration/vlan-imports'].post.description = 'Stages a reviewed Port VLAN Merge or Exact Restore on the current Candidate revision. Merge preserves omitted fields. Exact Restore requires explicit mode, tag and trunks and a current Port and member ID for every destination. Both require Candidate review and validation before any native write.';
+api.paths['/configuration/vlan-imports'].post.description = 'Stages a reviewed Port VLAN Merge or Exact Restore on the current Candidate revision. Merge preserves omitted fields. Exact Restore requires explicit mode, tag and trunks and a current Port and member ID for every destination. Cross-generation imports additionally require the reviewed destination Bridge and review revision from the migration target read. Both require Candidate review and validation before any native write.';
 add('/checkpoints/restore-to-candidate','post','restoreVLANCheckpointToCandidate','Candidate','configuration.import',48,{
  domain:'workspace',status:200,etag:true,body:'VLANCheckpointRestoreCommand',
 });
@@ -939,7 +949,7 @@ export const pagePaths = {
  'OP-04':['/jobs'], 'OP-05':['/jobs/{job_id}','/jobs/{job_id}/cancellations'], 'OP-06':['/audit'], 'OP-07':['/support-bundles','/support-bundles/{job_id}','/support-bundles/{job_id}/parts','/artifacts/{artifact_id}'],
  'CH-01':['/workspace','/candidate'], 'CH-02':['/validations','/validations/{validation_id}'], 'CH-03':['/transactions','/transactions/{transaction_id}','/transactions/{transaction_id}/decisions'],
  'CH-04':['/drift','/candidate'], 'CH-05':['/checkpoints'], 'AD-01':['/capabilities'], 'AD-02':['/management-network','/candidate'], 'AD-03':['/ovs-lifecycle/evidence','/ovs-lifecycle','/ovs-lifecycle/commands'],
- 'AD-04':['/backups','/restores'], 'AD-05':['/configuration/exports','/configuration/imports','/configuration/vlan-export','/configuration/vlan-imports','/artifacts'], 'AD-06':['/users','/roles','/session'], 'AD-07':['/aaa'], 'AD-08':['/tokens'], 'AD-09':['/certificates'],
+ 'AD-04':['/backups','/restores'], 'AD-05':['/configuration/exports','/configuration/imports','/configuration/vlan-export','/configuration/vlan-imports','/configuration/vlan-migration-targets/{port_id}','/artifacts'], 'AD-06':['/users','/roles','/session'], 'AD-07':['/aaa'], 'AD-08':['/tokens'], 'AD-09':['/certificates'],
  'AD-10':['/settings'], 'AD-11':['/runtime','/health'], 'AD-12':['/about','/contract','/openapi.json'],
 };
 export const scopePaths = {

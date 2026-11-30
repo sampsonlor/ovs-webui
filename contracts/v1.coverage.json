@@ -1405,6 +1405,7 @@
         "/configuration/imports",
         "/configuration/vlan-export",
         "/configuration/vlan-imports",
+        "/configuration/vlan-migration-targets/{port_id}",
         "/artifacts"
       ],
       "operations": [
@@ -1412,6 +1413,7 @@
         "importConfiguration",
         "readVLANConfigurationExport",
         "importVLANConfiguration",
+        "readVLANMigrationTarget",
         "uploadArtifactPart"
       ],
       "status": "transport-contract; service acceptance remains with linked engineering issue"

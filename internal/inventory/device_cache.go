@@ -42,6 +42,7 @@ type deviceTarget struct {
 // Service.mu guards the cache and the OVS view used for its bindings. Only the
 // manager's observation worker calls the provider, outside that lock.
 type deviceCache struct {
+	session      string
 	observer     DeviceObserver
 	sampling     bool
 	epoch        uint64

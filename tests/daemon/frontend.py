@@ -117,6 +117,7 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                        ('browser-internal-port', 'NetworkAdmin'), ('browser-internal-delete', 'NetworkAdmin'),
                        ('browser-capture', 'NetworkAdmin'), ('browser-vlan-transfer', 'NetworkAdmin'),
                        ('browser-vlan-restore', 'NetworkAdmin'), ('browser-vlan-rollback', 'NetworkAdmin'),
+                       ('browser-vlan-migration', 'NetworkAdmin'),
                        ('browser-vlan-checkpoint', 'NetworkAdmin'),
                        ('browser-lifecycle', 'InterfaceObserver'), ('browser-lifecycle-state-only', 'SpanningTreeDenied')]:
         secret = 'synthetic-browser-' + secrets.token_hex(16)
@@ -179,6 +180,9 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
     run('ip', 'link', 'set', qos_port, 'up')
     run('ip', 'link', 'set', qos_peer, 'up')
     vsctl('add-br', qos_bridge, '--', 'set', 'Bridge', qos_bridge, 'datapath_type=system', '--', 'add-port', qos_bridge, qos_port)
+    # Reuse the isolated no-IP veth as a real Linux destination for assisted
+    # cross-generation VLAN review and compensating Safe Apply.
+    vsctl('set', 'Port', qos_port, 'vlan_mode=access', 'tag=10', 'external_ids:transfer-opaque=preserve')
     vsctl('--', '--id=@queue', 'create', 'Queue', 'other_config:min-rate=1000000', 'other_config:max-rate=3000000',
           'other_config:fixture-opaque=keep', '--', '--id=@qos', 'create', 'QoS', 'type=linux-hfsc',
           'other_config:max-rate=8000000', 'other_config:fixture-opaque=keep', 'queues:7=@queue',
@@ -270,7 +274,7 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
     # Reuse the existing isolation Port as the checkpoint destination so the
     # shared topology remains complete for the native tunnel creation review.
     vlan_id = vlan_transfer['management_id']
-    vlan_ids = vlan_id + ',' + isolation['management_id']
+    vlan_ids = ','.join([vlan_id, isolation['management_id'], qos_port_for_edit['management_id']])
     if '--local-vlan-ports=' in fixture_unit:
         fixture_unit = fixture_unit.replace('--local-vlan-ports=', '--local-vlan-ports=' + vlan_ids + ',', 1)
     else:
@@ -296,6 +300,7 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                 'qosCreateName': qos_create_name,
                 'telemetryWrite': {'id': telemetry_id, 'bridge': telemetry_bridge},
                 'lldp': lldp, 'captureTarget': capture_target, 'vlanTransfer': {'id': vlan_id, 'port': vlan_port},
+                'vlanMigrationSystem': {'id': qos_port_for_edit['management_id'], 'port': qos_port},
                 'checkpointDestination': {'id': isolation['management_id'], 'port': isolation['name']},
                 'lifecycleReview': {'generation': generation, 'targetVersion': plan['to']['version']}}
     path = fixture / 'browser-private.json'

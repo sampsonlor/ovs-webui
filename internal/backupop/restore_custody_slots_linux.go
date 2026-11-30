@@ -123,11 +123,16 @@ func (s custodySlot) directoryState(root int, web restoreOwner) (unix.Stat_t, er
 }
 
 func (s custodySlot) filesUnchanged() bool {
+	name := string(s.kind) + ".db"
+	return s.guardUnchanged() && s.imageMatches(name, s.image, s.imageState, false)
+}
+
+func (s custodySlot) guardUnchanged() bool {
 	var held, linked unix.Stat_t
 	name := string(s.kind) + ".db"
 	return unix.Fstat(int(s.guard.Fd()), &held) == nil && sameInstallImage(held, s.guardState, false) &&
 		unix.Fstatat(int(s.directory.Fd()), name+".lock", &linked, unix.AT_SYMLINK_NOFOLLOW) == nil &&
-		sameInstallImage(held, linked, false) && s.imageMatches(name, s.image, s.imageState, false)
+		sameInstallImage(held, linked, false) && unix.Flock(int(s.guard.Fd()), unix.LOCK_EX|unix.LOCK_NB) == nil
 }
 
 func (s custodySlot) inspect(root int, web restoreOwner) (custodySlotEvidence, bool, error) {
@@ -159,35 +164,49 @@ func (s custodySlot) inspect(root int, web restoreOwner) (custodySlotEvidence, b
 }
 
 func inspectCustodyLayout(root *os.File, manager, web *custodySlot, owner restoreOwner) (string, bool, error) {
+	layout, held, err := observeCustodyLayout(root, manager, web, owner)
+	if err != nil {
+		return "", false, err
+	}
+	digest, err := layout.digest()
+	return digest, held, err
+}
+
+type custodyLayout struct {
+	Root    custodyObject       `json:"root"`
+	Manager custodySlotEvidence `json:"manager"`
+	Web     custodySlotEvidence `json:"web"`
+}
+
+func observeCustodyLayout(root *os.File, manager, web *custodySlot, owner restoreOwner) (custodyLayout, bool, error) {
 	var state unix.Stat_t
 	fd := int(root.Fd())
 	if unix.Fstat(fd, &state) != nil || state.Uid != 0 || state.Mode&unix.S_IFMT != unix.S_IFDIR ||
 		state.Mode&0022 != 0 || !pairedStateLockable(state.Mode) {
-		return "", false, repository.ErrUnavailable
+		return custodyLayout{}, false, repository.ErrUnavailable
 	}
 	parent, err := inspectCustodyObject(root, state)
 	if err != nil {
-		return "", false, err
+		return custodyLayout{}, false, err
 	}
 	first, _, err := manager.inspect(fd, owner)
 	if err != nil {
-		return "", false, err
+		return custodyLayout{}, false, err
 	}
 	second, held, err := web.inspect(fd, owner)
 	if err != nil {
-		return "", false, err
+		return custodyLayout{}, false, err
 	}
-	layout := struct {
-		Root    custodyObject       `json:"root"`
-		Manager custodySlotEvidence `json:"manager"`
-		Web     custodySlotEvidence `json:"web"`
-	}{parent, first, second}
+	return custodyLayout{parent, first, second}, held, nil
+}
+
+func (layout custodyLayout) digest() (string, error) {
 	wire, err := json.Marshal(layout)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	sum := sha256.Sum256(wire)
-	return hex.EncodeToString(sum[:]), held, nil
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func inspectCustodyObject(file *os.File, expected unix.Stat_t) (custodyObject, error) {

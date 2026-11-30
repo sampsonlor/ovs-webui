@@ -111,15 +111,64 @@ func Classify(old domain.Decision, e domain.Evidence, restored bool) (string, st
 	return "reconciliation-required", "identity-evidence-insufficient"
 }
 func (r *Registry) Reconcile(ctx context.Context, o domain.Observation) (domain.Decision, error) {
-	return r.reconcile(ctx, o, "", "")
+	return r.reconcile(ctx, o, "", "", false)
 }
 func (r *Registry) Accept(ctx context.Context, o domain.Observation, digest, reason string) (domain.Decision, error) {
-	if len(reason) < 8 || len(reason) > 512 || strings.ContainsAny(reason, "\r\n") || len(digest) != 64 {
+	if !validAcceptance(digest, reason) {
 		return domain.Decision{}, apitypes.Fail(422, "INVALID_RECONCILIATION")
 	}
-	return r.reconcile(ctx, o, digest, reason)
+	return r.reconcile(ctx, o, digest, reason, false)
 }
-func (r *Registry) reconcile(ctx context.Context, o domain.Observation, accepted, reason string) (domain.Decision, error) {
+
+type RestoreReview struct {
+	Prior domain.Decision
+	epoch string
+}
+
+func readRestoreReview(ctx context.Context, q rowQuery, prior domain.Decision) (RestoreReview, error) {
+	if prior.State != "reconciliation-required" || prior.Reason != "management-restore" || !apitypes.ManagementID(prior.Generation) {
+		return RestoreReview{}, apitypes.Fail(409, "MANAGEMENT_RESTORE_REVIEW_NOT_PENDING")
+	}
+	review := RestoreReview{Prior: prior}
+	err := q.QueryRowContext(ctx, "SELECT epoch FROM auth_state WHERE singleton=1").Scan(&review.epoch)
+	if err != nil || !apitypes.ManagementID(review.epoch) {
+		return RestoreReview{}, repository.ErrUnavailable
+	}
+	return review, nil
+}
+
+func (r *Registry) ReviewRestored(ctx context.Context) (review RestoreReview, err error) {
+	err = r.store.Read(ctx, func(ctx context.Context, c *sql.Conn) error {
+		prior, _, e := previous(ctx, c)
+		if e != nil {
+			return e
+		}
+		review, e = readRestoreReview(ctx, c, prior)
+		return e
+	})
+	return
+}
+
+// Digest binds the native database evidence to this restored Manager generation
+// and the authentication epoch rotated when its backup was prepared.
+func (review RestoreReview) Digest(o domain.Observation) string {
+	return domain.Digest(struct{ Generation, Epoch, Evidence string }{
+		review.Prior.Generation, review.epoch, domain.EvidenceDigest(o.Evidence),
+	})
+}
+
+func (r *Registry) AcceptRestored(ctx context.Context, o domain.Observation, digest, reason string) (domain.Decision, error) {
+	if !validAcceptance(digest, reason) {
+		return domain.Decision{}, apitypes.Fail(422, "INVALID_RECONCILIATION")
+	}
+	return r.reconcile(ctx, o, digest, reason, true)
+}
+
+func validAcceptance(digest, reason string) bool {
+	return len(reason) >= 8 && len(reason) <= 512 && !strings.ContainsAny(reason, "\r\n") && len(digest) == 64
+}
+
+func (r *Registry) reconcile(ctx context.Context, o domain.Observation, accepted, reason string, fromRestore bool) (domain.Decision, error) {
 	var out domain.Decision
 	err := r.store.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		old, restored, err := previous(ctx, tx)
@@ -128,7 +177,15 @@ func (r *Registry) reconcile(ctx context.Context, o domain.Observation, accepted
 		}
 		state, why := Classify(old, o.Evidence, restored)
 		if accepted != "" {
-			if old.State != "reconciliation-required" || old.PendingDigest != accepted || domain.EvidenceDigest(o.Evidence) != accepted {
+			matches := old.PendingDigest == accepted && domain.EvidenceDigest(o.Evidence) == accepted
+			if fromRestore {
+				review, err := readRestoreReview(ctx, tx, old)
+				if err != nil {
+					return err
+				}
+				matches = review.Digest(o) == accepted
+			}
+			if old.State != "reconciliation-required" || !matches {
 				return apitypes.Fail(409, "RECONCILIATION_EVIDENCE_CHANGED")
 			}
 			state, why = "new", "explicit-reconciliation"

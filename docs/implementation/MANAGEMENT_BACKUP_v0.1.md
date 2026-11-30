@@ -83,13 +83,11 @@ private keys and records no decryption result.
    any TLS trial. Record owner results in a separate durable checkpoint under
    trusted root control. SQLite rows or caller-provided success flags alone
    cannot establish which owner performed the action.
-4. Hold the canonical database process guards across both replacements and
-   keep the management daemons stopped. A future installer needs a durable
-   journal with the before-images, prepared identities and recovery phase for
-   each owner slot. Separate stores may span filesystems. Recover interrupted
-   replacements before starting either daemon. Verify post-install security
-   and bind `--reconcile-ovsdb` to separately reviewed current OVS identity
-   evidence before enabling managed writes.
+4. Keep both services stopped and persistently masked. Review and install the
+   prepared pair, then use a new observation of the running OVSDB to confirm a
+   fresh generation before bringing management back online. Review the
+   destination physical connections and the recovery path before staging any
+   cross-hardware configuration changes.
 
 Both normal daemon entry points take a shared startup lease on the existing
 root-owned `/var/lib/ovs-webui` directory for the canonical database paths. The
@@ -100,14 +98,11 @@ directory before either replacement. Keep the directory inode and access mode
 fixed until both services are stopped and installation is complete. After a
 crash, a remaining journal blocks both services even after the kernel releases
 the process locks. Daemons check journal metadata and never open its contents.
-The installer must verify both installed stores and their security postconditions,
-publish a durable terminal receipt, and synchronize removal of the pending
-journal before releasing the exclusive lease. The startup lease does not create
-the state directory or the journal. Custom database paths and a canonical common
-directory with search-only access remain outside the in-place installation
-scope. Enabling in-place installation requires the shared directory to be
-readable and searchable by both owners, both daemon binaries to include the
-startup gate, and all offline owner commands to remain stopped during recovery.
+The installer verifies both digests and the owner layout, then publishes a
+durable terminal receipt and clears the pending marker while holding the
+exclusive lease. Use the packaged paths, a shared state directory both owners
+can read and traverse, and local ext4. Both daemon binaries must include the
+startup gate. Pause other offline maintenance for the duration of recovery.
 
 ### Check service isolation before in-place recovery
 
@@ -170,10 +165,8 @@ calls can report the terminal receipt for the same ID. A conflicting layout
 or active database descriptor stops the operation for review. Keep the
 original ID when an interruption leaves the outcome uncertain.
 
-This command covers directory ownership and verification of the closed
-database pair. Installing a prepared pair and reconciling the OVS instance
-are separate steps. The tested packaged target is Ubuntu 24.04 on amd64 and
-arm64.
+Use the same operation ID for the install review while custody is held.
+The packaged target is Ubuntu 24.04 on amd64 and arm64.
 
 ## Prepare a fresh offline destination
 
@@ -199,12 +192,11 @@ publishes `restore-ready-<stage-id>` once without replacing any path. The
 manager and web directories have mode `0700` and retain their separate owners.
 The root-only manifest records database and executable digests, never keys.
 
-The result is `offline-prepared` and still requires reviewed OVS reconciliation.
-Installing over existing state, selecting a new runtime location, and starting
-services remain separate operator actions. A failed or uncertain owner step
-never publishes working data. A post-publish durability failure returns the
-stage ID with an uncertain result. Verify the exact published destination using
-the command below. An abruptly interrupted coordinator can leave an unpublished
+The result is `offline-prepared`. Use the published stage for installation and
+review the current OVS database before starting management services. A failed
+owner step leaves the stage unpublished. A post-publish durability failure
+returns the stage ID with an uncertain result. Verify the exact stage using the
+command below. An interrupted coordinator can leave an unpublished
 `.preparing-*` directory under the dedicated root for offline cleanup.
 
 ### Verify publication after an interrupted report
@@ -243,6 +235,66 @@ the restored managed certificate, rejects the old browser cookie and accepts
 a fresh login. The fixture re-verifies the published pair and sealed stage
 after shutdown. The original databases and OVS configuration stay in place.
 
+## Install the reviewed pair in place
+
+After preparing the fresh copy and holding custody, review the exact two
+before-images and the two prepared images. The before-images allow rollback
+until the installer returns a terminal result. Retain a separately sealed
+backup for any later recovery.
+
+```sh
+/usr/libexec/ovs-mgrd --offline-restore-install review \
+  --restore-custody-id "$restore_id" --verify-fresh-restore-stage "$stage_id" \
+  --restore-stage-root "$stage_root" --restore-destination-root "$destination_root" \
+  --restore-manager-sha256 "$manager_sha256" --restore-web-sha256 "$web_sha256"
+```
+
+Keep the returned `review_sha256` with the operation ID. Review the source
+backup, the original and candidate digests, the key availability and the
+planned OVS reconciliation before approving installation.
+
+```sh
+/usr/libexec/ovs-mgrd --offline-restore-install install \
+  --restore-custody-id "$restore_id" --restore-install-review-sha256 "$review_sha256"
+```
+
+After install review, use the install command's `verify` with the same
+arguments to recover the current or terminal status. Repeat `install` to complete the reviewed
+pair, or use `abort` to restore the exact before-images while the operation
+is pending. Once an abort decision is durable, finish with `abort`.
+An interrupted command may already have exchanged one database. Keep both
+services persistently masked, retain the original ID and digest, and use the
+reported state to continue. `advance` performs one journal-selected step
+when single-step supervision is needed. An `installed` receipt confirms the
+reviewed install completed. Later reconciliation legitimately changes the
+installed Manager image. The transaction's root-only directory retains the
+displaced originals after installation, or the candidate images after abort.
+An interrupted review can leave a private `.restore-install-preparing-*`
+directory for offline cleanup.
+
+## Reconcile the restored Manager with current OVSDB
+
+Keep both management services stopped and persistently masked. Run the
+read-only OVSDB review against the running database. For a host that sets a
+different local OVSDB endpoint, pass its reviewed `--ovsdb-socket` and
+`--ovsdb-file` to both commands. The file must resolve directly to the regular
+database used by the local root OVSDB server.
+
+```sh
+/usr/libexec/ovs-mgrd --review-offline-restore-ovsdb
+/usr/libexec/ovs-mgrd --accept-offline-restore-ovsdb "$ovs_review_sha256" \
+  --reconciliation-reason "$review_reason"
+```
+
+Check the reported old generation and current OVS root and schema. The review
+digest includes the current database file witness and the rotated Manager
+authentication epoch. Acceptance requires current matching evidence and
+creates a new management generation, retiring earlier object bindings. An
+evidence mismatch requires another review. The command reads OVSDB and writes
+the Manager registry and audit only. After a `reconciled` result, restore the
+intended service activation settings, check current inventory and forwarding,
+and sign in again.
+
 ## Transfer managed Port VLAN settings
 
 Configuration Transfer exports selected standalone system and internal Ports
@@ -253,13 +305,18 @@ VLAN mode, tag and trunk set. The supported modes are `access`, `trunk`,
 value. An empty trunk set retains its native OVS meaning for the selected mode.
 
 Merge preserves fields omitted from a document. Across generations, explicitly
-select each current destination Port and review its sole Interface member. A
-missing or changed member blocks staging. Exact Restore requires all three
-fields for every source and a reviewed current destination Port and member ID
-for each mapping, including within the same generation. A changed member,
-different Port shape, native default mode, or unrepresentable before-image
-blocks Exact Restore. Customer VLAN tags, QinQ, bridge/local ports, bonds,
-topology, host settings and secrets are outside this transfer scope.
+select each current destination Port and inspect the reviewed Bridge, Port and
+Interface. A system Interface also requires a fresh Linux link observation.
+The review displays its interface index and its PCI address when observed.
+After checking the destination cabling and topology, confirm the mapping in
+the transfer form. The review is tied to the destination binding, boot and
+device evidence. A changed or unproven binding requires another review.
+
+Exact Restore requires all three fields for every source and a reviewed
+current destination Port and member ID for each mapping, including within the
+same generation. A changed member, different Port shape, native default mode,
+or unrepresentable before-image blocks Exact Restore. The transfer scope is
+standalone system and internal Port VLAN configuration.
 
 Both modes stage the same field-level intents in the current Candidate. Review
 the Diff and run Validation before using the normal authorized apply flow. The

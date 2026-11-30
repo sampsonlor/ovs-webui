@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sampsonlor/ovs-webui/internal/inventory"
@@ -172,8 +173,12 @@ func collect(ctx context.Context, sys string, req inventory.DeviceRequest) inven
 	if err != nil || !os.SameFile(before, after) || last.Availability != "known" || last.Value != index.Value {
 		return unavailable("LINUX_DEVICE_CHANGED")
 	}
+	var linkIdentity string
+	if state, ok := pinned.Sys().(*syscall.Stat_t); ok && state.Ino != 0 {
+		linkIdentity = inventory.Digest([]uint64{uint64(state.Dev), state.Ino})
+	}
 	return inventory.DeviceSample{
-		Availability: "known", ObservedAt: time.Now(), IfIndex: req.IfIndex, Fields: fields, Hardware: roles,
+		Availability: "known", ObservedAt: time.Now(), IfIndex: req.IfIndex, Fields: fields, Hardware: roles, LinkIdentity: linkIdentity,
 	}
 }
 

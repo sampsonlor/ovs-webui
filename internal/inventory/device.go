@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/sampsonlor/ovs-webui/internal/repository"
 )
 
 // DeviceRequest is constructed only from the current native Interface row.
@@ -33,6 +35,9 @@ type DeviceSample struct {
 	IfIndex      int
 	Fields       map[string]DeviceField
 	Hardware     *DeviceHardwareObservation
+	// Private identifier of the pinned sysfs device object. The current boot
+	// and native association are bound separately before it can admit a review.
+	LinkIdentity string
 }
 type DeviceObserver interface {
 	Observe(context.Context, DeviceRequest) DeviceSample
@@ -42,6 +47,7 @@ func (s *Service) SetDeviceObserver(p DeviceObserver) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.devices.observer = p
+	s.devices.session = repository.NewID()
 	s.devices.invalidate()
 }
 

@@ -65,6 +65,9 @@ func comparison(i StoredIntent, s Snapshot) (Port, string) {
 	if i.Schema != s.Schema {
 		return p, "SCHEMA_CHANGED"
 	}
+	if !matchesVLANMigration(i.VLANMigration, p.VLANMigration) {
+		return p, "CONFIG_MIGRATION_TARGET_CHANGED"
+	}
 	if IsBondOperation(i.Operation) && !slices.Equal(i.BondMembers, p.Members) {
 		return p, "BOND_MEMBER_BINDINGS_CHANGED"
 	}
@@ -424,6 +427,10 @@ func Prepare(e Envelope, cmd Command, s Snapshot) (Envelope, error) {
 			if !ok || p.Binding != in.Object {
 				return e, apitypes.Fail(409, "OBJECT_BINDING_CHANGED")
 			}
+			if in.VLANMigration != nil && (in.Operation != "port.vlan.set" || in.VLANMigration.Revision == "" ||
+				!matchesVLANMigration(in.VLANMigration, p.VLANMigration)) {
+				return e, apitypes.Fail(409, "CONFIG_MIGRATION_TARGET_CHANGED")
+			}
 			if in.Operation == "port.vlan.set" && !p.Known || IsBondOperation(in.Operation) && !p.BondKnown {
 				return e, apitypes.Fail(409, "NATIVE_CONFIGURATION_UNKNOWN")
 			}
@@ -474,6 +481,10 @@ func Prepare(e Envelope, cmd Command, s Snapshot) (Envelope, error) {
 				c.Intents[index].Bond = desired
 			} else {
 				i := StoredIntent{ID: in.ID, Operation: in.Operation, Object: in.Object, Value: normalize(in.Value), Bond: desired, Schema: s.Schema}
+				if in.VLANMigration != nil {
+					review := *in.VLANMigration
+					i.VLANMigration = &review
+				}
 				currentOriginal(&i, p)
 				c.Intents = append(c.Intents, i)
 			}
@@ -550,6 +561,9 @@ func Prepare(e Envelope, cmd Command, s Snapshot) (Envelope, error) {
 				return e, apitypes.Fail(409, "CREATION_RESTAGE_REQUIRED")
 			}
 			p, reason := comparison(i, s)
+			if i.VLANMigration != nil && reason != "" && resolutions[i.ID] != "keep-current" {
+				return e, apitypes.Fail(409, "CONFIG_MIGRATION_RESTAGE_REQUIRED")
+			}
 			if reason == "GENERATION_RECONCILIATION_REQUIRED" || reason == "OBJECT_BINDING_CHANGED" || reason == "NATIVE_CONFIGURATION_UNKNOWN" || reason == "SCHEMA_CHANGED" || reason == "BOND_MEMBER_BINDINGS_CHANGED" {
 				return e, apitypes.Fail(409, reason)
 			}

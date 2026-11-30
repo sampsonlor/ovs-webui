@@ -67,14 +67,12 @@ func run() int {
 		return 2
 	}
 	syscall.Umask(0077)
-	if actions == 0 {
-		release, err := backupop.HoldPairedStartup(*database)
-		if err != nil {
-			logger.Error("paired_restore_startup_blocked", "code", err.Error())
-			return 1
-		}
-		defer release()
+	release, err := backupop.HoldPairedStartup(*database)
+	if err != nil {
+		logger.Error("paired_restore_startup_blocked", "code", err.Error())
+		return 1
 	}
+	defer release()
 	if *backupComponent {
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()

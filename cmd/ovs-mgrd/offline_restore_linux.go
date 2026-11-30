@@ -20,6 +20,8 @@ const (
 	checkRestoreIsolationFlag = "check-offline-restore-isolation"
 	restoreCustodyFlag        = "offline-restore-custody"
 	restoreCustodyIDFlag      = "restore-custody-id"
+	restoreInstallFlag        = "offline-restore-install"
+	restoreInstallReviewFlag  = "restore-install-review-sha256"
 	stageRestoreFlag          = "stage-offline-restore-pair"
 	verifyRestoreFlag         = "verify-offline-restore-stage"
 	restoreRootFlag           = "restore-stage-root"
@@ -32,6 +34,7 @@ type offlineRestoreFlags struct {
 	flags                          *flag.FlagSet
 	checkIsolation                 bool
 	custodyAction, custodyID       string
+	installAction, installReview   string
 	backupID, stageID, stagingRoot string
 	prepareID, verifyFreshID       string
 	fresh                          backupop.FreshRestoreRequest
@@ -41,6 +44,7 @@ type offlineRestoreCommand struct {
 	checkIsolation       bool
 	custodyAction        string
 	custodyID            string
+	install              *backupop.RestoreInstallRequest
 	backupID, backupRoot string
 	stageID, stagingRoot string
 	fresh                *backupop.FreshRestoreRequest
@@ -52,6 +56,8 @@ func registerOfflineRestoreFlags(flags *flag.FlagSet) *offlineRestoreFlags {
 	flags.BoolVar(&o.checkIsolation, checkRestoreIsolationFlag, false, "Check persistent service exclusion and the canonical offline restore gate")
 	flags.StringVar(&o.custodyAction, restoreCustodyFlag, "", "Hold, verify, or release custody of the offline packaged Web state directory")
 	flags.StringVar(&o.custodyID, restoreCustodyIDFlag, "", "Exact offline directory custody operation UUID")
+	flags.StringVar(&o.installAction, restoreInstallFlag, "", "Review, advance, install, abort, or verify the offline prepared pair")
+	flags.StringVar(&o.installReview, restoreInstallReviewFlag, "", "Reviewed SHA-256 of the durable exact installation plan")
 	flags.StringVar(&o.backupID, stageRestoreFlag, "", "Copy an exact backup pair into a private offline restore stage")
 	flags.StringVar(&o.stageID, verifyRestoreFlag, "", "Verify an exact sealed offline restore stage")
 	flags.StringVar(&o.stagingRoot, restoreRootFlag, "", "Existing root-owned private directory for sealed restore stages")
@@ -71,13 +77,15 @@ func registerOfflineRestoreFlags(flags *flag.FlagSet) *offlineRestoreFlags {
 }
 
 func (o *offlineRestoreFlags) command(backupRoot string) (offlineRestoreCommand, bool, error) {
-	var checkIsolation, custody, stage, verify, prepare, verifyFresh, stagingRoot, sourceRoot, extra, targetOptions, preparationOptions bool
+	var checkIsolation, custody, install, stage, verify, prepare, verifyFresh, stagingRoot, sourceRoot, extra, targetOptions, preparationOptions bool
 	o.flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case checkRestoreIsolationFlag:
 			checkIsolation = true
 		case restoreCustodyFlag, restoreCustodyIDFlag:
 			custody = true
+		case restoreInstallFlag, restoreInstallReviewFlag:
+			install = true
 		case stageRestoreFlag:
 			stage = true
 		case verifyRestoreFlag:
@@ -100,6 +108,21 @@ func (o *offlineRestoreFlags) command(backupRoot string) (offlineRestoreCommand,
 			extra = true
 		}
 	})
+	if install {
+		request := backupop.RestoreInstallRequest{ID: o.custodyID, Action: o.installAction, ReviewSHA256: o.installReview}
+		want := 3
+		if o.installAction == backupop.RestoreInstallReview {
+			want = 7
+			request.Prepared = &backupop.VerifyFreshRestoreRequest{
+				StageRoot: o.stagingRoot, StageID: o.verifyFreshID, DestinationRoot: o.fresh.DestinationRoot,
+				ManagerExecutableSHA256: o.fresh.ManagerExecutableSHA256, WebExecutableSHA256: o.fresh.WebExecutableSHA256,
+			}
+		}
+		if o.flags.NFlag() != want || o.flags.NArg() != 0 || !backupop.ValidRestoreInstallRequest(request) {
+			return offlineRestoreCommand{}, true, repository.ErrInvalid
+		}
+		return offlineRestoreCommand{install: &request}, true, nil
+	}
 	if custody {
 		if o.flags.NFlag() != 2 || o.flags.NArg() != 0 ||
 			!backupop.ValidRestoreCustodyAction(o.custodyAction) || !apitypes.ManagementID(o.custodyID) {
@@ -154,6 +177,10 @@ func absoluteMaintenanceRoot(path string) bool {
 }
 
 func runOfflineRestore(ctx context.Context, logger *slog.Logger, output io.Writer, command offlineRestoreCommand) int {
+	if command.install != nil {
+		report, err := backupop.RunOfflineRestoreInstall(ctx, *command.install)
+		return reportOfflineRestoreInstall(logger, output, report, err)
+	}
 	if command.custodyAction != "" {
 		report, err := backupop.RunOfflineRestoreCustody(ctx, command.custodyAction, command.custodyID)
 		return reportOfflineRestoreCustody(logger, output, report, err)
@@ -191,6 +218,32 @@ func runOfflineRestore(ctx context.Context, logger *slog.Logger, output io.Write
 		result, err = sqlite.VerifyStagedRestorePair(ctx, command.stagingRoot, command.stageID)
 	}
 	return reportOfflineRestore(logger, output, result, err)
+}
+
+func reportOfflineRestoreInstall(logger *slog.Logger, output io.Writer, report backupop.RestoreInstallReport, err error) int {
+	if err != nil {
+		var check *runtimecontrol.RestoreIsolationError
+		code, scope := "RESTORE_INSTALL_UNAVAILABLE", "install"
+		switch {
+		case errors.As(err, &check):
+			code, scope = check.Error(), check.Scope
+		case errors.Is(err, repository.ErrConflict):
+			code = "RESTORE_INSTALL_CONFLICT"
+		case errors.Is(err, repository.ErrNotFound):
+			code = "RESTORE_INSTALL_NOT_FOUND"
+		case errors.Is(err, repository.ErrCanceled):
+			code = "RESTORE_INSTALL_CANCELED"
+		case errors.Is(err, repository.ErrCommitUnknown):
+			code = "STORAGE_COMMIT_UNKNOWN"
+		}
+		logger.Error("restore_install_failed", "code", code, "scope", scope)
+		return 1
+	}
+	if err := json.NewEncoder(output).Encode(report); err != nil {
+		logger.Error("restore_install_failed", "code", "RESTORE_INSTALL_REPORT_UNAVAILABLE")
+		return 1
+	}
+	return 0
 }
 
 func reportOfflineRestoreCustody(logger *slog.Logger, output io.Writer, report backupop.RestoreCustodyReport, err error) int {

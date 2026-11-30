@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import type { VLANConfigurationExport } from '../../clients/typescript/public-v1.generated';
+  import type { VLANConfigurationExport, VLANMigrationTarget } from '../../clients/typescript/public-v1.generated';
   import { saveVerifiedArtifact } from './artifact-download';
   import Link from './Link.svelte';
   import LoadNotice from './LoadNotice.svelte';
   import { controller, errorText, navigate, refPath, type Model } from './model';
   import {
     canExportVlans, canStageVlans, currentVlanTransferInventory, hasExactVlanFields, readVlanTransferFile, verifyVlanExport,
-    vlanExportURL, vlanTransferError, vlanTransferMappings, vlanTransferMaxBytes, vlanTransferMaxPorts,
+    vlanExportURL, vlanMigrationTargetPath, vlanTransferError, vlanTransferMappings, vlanTransferMaxBytes, vlanTransferMaxPorts,
     vlanTransferQuery, vlanTransferRoute, vlanTransferTarget, vlanTransferURL,
     type LoadedVlanTransfer, type TransferTarget, type VlanTransferMode,
   } from './vlan-transfer';
@@ -16,6 +16,9 @@
   let filter = $state('');
   let exported = $state<Record<string, TransferTarget>>({});
   let destinations = $state<Record<string, TransferTarget>>({});
+  let migrationReviews = $state<Record<string, VLANMigrationTarget>>({});
+  let migrationErrors = $state<Record<string, string>>({});
+  let migrationReads = $state<Record<string, number>>({});
   let source = $state<LoadedVlanTransfer | null>(null);
   let filename = $state('');
   let remap = $state(false);
@@ -29,6 +32,7 @@
   let previousSession = '';
   let previousQuery: string | undefined;
   let fileSequence = 0;
+  let reviewSequence = 0;
   let mounted = true;
   onDestroy(() => (mounted = false));
 
@@ -46,7 +50,7 @@
   const sameGeneration = $derived(!!source && source.document.instance_generation === generation);
   const exact = $derived(mode === 'exact-restore');
   const manual = $derived(exact || !sameGeneration || remap);
-  const mappings = $derived(source && inventory ? vlanTransferMappings(source.document, generation, manual, destinations, mode) : null);
+  const mappings = $derived(source && inventory ? vlanTransferMappings(source.document, generation, manual, destinations, mode, migrationReviews) : null);
   const reviewKey = $derived(candidate && mappings ? `${candidate.revision}|${generation}|${mode}|${JSON.stringify(mappings)}` : '');
   const blocked = $derived(model.busy || !!model.pending);
 
@@ -60,6 +64,7 @@
     if (previousGeneration && previousGeneration !== generation) {
       exported = {};
       destinations = {};
+      resetMigrationReviews();
       reviewed = '';
     }
     previousGeneration = generation;
@@ -74,6 +79,7 @@
       filename = '';
       exported = {};
       destinations = {};
+      resetMigrationReviews();
       reviewed = '';
       remap = false;
       mode = 'merge';
@@ -131,6 +137,7 @@
     source = null;
     filename = '';
     destinations = {};
+    resetMigrationReviews();
     remap = false;
     reviewed = '';
     importError = '';
@@ -158,12 +165,49 @@
     const target = targets.find((port) => port.id === targetID);
     if (target) destinations[sourceID] = target;
     else delete destinations[sourceID];
+    delete migrationReviews[sourceID];
+    delete migrationErrors[sourceID];
+    delete migrationReads[sourceID];
     reviewed = '';
+    if (target && !sameGeneration) void loadMigrationReview(sourceID, target);
+  }
+
+  function resetMigrationReviews() {
+    migrationReviews = {};
+    migrationErrors = {};
+    migrationReads = {};
+  }
+
+  async function loadMigrationReview(sourceID: string, target: TransferTarget) {
+    const entry = source?.document.ports.find((port) => port.binding.management_id === sourceID);
+    if (!entry || !generation || sameGeneration) return;
+    delete migrationReviews[sourceID];
+    delete migrationErrors[sourceID];
+    reviewed = '';
+    const sequence = ++reviewSequence;
+    migrationReads[sourceID] = sequence;
+    const active = stillCurrent(canStageVlans);
+    const current = () => active() && generation === target.generation && migrationReads[sourceID] === sequence;
+    try {
+      const evidence = await controller.api.read<VLANMigrationTarget>(`${vlanMigrationTargetPath}/${target.id}`);
+      if (!current()) return;
+      if (evidence.port_id !== target.id || evidence.member_id !== target.member ||
+          evidence.instance_generation !== target.generation || evidence.shape !== entry.shape) {
+        migrationErrors[sourceID] = 'CONFIG_MIGRATION_TARGET_CHANGED';
+        return;
+      }
+      migrationReviews[sourceID] = evidence;
+    } catch (error) {
+      if (current()) migrationErrors[sourceID] = errorText(error);
+    } finally {
+      if (migrationReads[sourceID] === sequence) delete migrationReads[sourceID];
+    }
   }
 
   function changeMode(event: Event) {
     mode = (event.currentTarget as HTMLSelectElement).value === 'exact-restore' ? 'exact-restore' : 'merge';
     destinations = {};
+    resetMigrationReviews();
     reviewed = '';
   }
 
@@ -254,14 +298,14 @@
         <dt>Source generation</dt><dd><code>{source.document.instance_generation}</code></dd>
         {#if expert}<dt>Schema digest</dt><dd><code>{source.document.schema_digest}</code></dd>{/if}
       </dl>
-      {#if exact}
+      {#if !sameGeneration && generation}
+        <p>Choose a destination Port on the current hardware and review its Bridge and Interface.</p>
+        <p>VLAN changes can interrupt traffic. Review the Candidate Diff, Validation and Safe Apply recovery before applying.</p>
+      {:else if exact}
         <p>Choose a current destination Port and review its member for each source Port.</p>
       {:else if sameGeneration}
         <label><input type="checkbox" bind:checked={remap} onchange={() => (reviewed = '')} /> Review explicit destination mappings</label>
         {#if !remap}<p>The merge uses the original Port IDs in this generation.</p>{/if}
-      {:else if generation}
-        <p>The source generation differs. Choose a current destination Port and review its member for each source Port.</p>
-        <p>VLAN changes can interrupt traffic. Review the Candidate Diff, Validation and Safe Apply recovery before applying.</p>
       {/if}
 
       <form onsubmit={stage}>
@@ -285,7 +329,28 @@
                 {#if picked && !targets.some((port) => port.id === picked.id)}<option value={picked.id}>{picked.name} · {picked.id}</option>{/if}
                 {#each targets as port (port.id)}<option value={port.id}>{port.name} · {port.id}</option>{/each}
               </select>
-              {#if picked}<p>Destination member <code>{picked.member}</code></p>{/if}
+              {#if picked && !sameGeneration}
+                {@const migration = migrationReviews[sourceID]}
+                {#if migration}
+                  <dl aria-label="Reviewed destination">
+                    <dt>Destination Bridge</dt><dd>{migration.bridge_name} <code>{migration.bridge_id}</code></dd>
+                    <dt>Destination Interface</dt><dd>{migration.member_name} <code>{migration.member_id}</code></dd>
+                    {#if migration.ifindex}
+                      <dt>Observed Linux interface index</dt><dd>{migration.ifindex}</dd>
+                      {#if migration.pci_address}<dt>Observed PCI address</dt><dd><code>{migration.pci_address}</code></dd>{/if}
+                    {:else}
+                      <dt>Interface type</dt><dd>OVS internal</dd>
+                    {/if}
+                  </dl>
+                {:else if migrationReads[sourceID]}
+                  <p role="status">Reading the current destination…</p>
+                {:else if migrationErrors[sourceID]}
+                  <p role="alert">{vlanTransferError(migrationErrors[sourceID])}</p>
+                {/if}
+                <button type="button" disabled={!!migrationReads[sourceID] || blocked} onclick={() => loadMigrationReview(sourceID, picked)}>Refresh destination evidence</button>
+              {:else if picked}
+                <p>Destination member <code>{picked.member}</code></p>
+              {/if}
             {:else}
               <p>Destination Port <code>{sourceID}</code></p>
             {/if}
@@ -300,7 +365,7 @@
         {#if manual && inventory && !mappings && (!exact || hasExactVlanFields(source.document))}<p>Choose one distinct destination Port for every source Port.</p>{/if}
         {#if model.message?.startsWith('CONFIG_')}<p class="notice warning">{vlanTransferError(model.message)}</p>{/if}
         <label><input type="checkbox" checked={!!reviewKey && reviewed === reviewKey} disabled={!reviewKey || blocked}
-          onchange={(event) => (reviewed = event.currentTarget.checked ? reviewKey : '')} /> {exact || !sameGeneration ? 'I reviewed the VLAN fields, destination Ports and members.' : 'I reviewed the VLAN fields and destination Ports.'}</label>
+          onchange={(event) => (reviewed = event.currentTarget.checked ? reviewKey : '')} /> {!sameGeneration ? 'I reviewed the VLAN fields and the mapped destination Bridges, Ports and Interfaces.' : exact ? 'I reviewed the VLAN fields, destination Ports and members.' : 'I reviewed the VLAN fields and destination Ports.'}</label>
         <button class="primary" disabled={!reviewKey || reviewed !== reviewKey || blocked}>{exact ? 'Stage VLAN Exact Restore' : 'Stage VLAN Merge'}</button>
       </form>
     {/if}

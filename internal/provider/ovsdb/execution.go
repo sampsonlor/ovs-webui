@@ -431,14 +431,22 @@ func compileExecution(id, marker string, envelope candidate.Envelope, view inven
 			n.Operations = append(n.Operations, g)
 			n.Operations = append(n.Operations, waitRows("Open_vSwitch", []any{uuidCondition(root.UUID), []any{"bridges", "includes", uuidSet(bridge.UUID)}}, []string{"_uuid"}, []any{map[string]any{"_uuid": uuidValue(root.UUID)}}))
 		}
+		if migration := intent.VLANMigration; migration != nil {
+			n.Operations = append(n.Operations, waitRows("Bridge", []any{[]any{"ports", "includes", uuidSet(port.UUID)}},
+				[]string{"_uuid"}, []any{map[string]any{"_uuid": uuidValue(migration.Bridge.OVSUUID)}}))
+		}
 		for _, id := range nativeRefs(port.Values["interfaces"]) {
 			member := view.Observation.Rows["Interface"][id]
-			g, err = guard(d, "Interface", member, []string{"name", "type", "options", "external_ids"}, []any{uuidCondition(id)})
+			memberColumns := []string{"name", "type", "options", "external_ids"}
+			if migration := intent.VLANMigration; migration != nil && migration.IfIndex > 0 {
+				memberColumns = append(memberColumns, "ifindex")
+			}
+			g, err = guard(d, "Interface", member, memberColumns, []any{uuidCondition(id)})
 			if err != nil {
 				return out, err
 			}
 			n.Operations = append(n.Operations, g)
-			if isBond || isQinQ {
+			if isBond || isQinQ || intent.VLANMigration != nil {
 				n.Operations = append(n.Operations, waitRows("Port", []any{[]any{"interfaces", "includes", uuidSet(id)}}, []string{"_uuid"}, []any{map[string]any{"_uuid": uuidValue(port.UUID)}}))
 			}
 		}

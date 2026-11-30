@@ -113,6 +113,38 @@ func TestFreshRestoreCLIRejectsLiveOrMixedPaths(t *testing.T) {
 	}
 }
 
+func TestRestoreInstallCLISeparatesReviewFromExactActions(t *testing.T) {
+	build, review := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	args := []string{"--offline-restore-install=review", "--restore-custody-id=" + offlineRestoreTestID,
+		"--verify-fresh-restore-stage=" + offlineRestoreTestID, "--restore-stage-root=/sealed",
+		"--restore-destination-root=/prepared", "--restore-manager-sha256=" + build, "--restore-web-sha256=" + build}
+	command, requested, err := restoreTestCommand(t, args...)
+	if !requested || err != nil || command.install == nil || command.install.Prepared == nil || command.install.Action != "review" ||
+		command.install.Prepared.StageID != offlineRestoreTestID || command.install.Prepared.ManagerExecutableSHA256 != build {
+		t.Fatalf("review command could not be resolved: %+v %v", command, err)
+	}
+	for _, action := range []string{"advance", "install", "verify", "abort"} {
+		args := []string{"--offline-restore-install=" + action, "--restore-custody-id=" + offlineRestoreTestID,
+			"--restore-install-review-sha256=" + review}
+		command, requested, err := restoreTestCommand(t, args...)
+		if !requested || err != nil || command.install == nil || command.install.Action != action ||
+			command.install.ReviewSHA256 != review || command.install.Prepared != nil {
+			t.Fatalf("exact command %s could not be resolved: %+v %v", action, command, err)
+		}
+		for _, extra := range []string{"--database=/other.db", "--offline-restore-custody=release", "--restore-stage-root=/other", "extra"} {
+			if command, requested, err := restoreTestCommand(t, append(args, extra)...); !requested || !errors.Is(err, repository.ErrInvalid) || command.install != nil {
+				t.Fatalf("mixed exact %s command %q was accepted: %+v %v", action, extra, command, err)
+			}
+		}
+	}
+	for index := 1; index < len(args); index++ {
+		partial := append(append([]string{}, args[:index]...), args[index+1:]...)
+		if command, requested, err := restoreTestCommand(t, partial...); !requested || !errors.Is(err, repository.ErrInvalid) || command.install != nil {
+			t.Fatalf("review accepted omitted option %d: %+v %v", index, command, err)
+		}
+	}
+}
+
 func TestVerifyFreshRestoreCLIRequiresRecordedBuildHashesAndOnlyOfflinePaths(t *testing.T) {
 	manager, web := strings.Repeat("a", 64), strings.Repeat("b", 64)
 	args := []string{"--verify-fresh-restore-stage=" + offlineRestoreTestID, "--restore-stage-root=/sealed",

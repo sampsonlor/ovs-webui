@@ -35,6 +35,32 @@ func New(o Options) (*Provider, error) {
 	}
 	return &Provider{options: o}, nil
 }
+
+var observationComplete = errors.New("OVSDB_OBSERVATION_COMPLETE")
+
+type oneObservation struct {
+	prior inventory.Evidence
+	next  inventory.Observation
+}
+
+func (s *oneObservation) Previous(context.Context) (inventory.Evidence, error) { return s.prior, nil }
+func (s *oneObservation) Unavailable(string)                                   {}
+func (s *oneObservation) Publish(_ context.Context, observation inventory.Observation) error {
+	s.next = observation
+	return observationComplete
+}
+
+// ObserveOnce reads the first qualified snapshot and closes the monitor before
+// the caller commits its offline inventory decision.
+func (p *Provider) ObserveOnce(ctx context.Context, prior inventory.Evidence) (inventory.Observation, error) {
+	sink := &oneObservation{prior: prior}
+	err := p.session(ctx, sink)
+	if !errors.Is(err, observationComplete) {
+		return inventory.Observation{}, err
+	}
+	return sink.next, ctx.Err()
+}
+
 func (p *Provider) Run(ctx context.Context, s Sink) {
 	delay := 250 * time.Millisecond
 	for ctx.Err() == nil {

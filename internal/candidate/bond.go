@@ -232,6 +232,7 @@ func currentOriginal(i *StoredIntent, p Port) {
 // compensation. Deletion compensation selects a pre-reserved new graph and
 // retains the original intent's object binding for historical references.
 func AfterImage(i *StoredIntent) {
+	i.retainVLANMigrationIdentity()
 	if i.QoSCreation != nil {
 		c := *i.QoSCreation
 		c.BeforePresent = c.AfterPresent
@@ -307,6 +308,7 @@ func AfterImage(i *StoredIntent) {
 	}
 }
 func Reverse(i *StoredIntent) {
+	i.retainVLANMigrationIdentity()
 	if i.QoSCreation != nil {
 		c := *i.QoSCreation
 		c.BeforePresent, c.AfterPresent = c.AfterPresent, c.BeforePresent

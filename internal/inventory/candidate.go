@@ -164,6 +164,7 @@ func (s *Service) CandidateSnapshot(ctx context.Context, bindings []candidate.Bi
 		out.Policy = Digest([]any{out.Policy, s.isolationAuthorityRevision})
 	}
 	projectTopology(v, s.localTopology, s.localTopologyCreates, &out)
+	s.projectVLANMigrationTargets(v, &out)
 	projectTunnel(v, s.localTunnelObjects, s.localTunnelCreates, s.tunnelAuthorityRevision, &out)
 	projectMirror(v, s.localMirrorObjects, s.localMirrorCreates, s.mirrorAuthorityRevision, &out)
 	projectSpanningTree(v, s.localSpanningTree, &out, bindings)

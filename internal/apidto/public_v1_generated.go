@@ -2601,6 +2601,18 @@ type VLANConfigurationImportCommand struct {
 	Mode               string                       `json:"mode,omitempty"`
 	Mappings           []map[string]json.RawMessage `json:"mappings"`
 }
+type VLANMigrationTarget struct {
+	InstanceGeneration Id     `json:"instance_generation"`
+	PortId             Id     `json:"port_id"`
+	BridgeId           Id     `json:"bridge_id"`
+	MemberId           Id     `json:"member_id"`
+	Shape              string `json:"shape"`
+	BridgeName         string `json:"bridge_name"`
+	MemberName         string `json:"member_name"`
+	Ifindex            int64  `json:"ifindex"`
+	PciAddress         string `json:"pci_address,omitempty"`
+	ReviewRevision     string `json:"review_revision"`
+}
 type VLANCheckpointRestoreCommand struct {
 	RequestId          RequestId                  `json:"request_id"`
 	CheckpointId       Id                         `json:"checkpoint_id"`
