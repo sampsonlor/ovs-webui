@@ -334,7 +334,11 @@ func (r restoreReader) Read(p []byte) (int, error) {
 }
 
 func openRestoreFile(path string, uid uint32, guard bool) (*os.File, error) {
-	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	return openRestoreFileAt(unix.AT_FDCWD, path, uid, guard)
+}
+
+func openRestoreFileAt(dir int, path string, uid uint32, guard bool) (*os.File, error) {
+	fd, err := unix.Openat(dir, path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, repository.ErrUnavailable
 	}

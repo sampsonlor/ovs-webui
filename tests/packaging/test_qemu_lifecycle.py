@@ -15,6 +15,16 @@ import qemu_lifecycle as runner
 
 
 class QEMULifecycleTests(unittest.TestCase):
+    def test_restore_custody_requires_every_reboot_and_release_observation(self):
+        proof = {"ownership_survived_reboot": True, "web_access_denied_while_held": True, "original_metadata_restored": True,
+                 "lease_conflict_refused_before_pending": True, "release_retry_verified": True}
+        self.assertEqual(runner.accept_restore_custody(proof), proof)
+        for key in proof:
+            with self.subTest(missing=key), self.assertRaises(RuntimeError):
+                runner.accept_restore_custody({name: value for name, value in proof.items() if name != key})
+        with self.assertRaises(RuntimeError):
+            runner.accept_restore_custody({**proof, "release_retry_verified": 1})
+
     def test_restore_isolation_requires_an_independent_boot_and_complete_witness(self):
         first, second, third = ({"boot_id": boot} for boot in ("first", "second", "third"))
         proof = {"before_boot_id": "second", "after_boot_id": "third", "persistent_masks": True,

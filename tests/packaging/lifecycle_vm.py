@@ -1038,6 +1038,49 @@ def restore_slot_state():
     return stores
 
 
+def restore_web_directory():
+    import errno
+
+    path = DATABASES / "web"
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o700, "unexpected Web directory mode")
+    attributes = {}
+    for key in ("security.selinux", "system.posix_acl_access", "system.posix_acl_default"):
+        try:
+            attributes[key] = digest(os.getxattr(path, key, follow_symlinks=False))
+        except OSError as error:
+            if error.errno not in (errno.ENODATA, errno.ENOTSUP):
+                raise
+            attributes[key] = None
+    return {"uid": info.st_uid, "gid": info.st_gid, "inode": info.st_ino, "mode": stat.S_IMODE(info.st_mode),
+            "attributes": attributes}
+
+
+def expect_web_database_access(allowed):
+    sample = run("runuser", "-u", ACCOUNT, "--", "/usr/bin/head", "-c", "16", DATABASES / "web/web.db", check=False)
+    if allowed:
+        require(sample.returncode == 0 and sample.stdout == b"SQLite format 3\0", "Web owner could not open its restored directory")
+    else:
+        require(sample.returncode == 1 and not sample.stdout and b"Permission denied" in sample.stderr,
+                "Web owner could open a database in custody")
+
+
+def check_restore_custody(action, identity, expected, *, refused=False):
+    result = run(RESTORE_CHECK, "--offline-restore-custody", action, "--restore-custody-id", identity,
+                 check=False, timeout=130)
+    failures = [entry for entry in map(json.loads, result.stderr.splitlines()) if entry.get("msg") == "restore_custody_failed"]
+    if refused:
+        valid = result.returncode == 1 and not result.stdout and [entry.get("code") for entry in failures] == [expected]
+    else:
+        valid = result.returncode == 0 and json.loads(result.stdout) == {"id": identity, "status": expected}
+    if not valid:
+        for entry in failures:
+            code, scope = entry.get("code", ""), entry.get("scope", "custody")
+            if re.fullmatch(r"RESTORE_[A-Z_]{1,48}|STORAGE_COMMIT_UNKNOWN", code) and re.fullmatch(r"[a-z_]{1,32}", scope):
+                print(f"package fixture restore preflight: {code} {scope}", file=sys.stderr, flush=True)
+        raise RuntimeError("offline restore directory custody result differs")
+
+
 def prepare_restore_isolation_trial(nonce, arch, host):
     import fcntl
 
@@ -1077,13 +1120,25 @@ def prepare_restore_isolation_trial(nonce, arch, host):
         os.close(directory)
     print("package fixture stage: restore-isolation-persistent-masks-verified", file=sys.stderr, flush=True)
 
-    write_json(RESTORE_PENDING, {"scope": "disposable-restore-isolation-trial", "boot_id": boot})
+    original_web = restore_web_directory()
+    expect_web_database_access(True)
+    custody = str(uuid.uuid4())
+    with (DATABASES / "web/web.db").open("rb"):
+        check_restore_custody("hold", custody, "RESTORE_CUSTODY_UNAVAILABLE", refused=True)
+    require(not os.path.lexists(RESTORE_PENDING) and restore_web_directory() == original_web,
+            "a competing database descriptor changed directory custody")
+    print("package fixture stage: restore-custody-competing-descriptor-verified", file=sys.stderr, flush=True)
+    check_restore_custody("hold", custody, "held")
+    expect_web_database_access(False)
+    require(restore_web_directory() == {**original_web, "uid": 0, "gid": 0}, "Web directory custody altered recorded metadata")
+    print("package fixture stage: restore-custody-held", file=sys.stderr, flush=True)
     check_restore_isolation(True)
     require(restore_slot_state() == stores and ovs_config() == lifecycle["ovs_config_sha256"], "isolation trial altered live state")
     forwarding()
     write_json(state / "restore-isolation-trial.json",
                {"before_boot_id": boot, "state_inode": DATABASES.stat().st_ino, "masks": masks, "stores": stores,
-                "pending": file_identity(RESTORE_PENDING), "ovs_config": lifecycle["ovs_config_sha256"]})
+                "pending": file_identity(RESTORE_PENDING), "ovs_config": lifecycle["ovs_config_sha256"],
+                "custody": custody, "original_web": original_web})
     os.sync()
     print("package fixture stage: restore-isolation-prepared", file=sys.stderr, flush=True)
 
@@ -1101,10 +1156,29 @@ def verify_restore_isolation_trial(nonce, host):
     require(persistent_restore_masks() == planned["masks"] and DATABASES.stat().st_ino == planned["state_inode"] and
             file_identity(RESTORE_PENDING) == planned["pending"] and restore_slot_state() == planned["stores"],
             "persistent exclusion or the stopped database pair changed")
+    custody, original_web = planned["custody"], planned["original_web"]
+    check_restore_custody("verify", custody, "held")
+    require(restore_web_directory() == {**original_web, "uid": 0, "gid": 0}, "Web directory custody changed across reboot")
+    expect_web_database_access(False)
+    print("package fixture stage: restore-custody-reopened", file=sys.stderr, flush=True)
     require(ovs_config() == planned["ovs_config"], "OVS configuration changed across the isolation reboot")
     forwarding()
-    print(json.dumps({"before_boot_id": planned["before_boot_id"], "after_boot_id": boot, "persistent_masks": True,
-                      "pending_marker_preserved": True, "closed_database_pair_preserved": True, "ovs_forwarding": True}))
+    check_restore_custody("release", custody, "released")
+    check_restore_custody("release", custody, "released")
+    check_restore_isolation(False)
+    require(not os.path.lexists(RESTORE_PENDING) and restore_web_directory() == original_web and
+            restore_slot_state() == planned["stores"] and private_file(DATABASES / f"restore-custody-release-{custody}"),
+            "directory release or its durable receipt differs")
+    expect_web_database_access(True)
+    require(ovs_config() == planned["ovs_config"], "directory release changed OVS configuration")
+    forwarding()
+    print("package fixture stage: restore-custody-released", file=sys.stderr, flush=True)
+    print(json.dumps({
+        "isolation": {"before_boot_id": planned["before_boot_id"], "after_boot_id": boot, "persistent_masks": True,
+                      "pending_marker_preserved": True, "closed_database_pair_preserved": True, "ovs_forwarding": True},
+        "custody": {"ownership_survived_reboot": True, "web_access_denied_while_held": True, "original_metadata_restored": True,
+                    "lease_conflict_refused_before_pending": True, "release_retry_verified": True},
+    }))
 
 
 def main():

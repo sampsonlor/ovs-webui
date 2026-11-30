@@ -248,6 +248,18 @@ jobs:
             ([.[] | select(.Action == "pass" and (.Test // "") != "") | .Test] == ["TestNativeRestoreCrossOwnerCustody"])
             and all(.[]; .Action != "skip" and .Action != "fail")
           ' test-results/go-offline-paired-restore-custody.json >/dev/null
+      - name: Native interrupted directory custody and verified release
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -o pipefail
+          sudo -- env TMPDIR=/var/tmp OVS_WEBUI_CI_RESTORE_CROSS_OWNER=1 \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            outputs/runtime/backupop.test -test.run '^TestNativeRestoreCustodyLifecycle$' -test.v=test2json -test.timeout=90s \
+            | go tool test2json -t -p native-restore-directory-custody | tee test-results/go-restore-directory-custody.json
+          jq -e -s '
+            ([.[] | select(.Action == "pass" and (.Test // "") != "") | .Test] == ["TestNativeRestoreCustodyLifecycle"])
+            and all(.[]; .Action != "skip" and .Action != "fail")
+          ' test-results/go-restore-directory-custody.json >/dev/null
       - name: Both normal daemon entry points block before opening a pending pair
         if: runner.environment == 'github-hosted'
         run: |
@@ -583,6 +595,7 @@ jobs:
             test-results/go-offline-backup-owner-guards.json
             test-results/go-offline-paired-database-recovery.json
             test-results/go-offline-paired-restore-custody.json
+            test-results/go-restore-directory-custody.json
             test-results/go-offline-paired-startup.json
             test-results/go-offline-vlan-checkpoint.json
             test-results/go-offline-backup-journal.log

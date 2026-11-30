@@ -135,6 +135,46 @@ An already held startup lock returns `RESTORE_INSTALL_BUSY`. The preflight
 witness and lock expire with the command. Installation, journal verification,
 owner custody and post-install OVS reconciliation remain separate.
 
+### Hold and release the Web state directory across a reboot
+
+Run this step as root against the packaged state directories on local ext4.
+Keep both management services stopped and persistently masked throughout the
+operation, including any restart. Keep other offline maintenance commands
+stopped. Record the generated operation ID before requesting custody.
+
+```sh
+restore_id=$(cat /proc/sys/kernel/random/uuid)
+/usr/libexec/ovs-mgrd --offline-restore-custody hold --restore-custody-id "$restore_id"
+/usr/libexec/ovs-mgrd --offline-restore-custody verify --restore-custody-id "$restore_id"
+/usr/libexec/ovs-mgrd --offline-restore-custody release --restore-custody-id "$restore_id"
+```
+
+`hold` locks the common state directory and both database guard files, then
+acquires the kernel write leases for the two closed SQLite images. It
+records their identities and digests along with the directory ownership,
+mode, POSIX ACLs and SELinux labels. The root-owned pending record reaches
+disk before the Web state directory is transferred to `root:root`. The
+Manager directory keeps its normal owner. The startup gate reads the pending
+record as a maintenance barrier.
+
+After reboot, use `verify` with the same ID to reacquire all guards and check
+the saved layout. The command can report `acquiring`, `held`, `releasing`
+or `released`. An interrupted `hold` can be retried when the status is
+`acquiring`. A durable release decision blocks another `hold` with the
+same ID. Run `release` again when the status is `releasing`.
+
+`release` verifies the recorded layout and returns the Web directory to the
+installed Web account. It synchronizes the operation record and the owner
+change before clearing the startup barrier. Repeated `release` and `verify`
+calls can report the terminal receipt for the same ID. A conflicting layout
+or active database descriptor stops the operation for review. Keep the
+original ID when an interruption leaves the outcome uncertain.
+
+This command covers directory ownership and verification of the closed
+database pair. Installing a prepared pair and reconciling the OVS instance
+are separate steps. The tested packaged target is Ubuntu 24.04 on amd64 and
+arm64.
+
 ## Prepare a fresh offline destination
 
 Supply a separate, existing root-owned destination parent that the installed
