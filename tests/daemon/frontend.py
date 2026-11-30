@@ -180,9 +180,6 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
     run('ip', 'link', 'set', qos_port, 'up')
     run('ip', 'link', 'set', qos_peer, 'up')
     vsctl('add-br', qos_bridge, '--', 'set', 'Bridge', qos_bridge, 'datapath_type=system', '--', 'add-port', qos_bridge, qos_port)
-    # Reuse the isolated no-IP veth as a real Linux destination for assisted
-    # cross-generation VLAN review and compensating Safe Apply.
-    vsctl('set', 'Port', qos_port, 'vlan_mode=access', 'tag=10', 'external_ids:transfer-opaque=preserve')
     vsctl('--', '--id=@queue', 'create', 'Queue', 'other_config:min-rate=1000000', 'other_config:max-rate=3000000',
           'other_config:fixture-opaque=keep', '--', '--id=@qos', 'create', 'QoS', 'type=linux-hfsc',
           'other_config:max-rate=8000000', 'other_config:fixture-opaque=keep', 'queues:7=@queue',
@@ -217,6 +214,19 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
     capture_interface, = qos_port_for_edit['interface_refs']
     assert capture_interface['kind'] == 'interface'
     capture_target = {'id': capture_interface['id'], 'name': qos_port}
+    # The earlier browser cases remove the QoS and LLDP Bridges. Keep the
+    # migration system Interface independent, on the existing VLAN test Bridge.
+    migration_port, migration_peer = 'vl-ui-system', 'vl-ui-peer'
+    run('ip', 'link', 'add', migration_port, 'type', 'veth', 'peer', 'name', migration_peer)
+    cleanup.callback(run, 'ip', 'link', 'del', migration_port, check=False)
+    for endpoint in (migration_port, migration_peer):
+        run('sysctl', '-q', '-w', f'net.ipv6.conf.{endpoint}.disable_ipv6=1')
+        run('ip', 'link', 'set', endpoint, 'up')
+    vsctl('add-port', 'br-mcast-ui', migration_port,
+          '--', 'set', 'Port', migration_port, 'vlan_mode=access', 'tag=10', 'external_ids:transfer-opaque=preserve')
+    cleanup.callback(vsctl, '--no-wait', '--if-exists', 'del-port', 'br-mcast-ui', migration_port)
+    migration_binding = eventually(lambda: next((p for p in get('/ports?filter=' + migration_port)['items']
+                                                 if p['name'] == migration_port), None))
     unit_path = Path('/etc/systemd/system') / units['mgrd']
     unit_original = unit_path.read_text()
     needle = '--database=${MANAGER_DATABASE}'
@@ -274,7 +284,7 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
     # Reuse the existing isolation Port as the checkpoint destination so the
     # shared topology remains complete for the native tunnel creation review.
     vlan_id = vlan_transfer['management_id']
-    vlan_ids = ','.join([vlan_id, isolation['management_id'], qos_port_for_edit['management_id']])
+    vlan_ids = ','.join([vlan_id, isolation['management_id'], migration_binding['management_id']])
     if '--local-vlan-ports=' in fixture_unit:
         fixture_unit = fixture_unit.replace('--local-vlan-ports=', '--local-vlan-ports=' + vlan_ids + ',', 1)
     else:
@@ -300,7 +310,7 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                 'qosCreateName': qos_create_name,
                 'telemetryWrite': {'id': telemetry_id, 'bridge': telemetry_bridge},
                 'lldp': lldp, 'captureTarget': capture_target, 'vlanTransfer': {'id': vlan_id, 'port': vlan_port},
-                'vlanMigrationSystem': {'id': qos_port_for_edit['management_id'], 'port': qos_port},
+                'vlanMigrationSystem': {'id': migration_binding['management_id'], 'port': migration_port},
                 'checkpointDestination': {'id': isolation['management_id'], 'port': isolation['name']},
                 'lifecycleReview': {'generation': generation, 'targetVersion': plan['to']['version']}}
     path = fixture / 'browser-private.json'

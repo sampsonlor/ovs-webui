@@ -537,7 +537,8 @@ def ssh_arguments(port, *, readiness=False, boot_probe=False):
     require(not boot_probe or serial and readiness, "serial master admission requires a boot probe")
     if serial:
         require(type(port.qemu_pid) is int and port.qemu_pid > 1, "invalid serial guest process")
-        require(port.control_path in (SERIAL_BEFORE_BOOT, SERIAL_AFTER_BOOT, SERIAL_ISOLATION_BOOT), "invalid serial boot control socket")
+        require(port.control_path in (SERIAL_BEFORE_BOOT, SERIAL_AFTER_BOOT, SERIAL_ISOLATION_BOOT, SERIAL_INSTALL_BOOT),
+                "invalid serial boot control socket")
     proxy = "/usr/bin/false" if serial else "none"
     if boot_probe:
         proxy = f"/usr/bin/python3 -I -B serial-ssh-proxy.py {port.qemu_pid}"

@@ -134,6 +134,17 @@ class QEMULifecycleTests(unittest.TestCase):
         self.assertNotIn("ControlMaster=auto", argv)
         self.assertNotIn("-E", argv)
 
+    def test_restore_install_fourth_boot_has_its_own_admitted_serial_control_socket(self):
+        port = runner.SerialEndpoint(22222, 1234, runner.SERIAL_INSTALL_BOOT)
+        boot = runner.ssh_arguments(port, readiness=True, boot_probe=True)
+        resumed = runner.ssh_arguments(port)
+        self.assertEqual(boot[boot.index("-S") + 1], "serial-install.sock")
+        self.assertEqual(resumed[resumed.index("-S") + 1], "serial-install.sock")
+        self.assertIn("ControlMaster=auto", boot)
+        self.assertIn("ControlMaster=no", resumed)
+        with self.assertRaisesRegex(RuntimeError, "invalid serial boot control socket"):
+            runner.ssh_arguments(runner.SerialEndpoint(22222, 1234, "other.sock"))
+
     def test_readiness_categories_only_report_complete_allowlisted_information(self):
         prefix = b"package fixture readiness: root-user\n"
         later = b"package fixture readiness: guest-os-release\n"
