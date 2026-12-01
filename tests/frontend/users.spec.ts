@@ -1,7 +1,7 @@
 import { expect, request as requestContext, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import type { Accepted, RolePage, Session, TokenCreated, User } from '../../clients/typescript/public-v1.generated';
+import type { Accepted, Problem, RolePage, Session, TokenCreated, User } from '../../clients/typescript/public-v1.generated';
 import { requestID } from '../../frontend/src/api';
 
 const fixturePath = process.env.OVS_FRONTEND_FIXTURE;
@@ -166,32 +166,83 @@ async function currentFixtureSession(ctx: APIRequestContext): Promise<Session> {
   return privateStep('Decode target session', () => response.json());
 }
 
-test('replaces a reviewed account’s roles while preserving status and authorizes the new Operator session', async ({ page }) => {
+test('rejects a stale role review and applies a fresh review while preserving the account and Operator authorization', async ({ page }) => {
   const username = 'browser-user-role-target';
   const { actions, original, resource } = await reviewAccount(page, 'browser-user-roles-admin', username);
   expect(original.disabled).toBe(false);
-  await actions.getByRole('button', { name: 'Edit role assignments', exact: true }).click();
-  const catalog = userResponse(page, 'GET', '/api/v1/roles');
-  await actions.getByRole('button', { name: 'Find roles for account', exact: true }).click();
-  const catalogReply = await catalog;
-  expect(catalogReply.status()).toBe(200);
-  const roles: RolePage = await catalogReply.json();
-  const reader = roles.items.find((role) => role.name === 'Reader');
-  const operator = roles.items.find((role) => role.name === 'Operator');
-  if (!reader || !operator) throw new Error('Fixture did not return the Reader and Operator roles.');
-  expect(original.role_ids).toEqual([reader.id]);
-  const previous = actions.getByRole('checkbox', { name: 'Reader', exact: true });
-  await expect(previous).toBeChecked();
-  await previous.uncheck();
-  await actions.getByRole('checkbox', { name: 'Operator', exact: true }).check();
   const save = actions.getByRole('button', { name: 'Save role assignments', exact: true });
-  await expect(save).toBeDisabled();
-  await actions.getByRole('checkbox', { name: 'Confirm replacing these role assignments.', exact: true }).check();
+  async function prepareRoleReplacement() {
+    await actions.getByRole('button', { name: 'Edit role assignments', exact: true }).click();
+    const catalog = userResponse(page, 'GET', '/api/v1/roles');
+    await actions.getByRole('button', { name: 'Find roles for account', exact: true }).click();
+    const catalogReply = await catalog;
+    expect(catalogReply.status()).toBe(200);
+    const roles: RolePage = await catalogReply.json();
+    const reader = roles.items.find((role) => role.name === 'Reader');
+    const operator = roles.items.find((role) => role.name === 'Operator');
+    if (!reader || !operator) throw new Error('Fixture did not return the Reader and Operator roles.');
+    expect(original.role_ids).toEqual([reader.id]);
+    const previous = actions.getByRole('checkbox', { name: 'Reader', exact: true });
+    await expect(previous).toBeChecked();
+    await previous.uncheck();
+    await actions.getByRole('checkbox', { name: 'Operator', exact: true }).check();
+    await expect(save).toBeDisabled();
+    await actions.getByRole('checkbox', { name: 'Confirm replacing these role assignments.', exact: true }).check();
+    return { reader, operator };
+  }
+  await prepareRoleReplacement();
+
+  // Independently advance only this synthetic user's revision through the public
+  // API. Its reviewed role IDs and enabled status are intentionally preserved.
+  const actor = await privateStep('Read elevated fixture administrator', () =>
+    page.request.get(fixture.origin + '/api/v1/session'));
+  expect(actor.status()).toBe(200);
+  const session: Session = await privateStep('Decode fixture administrator session', () => actor.json());
+  const bumpID = requestID();
+  const advanced = await privateStep('Advance the reviewed fixture revision', () =>
+    page.request.patch(fixture.origin + resource, {
+      headers: {
+        Origin: fixture.origin, 'X-OVS-CSRF-Token': session.csrf_token,
+        'Idempotency-Key': bumpID, 'X-OVS-Request-Epoch': session.request_epochs.management,
+        'If-Match': '"' + original.revision + '"',
+      },
+      data: { request_id: bumpID, disabled: original.disabled, role_ids: original.role_ids },
+    }));
+  expect(advanced.status()).toBe(202);
+  const prevented = userResponse(page, 'PATCH', resource);
+  await save.click();
+  const stale = await prevented;
+  expect(stale.status()).toBe(412);
+  expect(stale.headers()['content-type']).toContain('application/problem+json');
+  const staleHeaders = stale.request().headers();
+  const staleID = stale.request().postDataJSON().request_id;
+  expect(staleID).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(staleID).not.toBe(bumpID);
+  expect(staleHeaders['if-match']).toBe('"' + original.revision + '"');
+  expect(staleHeaders['idempotency-key']).toBe(staleID);
+  const problem: Problem = await stale.json();
+  expect(problem).toMatchObject({
+    code: 'PRECONDITION_FAILED', command_effect: 'not-started',
+    request_id: staleID, request_domain: 'management',
+  });
+  await expect(actions.getByRole('alert')).toContainText('The account changed. Review its current record before submitting again.');
+  await expect(save).toHaveCount(0);
+  await expect(actions.getByRole('button', { name: 'Recover user request', exact: true })).toHaveCount(0);
+
+  const review = userResponse(page, 'GET', resource);
+  await actions.getByRole('button', { name: 'Review current account', exact: true }).click();
+  const reread = await review;
+  expect(reread.status()).toBe(200);
+  const current: User = await reread.json();
+  expect(current).toMatchObject({ id: original.id, disabled: original.disabled, role_ids: original.role_ids });
+  expect(current.revision).not.toBe(original.revision);
+
+  const { reader, operator } = await prepareRoleReplacement();
   const change = userResponse(page, 'PATCH', resource);
   await save.click();
   const changed = await change;
   expect(changed.status()).toBe(202);
-  expect(changed.request().headers()['if-match']).toBe('"' + original.revision + '"');
+  expect(changed.request().headers()['if-match']).toBe('"' + current.revision + '"');
   const accepted: Accepted = await changed.json();
   expect(accepted.resource_ref).toEqual({ kind: 'user', id: original.id });
   await expect(actions.getByText('Role assignments updated. Refreshing user records.', { exact: true })).toBeVisible();
@@ -201,14 +252,14 @@ test('replaces a reviewed account’s roles while preserving status and authoriz
   expect(updated.id).toBe(original.id);
   expect(updated.disabled).toBe(original.disabled);
   expect(updated.role_ids).toEqual([operator.id]);
-  expect(updated.revision).not.toBe(original.revision);
+  expect(updated.revision).not.toBe(current.revision);
 
   const target = await fixtureRequest();
   try {
     expect((await fixtureLogin(target, username, fixture.accounts[username])).status()).toBe(201);
-    const session = await currentFixtureSession(target);
-    expect(session.principal_id).toBe(original.id);
-    expect(session.effective_capabilities).toContain('diagnostics.active');
+    const targetSession = await currentFixtureSession(target);
+    expect(targetSession.principal_id).toBe(original.id);
+    expect(targetSession.effective_capabilities).toContain('diagnostics.active');
     expect(reader.capabilities).not.toContain('diagnostics.active');
   } finally {
     await target.dispose();

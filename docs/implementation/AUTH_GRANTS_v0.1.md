@@ -101,8 +101,11 @@ User and role changes use strong If-Match. Request IDs/epochs and request HMACs
 reuse #33's persistent receipt repository. Account updates, password resets
 and deletions require the target's current capabilities to fit within the
 actor's effective capabilities. Manager verifies both in the same transaction
-as the mutation. Receipt and job reads require the
-current owner and original-operation permissions. List cursors are bound to the
+as the mutation. A correlated `not-started` response for a stale revision or
+an account policy rejection allows a fresh review. Recover the original
+request receipt if its response is missing or its effect is unknown.
+Receipt and job reads require the current owner and original-operation
+permissions. List cursors are bound to the
 principal, permission revision, operation, filter, limit and a thirty-second
 snapshot lifetime. Responses are bounded below the IPC response limit.
 
