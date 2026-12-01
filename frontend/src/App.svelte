@@ -26,7 +26,7 @@
   import Statistics from './Statistics.svelte';
   import Acceleration from './Acceleration.svelte';
   import { accelerationKind, canReadAcceleration, dpdkRoute, offloadRoute } from './acceleration';
-  import { canReadOpenFlow, openFlowRoute } from './openflow';
+  import { canReadOpenFlow, isOpenFlowRoute, openFlowRoute } from './openflow';
   import { canUseVlanTransfer, vlanTransferRoute } from './vlan-transfer';
   import { canReadOVSLifecycle, ovsLifecycleRoute } from './ovs-lifecycle';
   import {
@@ -62,6 +62,8 @@
   import NavigationEvidence from './NavigationEvidence.svelte';
   import SwitchingRead from './SwitchingRead.svelte';
   import { bondsRoute, switchingRoute } from './switching-read';
+  import VlanOverview from './VlanOverview.svelte';
+  import { canBrowseVlanPorts, vlanOverviewRoute } from './vlan-overview';
   import {
     aboutRoute, canReadSecurity, securityKind, securityURL, settingsRoute, tlsRoute, tokensRoute, userAccessRoute,
   } from './administration';
@@ -318,6 +320,9 @@
         {#if $model.sessionReady && has($model.session, 'state.read') && has($model.session, 'inventory.read')}
           <Link href={bondsRoute} current={path === bondsRoute}>{t('Bonds & LACP', '聚合端口与 LACP')}</Link>
         {/if}
+        {#if $model.sessionReady && canBrowseVlanPorts($model.session)}
+          <Link href={vlanOverviewRoute} current={path === vlanOverviewRoute}>{t('VLANs', 'VLAN')}</Link>
+        {/if}
         <Link href="/switching/spanning-tree" current={path.startsWith('/switching/spanning-tree')}>STP / RSTP</Link>
         <Link href="/switching/multicast" current={path.startsWith('/switching/multicast')}>{t('Multicast', '组播')}</Link>
         <Link href="/switching/tunnels" current={path.startsWith('/switching/tunnels')}>{t('Tunnels', '隧道')}</Link>
@@ -325,7 +330,7 @@
         <Link href="/switching/qos" current={path.startsWith('/switching/qos')}>{t('QoS & Queues', 'QoS 与队列')}</Link>
         <Link href="/switching/isolation" current={path.startsWith('/switching/isolation')}>{t('Port isolation', '端口隔离')}</Link>
         {#if $model.sessionReady && canReadOpenFlow($model.session)}
-          <Link href={openFlowRoute} current={path === openFlowRoute}>OpenFlow</Link>
+          <Link href={openFlowRoute} current={isOpenFlowRoute(path)}>OpenFlow</Link>
         {/if}
         {#if expert}<Link href="/interfaces" current={path.startsWith('/interfaces')}>{t('Interfaces', '接口')}</Link>{/if}
       </div>
@@ -472,15 +477,17 @@
               >{t('Recover original request', '恢复原请求')}</button
             >
           </section>{/if}
-        {#if path === switchingRoute || path === bondsRoute}
+        {#if path === vlanOverviewRoute}
+          <VlanOverview model={$model} {locale} {expert} />
+        {:else if path === switchingRoute || path === bondsRoute}
           <SwitchingRead model={$model} {locale} {expert} />
         {:else if path === searchRoute || path === localTopologyRoute}
           <NavigationEvidence model={$model} {locale} {expert} />
-        {:else if path === openFlowRoute}
+        {:else if isOpenFlowRoute(path)}
           {#await import('./OpenFlow.svelte')}
             <p class="notice" role="status">Loading OpenFlow viewer…</p>
           {:then { default: OpenFlow }}
-            {#key $model.query}<OpenFlow model={$model} {expert} />{/key}
+            {#key path + $model.query}<OpenFlow model={$model} {expert} {locale} />{/key}
           {:catch}
             <p class="notice warning" role="alert">The OpenFlow viewer could not load. Reload the page to try again.</p>
           {/await}

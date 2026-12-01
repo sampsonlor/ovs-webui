@@ -36,7 +36,7 @@ import {
 } from './vlan-transfer.ts';
 import { accelerationKind } from './acceleration.ts';
 import { ovsLifecycleEvidencePath, ovsLifecycleRoute } from './ovs-lifecycle.ts';
-import { openFlowBridgePage, openFlowLocation, openFlowRoute, openFlowSnapshotPath, validOpenFlowPage } from './openflow.ts';
+import { isOpenFlowRoute, openFlowBridgePage, openFlowLocation, openFlowSnapshotPath, validOpenFlowPage } from './openflow.ts';
 import { API, APIError } from './api.ts';
 import type { Pending } from './api';
 import { has } from './policy.ts';
@@ -75,6 +75,7 @@ import {
   type SwitchingBonds,
   type SwitchingOverview,
 } from './switching-read.ts';
+import { checkedVlanPortPage, vlanOverviewEndpoint, vlanOverviewRoute, type VlanPortPage } from './vlan-overview.ts';
 import { checkpointEvidence, checkpointLocation, checkpointPath, checkpointRestorePath, type CheckpointEvidence } from './checkpoints.ts';
 import {
   canRestoreCheckpoint, checkpointDestinationQuery, checkpointPortTarget,
@@ -194,6 +195,7 @@ export type Model = {
   localTopology: Load<LocalTopology>;
   switchingOverview: Load<SwitchingOverview>;
   switchingBonds: Load<SwitchingBonds>;
+  switchingVlans: Load<VlanPortPage>;
 };
 function route(value: string) {
   const [path, query = ''] = value.split('?', 2);
@@ -246,6 +248,7 @@ function initial(path: string): Model {
     localTopology: empty(),
     switchingOverview: empty(),
     switchingBonds: empty(),
+    switchingVlans: empty(),
   };
 }
 export function refPath(ref: ResourceRef | null): string | null {
@@ -403,6 +406,7 @@ export class Controller {
       localTopology: empty(),
       switchingOverview: empty(),
       switchingBonds: empty(),
+      switchingVlans: empty(),
       message: '',
     });
     void this.refresh();
@@ -493,6 +497,15 @@ export class Controller {
         tasks.push(read<SwitchingBonds>(bondEndpoint(query), required).then((load) => {
           changes.switchingBonds = checkedRead(load, checkedSwitchingBonds);
         }));
+      }
+      if (path === vlanOverviewRoute) {
+        const endpoint = vlanOverviewEndpoint(query);
+        if (endpoint) {
+          const required = has(session, 'state.read') ? 'inventory.read' : 'state.read';
+          tasks.push(read<VlanPortPage>(endpoint, required).then((load) => {
+            changes.switchingVlans = checkedRead(load, (value) => checkedVlanPortPage(value, has(session, 'configuration.read')));
+          }));
+        }
       }
       const access = securityKind(path, query);
       if (access) {
@@ -630,7 +643,7 @@ export class Controller {
             changes.vlanTransferPorts = ports;
           }));
         }
-      } else if (path === openFlowRoute) {
+      } else if (isOpenFlowRoute(path)) {
         const location = openFlowLocation(query);
         capability = has(session, 'state.read') ? 'inventory.read' : 'state.read';
         if (location.kind === 'inventory') {
@@ -999,6 +1012,7 @@ export class Controller {
           localTopology: empty(),
           switchingOverview: empty(),
           switchingBonds: empty(),
+          switchingVlans: empty(),
         });
       }
     } finally {

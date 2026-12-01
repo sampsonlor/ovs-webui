@@ -382,12 +382,14 @@ jobs:
           auth_services='^(TestShared|TestRunningCancellation|TestEvidence|TestLegacy|TestExecution|TestTLS|TestVerifiedAuth|TestLinkLACPDiagnostic|TestSupportBundle|TestAuthSupportBundle)'
           mirror_authority='^TestMirrorKeepsExplicitCapabilityCurrentCeilingAndRootAuthority$'
           switching_authority='^(TestIsolation|TestInterface|TestTopology|TestMulticast|TestSpanningTree|TestStaticTunnel)'
-          go test -json -race -count=1 -timeout=180s -skip "$formal_validation|$auth_services|^TestSafeApply|$mirror_authority|$switching_authority" "$auth_package" | tee -a test-results/go-tests.json
+          protected_navigation='^(TestManagerNavigationReadDispatchAndCredentialFence|TestOpenFlowObserveProviderCannotAdmitWrites)$'
+          go test -json -race -count=1 -timeout=180s -skip "$formal_validation|$auth_services|^TestSafeApply|$mirror_authority|$switching_authority|$protected_navigation" "$auth_package" | tee -a test-results/go-tests.json
           go test -json -race -count=1 -timeout=180s -run "$formal_validation" "$auth_package" | tee -a test-results/go-tests.json
           go test -json -race -count=1 -timeout=180s -run "$auth_services" "$auth_package" | tee -a test-results/go-tests.json
           go test -json -race -count=1 -timeout=180s -run '^TestSafeApply' "$auth_package" | tee -a test-results/go-tests.json
           go test -json -race -count=1 -timeout=180s -run "$mirror_authority" "$auth_package" | tee -a test-results/go-tests.json
           go test -json -race -count=1 -timeout=180s -run "$switching_authority" "$auth_package" | tee -a test-results/go-tests.json
+          go test -json -race -count=1 -timeout=180s -run "$protected_navigation" "$auth_package" | tee -a test-results/go-tests.json
           # Force the worker-held-lock admission regression repeatedly without
           # increasing timeouts or counting these runs as unique suite tests.
           go test -json -race -count=10 -timeout=180s -run '^TestSafeApplyAppliedGateConfirmAndSingleLKG$' "$auth_package" | tee test-results/go-safe-admission.json

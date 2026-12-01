@@ -236,9 +236,9 @@ G1 = Domain/unit/lint/static/fuzz；G2 = 公共 API/兼容与客户端契约；G
 
 | 页面 | 正式实现与待验收行为 |
 | --- | --- |
-| OV-01、SW-01–08、CH-01–04、AD-05 | Dashboard 在 `/overview`，根路径打开 Ports。Switching Overview 显示当前正式清单及覆盖状态，只有收到完整的新鲜原生证据才显示记录数。Bridge、Port、Interface、Candidate、Validation、Transaction 和配置传输的 IA 直接地址复用正式页面，现有短链接继续兼容。独立 VLAN 成员关系工作流、完整 Drift 与 Conflict 汇总仍需按 IA 分别核对。 |
+| OV-01、SW-01–08、CH-01–04、AD-05 | Dashboard 在 `/overview`，根路径打开 Ports。Switching Overview 显示当前正式清单及覆盖状态，只有收到完整的新鲜原生证据才显示记录数。Bridge、Port、Interface、Candidate、Validation、Transaction 和配置传输的 IA 直接地址复用正式页面，现有短链接继续兼容。VLAN 概览按授权分页展示当前 Port 的显式与隐式集合、QinQ 及来源边界，跨端口编辑和完整 Drift 与 Conflict 汇总继续验收。 |
 | OV-02、VI-01 | 搜索使用正式 `/api/v1/search`，展示授权分组、匹配资源、分页与来源缺口。一跳路径使用带资源类型和管理 ID 的 `/api/v1/topology`，显示原生 Bridge、Port、Interface 直接关联和当前 Interface 的来源观测。跨设备推断无产品入口。收藏和固定入口仍待交付。 |
-| SW-09–19、VI-02–08、OP-01–07、CH-05、AD-01、AD-03 | 已有正式组件分别覆盖原生交换功能、观测、运维证据、Checkpoint 和能力状态，依赖各功能单的实机验收。Bonds & LACP 清单使用正式分页 API，关联现有 Bond Port、Bridge 和成员 Interface。OpenFlow 的独立 Flows、Groups & Meters、Controllers 路径待映射，条件型本地 Flow 写入依赖 #53。AD-03 已展示 OVS 生命周期证据，执行入口依赖 #49。 |
+| SW-09–19、VI-02–08、OP-01–07、CH-05、AD-01、AD-03 | 已有正式组件分别覆盖原生交换功能、观测、运维证据、Checkpoint 和能力状态，依赖各功能单的实机验收。Bonds & LACP 清单使用正式分页 API，关联现有 Bond Port、Bridge 和成员 Interface。Flows 与 Groups & Meters 的独立入口复用有界只读快照，后者显式请求和显示配置元数据。Controllers 依赖独立证据，条件型本地 Flow 写入依赖 #53。AD-03 已展示 OVS 生命周期证据，执行入口依赖 #49。 |
 | AD-02、AD-04–05、AD-07 | 管理网络、管理数据库备份恢复和 AAA 缺正式交互页面。VLAN 配置传输已连接共享 Candidate，全量配置传输缺相应页面与正式接口闭环。 |
 | AD-06、AD-08–09 | 用户、角色、当前权限范围内的令牌、证书元数据可分页查看。直接地址同样依据当前会话权限，撤销授权后清除记录。创建/编辑用户与角色、令牌一次性签发与撤销、TLS 验证/启动/确认尚待正式页面验收。 |
 | AD-10–12 | Settings 按浏览器和账号保存语言、主题、详情级别，登录页和新增页面提供英中显示。管理服务级配置和全站本地化仍待补齐。Management Plane 复用 System Health 的授权、Debug 和服务重启门禁。About 从实际契约和运行接口读取版本、模式版本与就绪状态，构建、平台、许可证及版本化文档链接仍需对应的发布元数据。 |

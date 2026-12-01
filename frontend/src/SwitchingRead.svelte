@@ -5,6 +5,7 @@
   import { has } from './policy';
   import { formatTime, label, type Locale } from './preferences';
   import { bondQuery, bondURL, bondsRoute, inventoryTables, switchingRoute } from './switching-read';
+  import { vlanOverviewRoute } from './vlan-overview';
 
   let { model, expert, locale }: { model: Model; expert: boolean; locale: Locale } = $props();
   const t = (en: string, zh: string) => label(locale, en, zh);
@@ -60,6 +61,7 @@
     {#if isBonds}<Link href={switchingRoute}>{t('Switching Overview', '交换概览')}</Link>{/if}
     {#if has(model.session, 'state.read')}
       {#each views as view}<Link href={view.path}>{t(view.title, view.zh)}</Link>{/each}
+      <Link href={vlanOverviewRoute}>{t('VLANs', 'VLAN')}</Link>
       {#if !isBonds}<Link href={bondsRoute}>{t('Bonds & LACP', '聚合端口与 LACP')}</Link>{/if}
     {/if}
   </nav>

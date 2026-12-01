@@ -6,6 +6,13 @@ import { checkedSecurityPage, securityEndpoint } from '../frontend/src/administr
 import { formatTime, intentCount, readPreferences, savePreferences } from '../frontend/src/preferences.ts';
 import { checkedSearch, checkedTopology, searchEndpoint, topologyEndpoint } from '../frontend/src/navigation-query.ts';
 import { bondEndpoint, checkedSwitchingBonds, checkedSwitchingOverview } from '../frontend/src/switching-read.ts';
+import {
+  checkedVlanPortPage, explicitVlanMatch, explicitVlanRanges, portMembership,
+  vlanNumber, vlanOverviewEndpoint, vlanOverviewURL,
+} from '../frontend/src/vlan-overview.ts';
+import {
+  isOpenFlowRoute, openFlowFlowsRoute, openFlowGroupsRoute, openFlowInventoryRoute, openFlowSnapshotRoute,
+} from '../frontend/src/openflow.ts';
 
 const admin = '11111111-1111-4111-8111-111111111111';
 const reader = '22222222-2222-4222-8222-222222222222';
@@ -189,5 +196,91 @@ void test('Bond browsing preserves encoded scope, proven membership and independ
     await controller.refresh();
     assert.deepEqual(calls, permitted ? ['/api/v1/session', '/api/v1/bonds?filter=a%26b&limit=25'] : ['/api/v1/session']);
     assert.equal(controller.state.switchingBonds.status, permitted ? 'ready' : 'denied');
+  }
+});
+
+void test('VLAN membership distinguishes exact configured fields, defaults, QinQ and implicit sets', () => {
+  const defaults = portMembership({ vlan_mode: null, tag: 0, trunks: [], cvlans: [] });
+  assert.equal(defaults.mode, 'access');
+  assert.equal(defaults.defaultMode, true);
+  assert.equal(explicitVlanMatch(defaults, 0), true);
+  assert.equal(defaults.trunks, null);
+  const wildcard = portMembership({ vlan_mode: null, tag: null, trunks: [], cvlans: [] });
+  assert.deepEqual(wildcard.trunks, []);
+  assert.equal(explicitVlanMatch(wildcard, 100), false);
+  const native = portMembership({ vlan_mode: 'native-untagged', tag: 100, trunks: [200, 4095], cvlans: [300] });
+  assert.equal(explicitVlanMatch(native, 100), true);
+  assert.equal(explicitVlanMatch(native, 4095), true);
+  assert.equal(explicitVlanMatch(native, 300), false);
+  const qinq = portMembership({ vlan_mode: 'dot1q-tunnel', tag: 500, trunks: [200], cvlans: [100] });
+  assert.equal(explicitVlanMatch(qinq, 500), true);
+  assert.equal(explicitVlanMatch(qinq, 100), true);
+  assert.equal(explicitVlanMatch(qinq, 200), false);
+  assert.equal(portMembership({ vlan_mode: 'future', tag: 100, trunks: [], cvlans: [] }), null);
+  assert.deepEqual(explicitVlanRanges([103, 101, 102, 4095]), { text: '101–103, 4095', summarized: false });
+  assert.equal(explicitVlanRanges(Array.from({ length: 14 }, (_, index) => index * 2)).summarized, true);
+  assert.equal(vlanNumber('4095'), 4095);
+  assert.equal(vlanNumber('4096'), null);
+});
+
+void test('VLAN browsing sends only the Port page scope and fences stale, redacted and partial data', async () => {
+  const port = {
+    management_id: target, instance_generation: snapshot, name: 'vlan-port',
+    bridge_ref: { kind: 'bridge', id: admin },
+    vlan: {
+      availability: 'known', reason: null, source: fixtureSource,
+      native: { vlan_mode: 'access', tag: 22, trunks: [], cvlans: [] },
+    },
+  };
+  const page = {
+    snapshot_id: admin, instance_generation: snapshot, source: fixtureSource, availability: 'complete',
+    items: [port], next_cursor: 'opaque', truncated: true,
+  };
+  const query = '?filter=a%26b&vlan=22&cursor=opaque';
+  assert.equal(vlanOverviewEndpoint(query), '/ports?limit=25&filter=a%26b&cursor=opaque');
+  assert.equal(vlanOverviewEndpoint('?vlan=4096'), null);
+  assert.equal(vlanOverviewURL('a&b', '22', 'opaque'), '/switching/vlans' + query);
+  assert.equal(checkedVlanPortPage(page, false)?.ports[0].availability, 'withheld');
+  assert.equal(checkedVlanPortPage(page, false)?.ports[0].native, null);
+  assert.equal(checkedVlanPortPage(page, true)?.ports[0].native?.tag, 22);
+  assert.equal(checkedVlanPortPage({ ...page, availability: 'degraded' }, true)?.ports.length, 0);
+  assert.equal(checkedVlanPortPage({ ...page, items: [{ ...port, instance_generation: admin }] }, true), null);
+  assert.equal(checkedVlanPortPage({ ...page, items: [{
+    ...port, vlan: { ...port.vlan, native: { ...port.vlan.native, trunks: [4096] } },
+  }] }, true)?.ports[0].availability, 'unknown');
+  const calls = [];
+  const controller = new Controller(new API(async (url) => {
+    calls.push(url);
+    return url.endsWith('/session') ? json({
+      principal_id: reader, effective_capabilities: ['state.read', 'inventory.read'],
+    }) : json(page);
+  }, storage()), '/switching/vlans' + query);
+  await controller.refresh();
+  assert.deepEqual(calls, ['/api/v1/session', '/api/v1/ports?limit=25&filter=a%26b&cursor=opaque']);
+  assert.equal(controller.state.switchingVlans.value?.ports[0].native, null);
+});
+
+void test('OpenFlow approved direct routes retain typed snapshot pagination and authorization', async () => {
+  assert.equal(isOpenFlowRoute('/switching/openflow/controllers'), false);
+  assert.equal(openFlowInventoryRoute('a&b', 'cursor', openFlowGroupsRoute),
+    '/switching/openflow/groups-meters?filter=a%26b&cursor=cursor');
+  for (const view of [openFlowFlowsRoute, openFlowGroupsRoute]) {
+    const location = openFlowSnapshotRoute(snapshot, 25, view);
+    assert.equal(location, view + '?snapshot=' + snapshot + '&offset=25');
+    for (const permitted of [true, false]) {
+      const calls = [];
+      const controller = new Controller(new API(async (url) => {
+        calls.push(url);
+        return url.endsWith('/session') ? json({
+          principal_id: reader, effective_capabilities: permitted ? ['state.read', 'inventory.read'] : ['state.read'],
+        }) : json({ snapshot: { id: admin } });
+      }, storage()), location);
+      await controller.refresh();
+      assert.deepEqual(calls, permitted
+        ? ['/api/v1/session', '/api/v1/openflow/snapshots/' + snapshot + '?offset=25&page_size=25']
+        : ['/api/v1/session']);
+      assert.equal(controller.state.openFlowSnapshot.status, permitted ? 'unavailable' : 'denied');
+      assert.equal(controller.state.openFlowSnapshot.value, null);
+    }
   }
 });

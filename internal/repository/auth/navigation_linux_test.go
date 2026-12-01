@@ -13,7 +13,7 @@ import (
 func TestManagerNavigationReadDispatchAndCredentialFence(t *testing.T) {
 	r, _ := fixture(t)
 	r.WithInventory(inventory.New(nil))
-	admin := login(t, r, "admin", false)
+	admin := login(t, r, "admin", true)
 	role := roleID(t, r, admin, "Administrator")
 	createUser(t, r, admin, "navigation-reader", role)
 	other := login(t, r, "navigation-reader", false)

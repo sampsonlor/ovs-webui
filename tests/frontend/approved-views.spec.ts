@@ -99,3 +99,29 @@ test('global search links current Bridge results to a one-hop mobile view', asyn
   expect((await emptyBonds).status()).toBe(200);
   await expect(page.getByText('No Bond Ports match this view.', { exact: true })).toBeVisible();
 });
+
+test('approved VLAN view reads paginated Ports and keeps exact filtering scoped to the page', async ({ page }) => {
+  const name = 'iso-ui-data';
+  const ports = page.waitForResponse((response) =>
+    response.url().includes('/api/v1/ports?limit=25&filter=' + name));
+  expect((await page.goto(fixture.origin + '/switching/vlans?filter=' + name))?.status()).toBe(200);
+  await signIn(page, 'browser-page-search');
+  expect((await ports).status()).toBe(200);
+  await expect(page.getByRole('heading', { name: 'VLANs', exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  const table = page.getByRole('region', { name: 'Port VLAN membership table', exact: true });
+  await expect(table.getByRole('link', { name, exact: true })).toBeVisible();
+  await table.focus();
+  await expect(table).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(() => table.evaluate((region) => region.scrollLeft)).toBeGreaterThan(0);
+  const field = page.getByLabel('Exact VLAN on this page', { exact: true });
+  await field.fill('4096');
+  await page.getByRole('button', { name: 'Filter', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('Enter a VLAN number from 0 to 4095.');
+  await field.fill('4095');
+  await page.getByRole('button', { name: 'Filter', exact: true }).click();
+  await expect(page.getByText('No explicit VLAN matches on this page.', { exact: true })).toBeVisible();
+  const indexed = page.getByRole('link', { name: 'Search VLAN entries across inventory', exact: true });
+  expect(new URL(await indexed.getAttribute('href') ?? '', fixture.origin).searchParams.get('kind')).toBe('vlan');
+});
