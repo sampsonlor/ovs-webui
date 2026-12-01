@@ -902,6 +902,75 @@ void test('paging rejects external generation changes instead of presenting mixe
   );
 });
 
+void test('workspace rereads its whole snapshot after a Safe Apply invalidates a Ports cursor', async (t) => {
+  const { login, store } = await httpFixture(t);
+  const alice = await login('alice');
+  const { session } = stage(store, 'alice');
+  store.validations.policyChange('available');
+  const { result: validation } = validateStaged(store, session);
+  const command = {
+    ...validationCommand(store),
+    validationId: validation.id,
+    reason: 'Synthetic pagination interleave',
+  };
+  const accepted = store.transactions.start(session, command, command.requestId);
+  assert.equal(accepted.status, 202);
+
+  const listPorts = alice.client.listPorts.bind(alice.client);
+  const controller = new WorkspaceController(alice.client);
+  await controller.refresh();
+  const queued = controller.getSnapshot();
+  assert.equal(queued.phase, 'ready');
+  assert.equal(queued.transaction.phase, 'queued');
+
+  let firstPages = 0;
+  let interleaved = false;
+  alice.client.listPorts = async (query) => {
+    if (!query?.cursor) firstPages++;
+    else if (!interleaved) {
+      interleaved = true;
+      store.transactions.tick();
+      store.transactions.tick();
+      store.transactions.tick();
+      assert.notEqual(
+        store.meta('inventory').generation,
+        queued.inventory.generation,
+      );
+      const expired = store.inventory(query.cursor);
+      assert.equal(expired.status, 409);
+      assert.equal(expired.body.code, 'CANDIDATE_STALE');
+    }
+    return listPorts(query);
+  };
+  const writesBefore = store.db
+    .prepare('SELECT COUNT(*) AS total FROM requests')
+    .get().total;
+  await controller.pollValidation();
+  const updated = controller.getSnapshot();
+  assert.equal(firstPages, 2);
+  assert.equal(updated.phase, 'ready');
+  assert.equal(updated.transaction.id, accepted.body.id);
+  assert.equal(updated.transaction.evidence.databaseCommit, 'committed');
+  assert.equal(
+    updated.inventory.generation,
+    updated.workspace.candidate.currentGeneration,
+  );
+  assert.equal(
+    updated.inventory.generation,
+    updated.snapshot.candidate.currentGeneration,
+  );
+  assert.notEqual(updated.inventory.generation, queued.inventory.generation);
+  assert.ok(
+    updated.inventory.items.every(
+      (port) => port.generation === updated.inventory.generation,
+    ),
+  );
+  assert.equal(
+    store.db.prepare('SELECT COUNT(*) AS total FROM requests').get().total,
+    writesBefore,
+  );
+});
+
 void test('a disposed session cannot repopulate state from delayed reads', async (t) => {
   const { login } = await httpFixture(t);
   const alice = await login('alice');

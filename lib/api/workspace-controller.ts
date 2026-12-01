@@ -278,15 +278,21 @@ export class WorkspaceController {
       const [snapshot, inventory] = await Promise.all([
         this.client.readCandidate(),
         readPinnedInventory(this.client).catch((error: unknown) => {
-          if (
-            error instanceof ApiProblemError &&
-            error.problem.code === 'PROVIDER_UNAVAILABLE'
-          )
-            return null;
+          if (error instanceof ApiProblemError) {
+            if (error.problem.code === 'PROVIDER_UNAVAILABLE') return null;
+            // A continuation cursor expires when Safe Apply publishes a new
+            // inventory snapshot. Read a fresh workspace and first page.
+            if (
+              error.problem.status === 409 &&
+              error.problem.code === 'CANDIDATE_STALE'
+            )
+              return undefined;
+          }
           throw error;
         }),
       ]);
       if (
+        inventory === undefined ||
         workspace.candidate.id !== snapshot.candidate.id ||
         workspace.candidate.revision !== snapshot.candidate.revision ||
         workspace.candidate.currentGeneration !==

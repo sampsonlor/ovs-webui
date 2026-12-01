@@ -6,6 +6,7 @@ allowBuilds:
 overrides:
   '@dotenvx/dotenvx>systeminformation': 5.33.16
   'ajv@8>fast-uri': 3.1.7
+  'cross-spawn@>=7.0.0 <7.1.0': 7.1.0
   'express@5>body-parser': 2.4.0
   'express@5>proxy-addr': 2.0.8
   'miniflare@4.20260515.0>sharp': 0.35.5
