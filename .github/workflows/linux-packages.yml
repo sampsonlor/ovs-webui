@@ -6,6 +6,8 @@ on:
     paths:
       - 'packaging/**'
       - 'tests/packaging/**'
+      - 'docs/implementation/PHASE1_OPERATOR_GUIDE_v0.1.md'
+      - 'docs/implementation/MANAGEMENT_BACKUP_v0.1.md'
       - '.github/workflows/linux-packages.yml'
       - 'cmd/ovs-mgrd/main_linux.go'
       - 'cmd/ovs-mgrd/offline_restore_linux.go'
@@ -23,6 +25,8 @@ on:
     paths:
       - 'packaging/**'
       - 'tests/packaging/**'
+      - 'docs/implementation/PHASE1_OPERATOR_GUIDE_v0.1.md'
+      - 'docs/implementation/MANAGEMENT_BACKUP_v0.1.md'
       - '.github/workflows/linux-packages.yml'
       - 'cmd/ovs-mgrd/main_linux.go'
       - 'cmd/ovs-mgrd/offline_restore_linux.go'
@@ -271,14 +275,40 @@ jobs:
           if test "$PILOT_DISTRIBUTION:$PILOT_ARCH" = ubuntu:arm64; then
             transport+=(--virtio-serial-ssh --readonly-inputs)
           fi
+          if test "$PILOT_DISTRIBUTION:$PILOT_ARCH:$PILOT_FORMAT" = ubuntu:amd64:deb; then
+            transport+=(--operator-guide-rehearsal)
+          fi
           python3 -B tests/packaging/ubuntu_qemu_pilot.py --distribution "$PILOT_DISTRIBUTION" --arch "$PILOT_ARCH" --format "$PILOT_FORMAT" \
             --pair "$RUNNER_TEMP/ovs-package-pair" --candidate "$CANDIDATE_COMMIT" "${transport[@]}" > "$report_dir/pilot.tmp"
           mv "$report_dir/pilot.tmp" "$report_dir/pilot.json"
           printf 'Verified %s %s %s install, upgrade, removal, reinstall and reboot.\n' "$PILOT_DISTRIBUTION" "$PILOT_ARCH" "$PILOT_FORMAT" >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain the exact guide inputs alongside the Noble amd64 DEB report
+        if: ${{ matrix.distribution == 'ubuntu' && matrix.arch == 'amd64' && matrix.format == 'deb' }}
+        run: |
+          python3 - "$RUNNER_TEMP/ovs-package-pilot" <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          import sys
+
+          report_dir = Path(sys.argv[1])
+          report = json.loads((report_dir / "pilot.json").read_bytes())["operator_guide_preparation"]
+          guide_dir = report_dir / "operator-guide-inputs"
+          guide_dir.mkdir(mode=0o700)
+          for phase, name in (
+              ("initialization", "PHASE1_OPERATOR_GUIDE_v0.1.md"),
+              ("sealed_restore", "MANAGEMENT_BACKUP_v0.1.md"),
+          ):
+              raw = (Path("docs/implementation") / name).read_bytes()
+              if hashlib.sha256(raw).hexdigest() != report[phase]["guide_sha256"]:
+                  raise SystemExit("archived operator guide digest differs from the rehearsal")
+              (guide_dir / name).write_bytes(raw)
+          PY
+          printf 'Rehearsed guide-led prior-package initialization and candidate-package sealed restore preparation.\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Retain the sanitized result of this one cell
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ${{ matrix.distribution }}-${{ matrix.release }}-${{ matrix.arch }}-${{ matrix.format }}-pilot
-          path: ${{ runner.temp }}/ovs-package-pilot/pilot.json
+          path: ${{ runner.temp }}/ovs-package-pilot/
           if-no-files-found: error
           retention-days: 7

@@ -32,6 +32,19 @@ INRELEASE_SHA256 = {
     "noble-updates": "7853b02fa797680214b771bcbadc170513350705f6dd8b4ac783dcbbc4dead05",
 }
 PACKAGES = ("openvswitch-common", "openvswitch-switch")
+STOCK_APT_PACKAGES = (*PACKAGES, "python3-openvswitch")
+STOCK_IMAGE_FIELDS = ("Package", "Architecture", "Version", "Source", "Pre-Depends", "Depends",
+                      "Conflicts", "Breaks", "Replaces", "Provides", "Recommends", "Suggests", "Multi-Arch")
+STOCK_PYTHON_PINS = {
+    "amd64": {
+        "3.3.0-1ubuntu3.2": (1031194, "5c1a0cb7286c3d40878f985a4215e9e5bf7b89a97df64771e2e7573f14458378"),
+        "3.3.9-0ubuntu0.24.04.1": (1033930, "7b19b7fd243c13ddf97adc57caf59510da549778072ea1b90e65109df71ceb91"),
+    },
+    "arm64": {
+        "3.3.0-1ubuntu1": (1026458, "16905933421ecf32ad0b45babc2d8c3fb819da0f5165d2b126e113b675479078"),
+        "3.3.9-0ubuntu0.24.04.1": (1030954, "ed1aa87526344a2eebea3bb7a7f5b4bb705c3f606e833d815b1d98c219fb29dd"),
+    },
+}
 MAX_RELEASE = 512 << 10
 MAX_INDEX = 12 << 20
 MAX_OPEN_INDEX = 32 << 20
@@ -66,21 +79,52 @@ def release_index(release, pocket, arch):
     return result
 
 
-def selected_packages(document, version, arch):
-    found = {name: [] for name in PACKAGES}
+def stock_control_fields(document):
+    fields = {}
+    current = ""
+    for line in document.rstrip("\r\n").splitlines():
+        if line.startswith((" ", "\t")):
+            require(current not in STOCK_IMAGE_FIELDS, "unexpected folded stock package control field")
+            continue
+        field, separator, value = line.partition(":")
+        require(separator and re.fullmatch(r"[A-Za-z0-9-]+", field) and field not in fields,
+                "invalid or duplicate stock package control field")
+        current = field
+        fields[field] = value.strip()
+    return {name: fields[name] for name in STOCK_IMAGE_FIELDS if name in fields}
+
+
+def selected_packages(document, version, arch, *, stock_apt=False):
+    found = {name: [] for name in STOCK_APT_PACKAGES if stock_apt or name in PACKAGES}
     for stanza in document.split("\n\n"):
         names = re.findall(r"(?m)^Package: (\S+)$", stanza)
-        if len(names) != 1 or names[0] not in found:
+        if not any(name in found for name in names):
             continue
+        require(len(names) == 1, "duplicate Package identity in signed OVS stanza")
         fields = [line.partition(": ")[0] for line in stanza.splitlines() if line and not line.startswith((" ", "\t"))]
         require(len(fields) == len(set(fields)), "duplicate fields in signed OVS package stanza")
         name = names[0]
-        found[name].append(package_metadata(stanza, name, version, arch))
+        metadata = package_metadata(stanza, name, version, arch)
+        if stock_apt:
+            metadata["control"] = stock_control_fields(stanza)
+        found[name].append(metadata)
     for name, candidates in found.items():
         expected = f"pool/main/o/openvswitch/{name}_{version}_{arch}.deb"
         require(len(candidates) == 1 and candidates[0]["archive_filename"] == expected and
                 candidates[0]["source"].partition(" ")[0] == "openvswitch", "signed OVS package, version or source pathname differs")
     return {name: candidates[0] for name, candidates in found.items()}
+
+
+def verify_stock_python_pin(arch, package):
+    require((package["size"], package["sha256"]) == STOCK_PYTHON_PINS[arch].get(package["version"]),
+            "stock Python package differs from the reviewed native digest")
+
+
+def stock_package_record(package, control_output):
+    require(stock_control_fields(control_output) == package["control"],
+            "stock DEB control fields differ from the authenticated index")
+    return {**package["control"], "Filename": package["archive_filename"], "Size": package["size"],
+            "SHA256": package["sha256"], "control_and_payload_sha256_verified": True}
 
 
 @contextmanager
@@ -120,7 +164,7 @@ def inspect_payload(archive, package, arch):
     return files
 
 
-def acquire_slot(directory, pocket, version, arch):
+def acquire_slot(directory, pocket, version, arch, *, stock_apt=False):
     source = f"{ARCHIVE}/dists/{pocket}"
     signed, body = directory / "InRelease", directory / "Release"
     fetch(f"{source}/InRelease", signed, MAX_RELEASE)
@@ -141,21 +185,31 @@ def acquire_slot(directory, pocket, version, arch):
         raw = stream.read(uncompressed["size"] + 1)
     require(len(raw) == uncompressed["size"] and hashlib.sha256(raw).hexdigest() == uncompressed["sha256"],
             "signed clear Packages differs")
-    packages = selected_packages(raw.decode("utf-8"), version, arch)
+    packages = selected_packages(raw.decode("utf-8"), version, arch, stock_apt=stock_apt)
+    if stock_apt:
+        verify_stock_python_pin(arch, packages["python3-openvswitch"])
+    stock = {}
     for name, package in packages.items():
         path = directory / (name + ".deb")
         fetch(f"{ARCHIVE}/{package['archive_filename']}", path, min(MAX_DEB, package["size"]))
         require(path.stat().st_size == package["size"] and digest(path) == package["sha256"], "downloaded OVS DEB differs from signed index")
-        package["payload"] = inspect_deb(path, name, version, directory, arch)
+        if stock_apt:
+            control = command(["/usr/bin/dpkg-deb", "--field", str(path)], directory, timeout=10)
+            stock[name] = stock_package_record(package, control)
+            del package["control"]
+        if name in PACKAGES:
+            package["payload"] = inspect_deb(path, name, version, directory, arch)
     body.unlink()
-    return {"pocket": pocket, "version": version, "inrelease_sha256": signed_digest, "signer": SIGNER,
-            "package_indexes": index, "packages": packages}
+    return ({"pocket": pocket, "version": version, "inrelease_sha256": signed_digest, "signer": SIGNER,
+             "package_indexes": index, "packages": {name: packages[name] for name in PACKAGES}}, stock)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=NATIVE_MACHINE, required=True)
     parser.add_argument("--output", type=Path, required=True, help="new acquisition directory under a private owner directory")
+    parser.add_argument("--retain-stock-apt-inputs", action="store_true",
+                        help="verify and retain all native stock APT rehearsal inputs")
     args = parser.parse_args()
     require_native_host(args.arch)
     require(KEYRING.is_file(), "Ubuntu archive keyring unavailable")
@@ -170,16 +224,27 @@ def main():
         prepared = Path(temp) / "prepared"
         prepared.mkdir(mode=0o700)
         evidence = {}
+        stock_slots = {}
         for slot, identity in SLOTS[args.arch].items():
             directory = prepared / slot
             directory.mkdir(mode=0o700)
-            evidence[slot] = acquire_slot(directory, *identity, args.arch)
+            evidence[slot], stock = acquire_slot(directory, *identity, args.arch, stock_apt=args.retain_stock_apt_inputs)
+            if args.retain_stock_apt_inputs:
+                stock_slots[slot] = {**evidence[slot], "packages": stock}
         schema_key = ("openvswitch-switch", "vswitch.ovsschema")
         schema_a, schema_b = (evidence[slot]["packages"][schema_key[0]]["payload"][schema_key[1]] for slot in SLOTS[args.arch])
         manifest = {"scope": "signed-ovs-rehearsal-inputs-only", "snapshot": SNAPSHOT, "architecture": args.arch, "slots": evidence,
                     "schema_bytes_equal": schema_a["sha256"] == schema_b["sha256"]}
         data = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("ascii")
         (prepared / "manifest.json").write_bytes(data)
+        if args.retain_stock_apt_inputs:
+            stock_manifest = {
+                "scope": "signed-noble-stock-apt-inputs-only", "format": 1, "snapshot": SNAPSHOT,
+                "architecture": args.arch, "slots": stock_slots, "daemon_input_manifest_sha256": hashlib.sha256(data).hexdigest(),
+                "installed_dpkg_status_observed": False, "dependency_closure_observed": False,
+            }
+            (prepared / "stock-apt-inputs.json").write_text(
+                json.dumps(stock_manifest, indent=2, sort_keys=True) + "\n", encoding="ascii")
         require(not os.path.lexists(output), "destination appeared during acquisition")
         prepared.rename(output)
         sys.stdout.buffer.write(data)

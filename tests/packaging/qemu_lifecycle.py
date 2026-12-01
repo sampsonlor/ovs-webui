@@ -895,7 +895,27 @@ def stage_offline_ovs(work, port, args, nonce, before, packages, *, inputs_stage
             "guest did not verify the reviewed offline OVS inputs")
 
 
-def prepare_package_guest(work, port, args, nonce, before, *, readonly_rows=None):
+def guide_input(name):
+    return REPO / "docs/implementation" / name
+
+
+def reviewed_guide_digests(args):
+    if not getattr(args, "operator_guide_rehearsal", False):
+        return {}
+    from guide_rehearsal import GUIDES, MAX_GUIDE
+
+    require((args.distribution, args.release, args.arch, args.format) == ("ubuntu", "24.04", "amd64", "deb") and
+            not args.virtio_serial_ssh and not args.readonly_inputs and args.verify_restore_isolation and args.verify_restore_install,
+            "operator guide rehearsal requires the Noble amd64 DEB restore trial")
+    digests = {}
+    for name in GUIDES:
+        path = guide_input(name)
+        require(0 < path.stat().st_size <= MAX_GUIDE, "invalid checked-out operator guide size")
+        digests[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return digests
+
+
+def prepare_package_guest(work, port, args, nonce, before, *, readonly_rows=None, guide_digests=None):
     interpreter = args.guest_python
     guest(work, port, [interpreter, "-I", "-B", "-c", GUEST_PREPARE, nonce, before["machine_id"], before["boot_id"]],
           action="prepare")
@@ -912,15 +932,23 @@ def prepare_package_guest(work, port, args, nonce, before, *, readonly_rows=None
            GUEST_ROOT + "/launcher/tests/packaging/guest_os_release.py", 1 << 20)
     upload(work, port, interpreter, REPO / "packaging/build_artifacts.py", GUEST_ROOT + "/launcher/packaging/build_artifacts.py", 1 << 20)
     upload(work, port, interpreter, REPO / "tests/packaging/provision_dummy_ovs.py", GUEST_OVS, 1 << 20)
+    if guide_digests:
+        from guide_rehearsal import MAX_GUIDE
+
+        script_directory = GUEST_ROOT + "/launcher/tests/packaging/"
+        upload(work, port, interpreter, REPO / "tests/packaging/guide_rehearsal.py",
+               script_directory + "guide_rehearsal.py", 1 << 20)
+        for name, digest in guide_digests.items():
+            upload(work, port, interpreter, guide_input(name), script_directory + name, MAX_GUIDE, digest)
 
 
-def exercise(work, port, args, nonce, before, offline_ovs=None, *, readonly_rows=None):
-    prepare_package_guest(work, port, args, nonce, before, readonly_rows=readonly_rows)
+def exercise(work, port, args, nonce, before, offline_ovs=None, *, readonly_rows=None, guide_digests=None):
+    prepare_package_guest(work, port, args, nonce, before, readonly_rows=readonly_rows, guide_digests=guide_digests)
     staged = readonly_rows is not None
     if offline_ovs:
         stage_offline_ovs(work, port, args, nonce, before, offline_ovs, inputs_staged=staged)
     start_package_fixture(work, port, args.guest_python, nonce)
-    return exercise_installed_packages(work, port, args, nonce, before, inputs_staged=staged)
+    return exercise_installed_packages(work, port, args, nonce, before, inputs_staged=staged, guide_digests=guide_digests)
 
 
 def start_package_fixture(work, port, interpreter, nonce):
@@ -928,7 +956,8 @@ def start_package_fixture(work, port, interpreter, nonce):
           action="start-ovs-fixture", timeout=110)
 
 
-def exercise_installed_packages(work, port, args, nonce, before, *, schema_checker_sha256=None, inputs_staged=False):
+def exercise_installed_packages(work, port, args, nonce, before, *, schema_checker_sha256=None, inputs_staged=False,
+                                guide_digests=None):
     interpreter = args.guest_python
     prior = GUEST_ROOT + "/artifacts/prior." + args.format
     candidate = GUEST_ROOT + "/artifacts/candidate." + args.format
@@ -942,6 +971,10 @@ def exercise_installed_packages(work, port, args, nonce, before, *, schema_check
         operation.append("--verify-post-upgrade-recovery")
     if getattr(args, "verify_restore_install", False):
         operation.append("--verify-restore-install")
+    if guide_digests:
+        from guide_rehearsal import OPERATOR_GUIDE
+
+        operation.extend(("--operator-guide-sha256", guide_digests[OPERATOR_GUIDE]))
     if schema_checker_sha256 is not None:
         require(args.distribution == "almalinux" and HASH.fullmatch(schema_checker_sha256), "unreviewed guest SQLite checker")
         operation.extend(("--sqlite-checker-sha256", schema_checker_sha256))
@@ -1030,6 +1063,7 @@ def accept_restore_install(report, before, after, isolated, resumed):
 
 
 def qualification(args):
+    guide_digests = reviewed_guide_digests(args)
     with tempfile.TemporaryDirectory(prefix="ovs-package-qemu-") as tmp:
         work = Path(tmp).resolve()
         require(work.stat().st_mode & 0o077 == 0, "work directory is not private")
@@ -1077,11 +1111,20 @@ def qualification(args):
                 port = SerialEndpoint(port, vm.pid)
             with boot_endpoint(work, port) as first:
                 before = wait_guest(vm, work, first, args, nonce)
-                prefix = exercise(work, first, args, nonce, before, offline_ovs, readonly_rows=readonly_rows)
+                prefix = exercise(work, first, args, nonce, before, offline_ovs, readonly_rows=readonly_rows,
+                                  guide_digests=guide_digests)
             with boot_endpoint(work, port, control_path=SERIAL_AFTER_BOOT) as second:
                 after = wait_guest(vm, work, second, args, nonce, before)
                 result = guest(work, second, prefix + ["verify-reboot", "--nonce", nonce], action="verify-reboot", timeout=300)
-                report = accept_report(args, before, after, json.loads(result.stdout))
+                reboot_report = json.loads(result.stdout)
+                report = accept_report(args, before, after, reboot_report)
+                if guide_digests:
+                    from guide_rehearsal import INITIALIZATION_PHASE, OPERATOR_GUIDE, accept_evidence
+
+                    report["operator_guide_preparation"] = {
+                        "initialization": accept_evidence(INITIALIZATION_PHASE, guide_digests[OPERATOR_GUIDE],
+                                                          reboot_report["prior"], reboot_report["operator_guide_initialization"]),
+                    }
                 if args.verify_restore_isolation:
                     guest(work, second, prefix + ["prepare-restore-isolation", "--nonce", nonce],
                           action="prepare-restore-isolation", timeout=210)
@@ -1096,8 +1139,16 @@ def qualification(args):
                     report["restore_isolation"] = accept_restore_isolation(witness["isolation"], before, after, isolated)
                     report["restore_custody"] = accept_restore_custody(witness["custody"])
                     if getattr(args, "verify_restore_install", False):
-                        guest(work, third, prefix + ["prepare-restore-install", "--nonce", nonce],
-                              action="prepare-restore-install", timeout=420)
+                        preparation = prefix + ["prepare-restore-install", "--nonce", nonce]
+                        if guide_digests:
+                            from guide_rehearsal import BACKUP_GUIDE, PREPARATION_PHASE
+
+                            preparation.extend(("--operator-guide-sha256", guide_digests[BACKUP_GUIDE]))
+                        result = guest(work, third, preparation, action="prepare-restore-install", timeout=420)
+                        if guide_digests:
+                            report["operator_guide_preparation"]["sealed_restore"] = accept_evidence(
+                                PREPARATION_PHASE, guide_digests[BACKUP_GUIDE], reboot_report["candidate"], json.loads(result.stdout),
+                            )
                         reboot_guest(work, third)
                 if getattr(args, "verify_restore_install", False):
                     with boot_endpoint(work, port, control_path=SERIAL_INSTALL_BOOT) as fourth:
@@ -1134,6 +1185,7 @@ def main():
     parser.add_argument("--verify-post-upgrade-recovery", action="store_true", help="exercise worker loss after a native Deb upgrade commits")
     parser.add_argument("--verify-restore-isolation", action="store_true", help="check persistent restore isolation after an additional Ubuntu DEB boot")
     parser.add_argument("--verify-restore-install", action="store_true", help="resume an actual in-place restore across a fourth Ubuntu DEB boot")
+    parser.add_argument("--operator-guide-rehearsal", action="store_true", help="execute reviewed guide commands in the Noble amd64 DEB restore trial")
     parser.add_argument("--offline-ovs-debs", "--ubuntu-ovs-debs", type=Path,
                         help="reviewed Ubuntu 24.04 or Debian 13 OVS DEB manifest next to its exact packages")
     parser.add_argument("--offline-ovs-debs-sha256", "--ubuntu-ovs-debs-sha256",

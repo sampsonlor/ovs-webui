@@ -102,9 +102,12 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
 - **TLS.** For managed TLS, upload the candidate chain and paired key with an
   elevated session. Check SAN, chain, validity and fingerprint. Activate using
   the current strong ETag, open a fresh HTTPS connection under the candidate,
-  and confirm within the 120-second trial. If the trial expires, establish
-  trust with the previous identity and inspect the original Job. Static file
-  TLS follows the configured certificate files. [TLS activation and recovery](SECRETSTORE_TLS_v0.1.md)
+  and confirm within the 120-second trial. A correlated
+  `TLS_FRESH_CONNECTION_REQUIRED` with `not-started` allows a fresh review
+  over a new connection. For a lost confirmation reply, recover the original
+  request receipt. If the trial expires, establish trust with the previous
+  identity and inspect the original Job. Static file TLS follows the
+  configured certificate files. [TLS activation and recovery](SECRETSTORE_TLS_v0.1.md)
 - **Diagnostics.** Select Link/LACP or Active Interface Counter for the exact
   object and inspect the Job's bounded samples, unavailable sources and
   partial results. Support Bundle lets the authorized owner select Runtime,

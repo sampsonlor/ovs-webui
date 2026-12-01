@@ -185,7 +185,7 @@ G1 = Domain/unit/lint/static/fuzz；G2 = 公共 API/兼容与客户端契约；G
 | OP-04 | Jobs `/operations/jobs` | 局部 | persistent Job list, ownership and cancellation policy | [#37](https://github.com/sampsonlor/ovs-webui/issues/37)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G2 G3 G5 G6 UX |
 | OP-05 | Job Detail `/operations/jobs/{id}` | 局部 | authoritative Job detail and linked resources | [#37](https://github.com/sampsonlor/ovs-webui/issues/37)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G2 G3 G5 G6 UX |
 | OP-06 | Audit `/operations/audit` | 局部 | manager-authoritative immutable Audit query/export | [#37](https://github.com/sampsonlor/ovs-webui/issues/37)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G2 G3 G6 UX |
-| OP-07 | Support Bundle `/operations/support-bundle` | 未实现 | bounded redacted OVS Support Bundle Job | [#46](https://github.com/sampsonlor/ovs-webui/issues/46)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G3 G6 UX |
+| OP-07 | Support Bundle `/operations/support-bundle` | 正式入口，兼容复数路径书签 | bounded redacted OVS Support Bundle Job | [#46](https://github.com/sampsonlor/ovs-webui/issues/46)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G3 G6 UX |
 
 ### Change Control
 

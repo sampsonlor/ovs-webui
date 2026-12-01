@@ -18,6 +18,26 @@ The two `ovsdb-tool` binaries and schemas are unpacked from those packages.
 The runner also verifies and stages the exact `libunbound8` and
 `libevent-2.1-7t64` dependencies in its private working directory.
 
+The native CI invokes acquisition with `--retain-stock-apt-inputs`. This
+also verifies the exact native `python3-openvswitch` package for each role
+against the same signed index and reviewed byte digest. Its separate
+`stock-apt-inputs.json` binds the three DEBs per role, their package-control
+dependency clauses and the original two-package daemon-manifest digest.
+The stock receipt scopes its claims to signed archive material. The
+existing file-conversion and process handoff retain their original
+two-package manifest.
+
+Stock APT resolution needs separate prior and candidate guest states.
+Before that rehearsal, provision two disposable overlays per architecture
+with the already configured exact three-package tuple and an authenticated
+native dependency closure. Use the authenticated Noble cloud image, guest
+identity and read-only input media helpers already used below. Bind each
+resolution receipt to the live dpkg status digest, role, architecture,
+reviewed media and boot identity. The prior overlay supplies the forward
+plan and the candidate overlay supplies the reverse plan. Retain only the
+bounded resolution evidence. Qualify package dispatch, service activation,
+interruption recovery and native database restoration separately.
+
 Run this on the matching unprivileged Ubuntu 24.04 host with the Ubuntu
 archive keyring, Python 3, dpkg, curl, GnuPG and APT. Set `arch` to `amd64`
 or `arm64` to match the host.

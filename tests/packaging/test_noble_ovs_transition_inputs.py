@@ -61,6 +61,45 @@ class NobleOVSTransitionInputTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "archive identity"):
             inputs.selected_packages(packages, VERSION, arch)
 
+    def test_stock_selection_keeps_existing_two_package_scope(self):
+        stock = "\n".join(stanza(name) for name in inputs.STOCK_APT_PACKAGES)
+        self.assertEqual(set(inputs.selected_packages(stock, VERSION, ARCH)), set(inputs.PACKAGES))
+        chosen = inputs.selected_packages(stock, VERSION, ARCH, stock_apt=True)
+        self.assertEqual(set(chosen), set(inputs.STOCK_APT_PACKAGES))
+        python = chosen["python3-openvswitch"]
+        self.assertEqual(python["control"], {"Package": "python3-openvswitch", "Architecture": ARCH, "Version": VERSION,
+                                             "Source": "openvswitch"})
+        for changed in (stock + "\n" + stanza("python3-openvswitch"),
+                        stock.replace("Package: python3-openvswitch", "Package: python3-openvswitch\nPackage: extra"),
+                        stock.replace(stanza("python3-openvswitch"), stanza("python3-openvswitch", VERSION, "all")),
+                        "\n".join(stanza(name) for name in inputs.PACKAGES)):
+            with self.subTest(changed=changed), self.assertRaises(RuntimeError):
+                inputs.selected_packages(changed, VERSION, ARCH, stock_apt=True)
+
+    def test_stock_python_checks_native_digest_and_real_control_agreement(self):
+        for arch, roles in inputs.SLOTS.items():
+            other = "arm64" if arch == "amd64" else "amd64"
+            for _, version in roles.values():
+                size, pin = inputs.STOCK_PYTHON_PINS[arch][version]
+                metadata = {"size": size, "sha256": pin, "version": version}
+                inputs.verify_stock_python_pin(arch, metadata)
+                for invalid in ({**metadata, "sha256": "1"*64}, {**metadata, "size": size + 1}):
+                    with self.assertRaisesRegex(RuntimeError, "reviewed native digest"):
+                        inputs.verify_stock_python_pin(arch, invalid)
+                with self.assertRaisesRegex(RuntimeError, "reviewed native digest"):
+                    inputs.verify_stock_python_pin(other, metadata)
+
+        package_name = "python3-openvswitch"
+        depends = "python3 (<< 3.13), python3 (>= 3.12~), python3-sortedcontainers"
+        control = stanza(package_name) + "Depends: " + depends + "\n"
+        document = "\n".join([*(stanza(name) for name in inputs.PACKAGES), control])
+        package = inputs.selected_packages(document, VERSION, ARCH, stock_apt=True)[package_name]
+        self.assertEqual(inputs.stock_package_record(package, control + "\n")["Depends"], depends)
+        for changed in (control.replace(depends, "python3"), control.replace("Source: openvswitch", "Source: other"),
+                        control + "Depends: python3\n", control + " unintended continuation\n"):
+            with self.subTest(changed=changed), self.assertRaises(RuntimeError):
+                inputs.stock_package_record(package, changed)
+
     def test_payload_review_hashes_elf_and_schema_without_extracting_files(self):
         buffers = BytesIO()
         schema = json.dumps({"name": "Open_vSwitch", "version": "8.5.0",

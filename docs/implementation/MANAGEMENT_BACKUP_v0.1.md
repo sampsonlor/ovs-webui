@@ -1,6 +1,6 @@
 # Management backup and restore evidence
 
-The root maintenance command `ovs-mgrd --create-offline-backup-pair`
+The root maintenance command `/usr/libexec/ovs-mgrd --create-offline-backup-pair`
 accepts an existing private destination through `--backup-pair-root`.
 Supply the installed web service UID and GID with `--webd-uid` and
 `--webd-gid`. The database paths default to the packaged management state
@@ -20,7 +20,7 @@ versions, schema versions, sizes and SHA-256 digests. Existing ciphertext,
 checkpoints and generation history are part of the images. The owner's key
 files stay in their separate private storage.
 
-`ovs-mgrd --verify-offline-backup-pair <id> --backup-pair-root <directory>`
+`/usr/libexec/ovs-mgrd --verify-offline-backup-pair <id> --backup-pair-root <directory>`
 verifies the original pair and reports key version metadata from
 `secret_records` by partition.
 
@@ -32,10 +32,10 @@ chain. The staging command reads the sealed backup pair and creates a new stage
 ID. It takes no database, service or key arguments.
 
 ```sh
-ovs-mgrd --stage-offline-restore-pair "$backup_id" \
+/usr/libexec/ovs-mgrd --stage-offline-restore-pair "$backup_id" \
   --backup-pair-root "$backup_root" --restore-stage-root "$stage_root"
 
-ovs-mgrd --verify-offline-restore-stage "$stage_id" \
+/usr/libexec/ovs-mgrd --verify-offline-restore-stage "$stage_id" \
   --restore-stage-root "$stage_root"
 ```
 

@@ -102,6 +102,7 @@ import {
 } from './diagnostics.ts';
 import {
   authorizedSupportScopes,
+  legacySupportBundleRoute,
   supportBundleID,
   supportBundlePath,
   supportBundleResultRoute,
@@ -209,6 +210,7 @@ function existingPage(path: string) {
   if (/^\/changes\/apply\/[0-9a-f-]{36}$/u.test(path))
     return '/changes/transactions/' + path.slice('/changes/apply/'.length);
   if (path === '/admin/configuration') return vlanTransferRoute;
+  if (path === legacySupportBundleRoute) return supportBundleRoute;
   return path;
 }
 function initial(path: string): Model {

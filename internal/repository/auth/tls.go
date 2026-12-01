@@ -59,7 +59,14 @@ func (r *Repository) ExecuteTLS(ctx context.Context, credential string, input tl
 	if err != nil {
 		return out, err
 	}
-	payload, _ := json.Marshal(input)
+	fingerprintInput := input
+	if op.ID == "confirmCertificate" {
+		// The connection identity is admission evidence, not part of the
+		// original intent. Use the path ID for fingerprinting, matching every
+		// confirmation accepted before this normalization.
+		fingerprintInput.ServedID = path["certificate_id"]
+	}
+	payload, _ := json.Marshal(fingerprintInput)
 	command := requests.Command{Principal: c.PrincipalID, Epoch: input.Epoch, Domain: "management", ID: input.RequestID, Operation: op.ID, Method: input.Method, URI: input.URI, Precondition: input.Precondition, Payload: payload, Sensitive: true, FingerprintKey: r.key}
 	command.Credential, command.Capability = c.CredentialID, aliases[op.Capability]
 	check := func(ctx context.Context) error {

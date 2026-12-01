@@ -130,9 +130,9 @@ void test('local topology requires the selected anchor, same generation and dire
   assert.equal(controller.state.localTopology.value?.links.length, 1);
 });
 
-void test('approved direct URLs reuse formal inventory and change workflows alongside legacy links', () => {
+void test('approved direct URLs reuse formal pages alongside legacy links', () => {
   const api = new API(async () => { throw new Error('This test only resolves a route.'); }, storage());
-  for (const [entry, existing] of [
+  for (const [entry, existing, query = '?filter=test'] of [
     ['/switching/bridges', '/bridges'],
     ['/switching/ports/' + target, '/ports/' + target],
     ['/switching/interfaces', '/interfaces'],
@@ -140,12 +140,14 @@ void test('approved direct URLs reuse formal inventory and change workflows alon
     ['/changes/workspace/diff', '/changes/validations'],
     ['/changes/apply/' + target, '/changes/transactions/' + target],
     ['/admin/configuration', '/admin/configuration-transfer'],
+    ['/operations/support-bundle', '/operations/support-bundle', '?job_id=' + target],
+    ['/operations/support-bundles', '/operations/support-bundle', '?job_id=' + target],
     ['/switching/spanning-tree', '/switching/spanning-tree'],
     ['/switching/portside', '/switching/portside'],
   ]) {
-    const controller = new Controller(api, entry + '?filter=test');
+    const controller = new Controller(api, entry + query);
     assert.equal(controller.state.path, existing, entry);
-    assert.equal(controller.state.query, '?filter=test', entry);
+    assert.equal(controller.state.query, query, entry);
   }
 });
 

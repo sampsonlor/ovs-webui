@@ -580,7 +580,19 @@ def verify_daemons():
             stat.S_IMODE(ipc.st_mode) == 0o660, "manager IPC ownership or mode changed")
 
 
-def configure_application():
+def reviewed_guide(name, sha256):
+    from guide_rehearsal import GUIDES, MAX_GUIDE
+
+    require(name in GUIDES and re.fullmatch(r"[0-9a-f]{64}", sha256), "invalid guide identity")
+    path = SCRIPT_DIR / name
+    require(path.resolve() == path and 0 < path.stat().st_size <= MAX_GUIDE and private_file(path),
+            "untrusted guide input in the disposable guest")
+    raw = path.read_bytes()
+    require(digest(raw) == sha256, "reviewed guide bytes changed")
+    return raw
+
+
+def configure_application(guide_sha256, prior):
     import pwd
 
     run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", "/nonexistent",
@@ -613,22 +625,31 @@ def configure_application():
     manager.mkdir(parents=True, mode=0o700)
     web.mkdir(mode=0o700)
     os.chown(web, account.pw_uid, account.pw_gid)
-    mgrd = "/usr/libexec/ovs-mgrd"
-    webd = ("runuser", "-u", ACCOUNT, "--", "/usr/libexec/ovs-webd")
-    for cli, database, keys, milestone in (
-            ((mgrd,), manager / "manager.db", "--init-auth-key", "prior-app-manager-data-initialized"),
-            (webd, web / "web.db", "--init-session-key", "prior-app-web-data-initialized")):
-        run(*cli, "--init-database", "--database", database)
-        run(*cli, keys, "--database", database)
-        exercise_stage(milestone)
     password = "package-ci-" + secrets.token_hex(20)
-    bootstrap_started = time.monotonic()
-    run(mgrd, "--bootstrap-admin", "admin", "--database", manager / "manager.db", input_data=(password + "\n").encode())
-    print(f"package fixture bootstrap elapsed ms: {int((time.monotonic() - bootstrap_started) * 1000)}", file=sys.stderr, flush=True)
-    exercise_stage("prior-app-admin-initialized")
+    password_input = (password + "\n").encode()
+    witness = None
+    if guide_sha256 is not None:
+        from guide_rehearsal import INITIALIZATION_PHASE, OPERATOR_GUIDE, accept_evidence, initialize_from_guide
+
+        raw = reviewed_guide(OPERATOR_GUIDE, guide_sha256)
+        witness = initialize_from_guide(raw, prior, password_input, run, exercise_stage)
+        accept_evidence(INITIALIZATION_PHASE, guide_sha256, prior, witness)
+    else:
+        mgrd = "/usr/libexec/ovs-mgrd"
+        webd = ("runuser", "-u", ACCOUNT, "--", "/usr/libexec/ovs-webd")
+        for cli, database, keys, milestone in (
+                ((mgrd,), manager / "manager.db", "--init-auth-key", "prior-app-manager-data-initialized"),
+                (webd, web / "web.db", "--init-session-key", "prior-app-web-data-initialized")):
+            run(*cli, "--init-database", "--database", database)
+            run(*cli, keys, "--database", database)
+            exercise_stage(milestone)
+        bootstrap_started = time.monotonic()
+        run(mgrd, "--bootstrap-admin", "admin", "--database", manager / "manager.db", input_data=password_input)
+        print(f"package fixture bootstrap elapsed ms: {int((time.monotonic() - bootstrap_started) * 1000)}", file=sys.stderr, flush=True)
+        exercise_stage("prior-app-admin-initialized")
     run("systemctl", "enable", "--now", *UNITS)
     exercise_stage("prior-app-services-started")
-    return password
+    return password, witness
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -885,8 +906,10 @@ def exercise(args, arch, host):
         install_prior(kind, prior)
         checkpoint("prior-installed", witness)
 
-        password = configure_application()
+        password, guide_witness = configure_application(args.operator_guide_sha256, report["prior"])
         verify_ready()
+        if guide_witness is not None:
+            report["operator_guide_initialization"] = guide_witness
         exercise_stage("prior-app-tls-ipc-ready")
         credentials = seed_management(password)
         exercise_stage("prior-app-credentials-seeded")
@@ -1313,7 +1336,7 @@ def prove_installed_slots(original, desired, count):
     return live
 
 
-def prepare_restore_install_trial(nonce, host):
+def prepare_restore_install_trial(nonce, host, guide_sha256):
     import pwd
 
     state = ROOT / nonce
@@ -1339,13 +1362,30 @@ def prepare_restore_install_trial(nonce, host):
     for directory in (archive, sealed):
         directory.mkdir(mode=0o700)
     processes = ovs_identity()
+    guide_witness = None
     with watch_forwarding():
-        pair = restore_install_action("--create-offline-backup-pair", "--backup-pair-root", archive,
-                                      "--webd-uid", account.pw_uid, "--webd-gid", account.pw_gid)
-        stage = restore_install_action("--stage-offline-restore-pair", pair["id"],
-                                       "--backup-pair-root", archive, "--restore-stage-root", sealed)
-        require(restore_install_action("--verify-offline-restore-stage", stage["id"], "--restore-stage-root", sealed) == stage,
-                "the stopped pair did not publish and verify its sealed restore source")
+        if guide_sha256 is not None:
+            from guide_rehearsal import BACKUP_GUIDE, PREPARATION_PHASE, accept_evidence, execute_preparation
+
+            package_report = state / "after-reboot.json"
+            require(private_file(package_report), "reviewed post-reboot package evidence missing")
+            evidence = json.loads(package_report.read_bytes())
+            package = approved_package(ROOT / "artifacts" / evidence["candidate_file"])
+            candidate = inspect_package("deb", package, evidence["candidate"]["sha256"], host["arch"])
+            require(package_summary(candidate) == evidence["candidate"], "installed guide candidate identity changed")
+            installed_package(candidate)
+            guide = reviewed_guide(BACKUP_GUIDE, guide_sha256)
+            stage, guide_witness = execute_preparation(
+                guide, evidence["candidate"], state, archive, sealed, account.pw_uid, account.pw_gid, restore_install_action,
+            )
+            accept_evidence(PREPARATION_PHASE, guide_sha256, evidence["candidate"], guide_witness)
+        else:
+            pair = restore_install_action("--create-offline-backup-pair", "--backup-pair-root", archive,
+                                          "--webd-uid", account.pw_uid, "--webd-gid", account.pw_gid)
+            stage = restore_install_action("--stage-offline-restore-pair", pair["id"],
+                                           "--backup-pair-root", archive, "--restore-stage-root", sealed)
+            require(restore_install_action("--verify-offline-restore-stage", stage["id"], "--restore-stage-root", sealed) == stage,
+                    "the stopped pair did not publish and verify its sealed restore source")
         restore_install_stage("backup-sealed")
         source, desired = prepared_install_source(state, nonce, stage["id"], "retained", account.pw_gid)
         restore_install_stage("candidate-prepared")
@@ -1370,6 +1410,8 @@ def prepare_restore_install_trial(nonce, host):
                 "desired": desired, "generation": previous_generation, "previous_epoch": previous_epoch})
     os.sync()
     restore_install_stage("mixed-pair")
+    if guide_witness is not None:
+        print(json.dumps(guide_witness))
 
 
 def reconcile_installed_ovs(expected_previous, expected_root, bad_digest, prior_epochs):
@@ -1526,14 +1568,18 @@ def main():
     lifecycle.add_argument("--sqlite-checker-sha256", help="use the reviewed native checker for closed Alma fixture snapshots")
     lifecycle.add_argument("--verify-post-upgrade-recovery", action="store_true", help="exercise worker loss after a native Deb upgrade commits")
     lifecycle.add_argument("--verify-restore-install", action="store_true", help="retain private synthetic inputs for the Ubuntu restore install trial")
+    lifecycle.add_argument("--operator-guide-sha256", help="rehearse the exact initialization guide in the disposable Ubuntu amd64 DEB trial")
     worker = modes.add_parser("upgrade-worker", help="execute the single preauthorized upgrade inside the lifecycle fixture")
     worker.add_argument("--nonce", required=True)
     worker.add_argument("--candidate", type=Path, required=True)
     worker.add_argument("--candidate-sha256", required=True)
     reboot = modes.add_parser("verify-reboot", help="verify after a harness-initiated VM reboot")
     reboot.add_argument("--nonce", required=True)
-    for mode in ("prepare-restore-isolation", "verify-restore-isolation", "prepare-restore-install", "verify-restore-install"):
+    for mode in ("prepare-restore-isolation", "verify-restore-isolation", "verify-restore-install"):
         modes.add_parser(mode).add_argument("--nonce", required=True)
+    preparation = modes.add_parser("prepare-restore-install")
+    preparation.add_argument("--nonce", required=True)
+    preparation.add_argument("--operator-guide-sha256", help="rehearse the exact backup guide in the disposable Ubuntu amd64 DEB trial")
     args = parser.parse_args()
     if args.mode == "inspect":
         package = inspect_package(args.format, args.package, args.sha256, args.arch)
@@ -1542,12 +1588,16 @@ def main():
         if args.mode == "exercise":
             exercise_stage("exercise-started")
         native, arch, host = guard(args.nonce, progress=exercise_stage if args.mode == "exercise" else None)
+        if getattr(args, "operator_guide_sha256", None) is not None:
+            require((host["distribution"], host["release"], native, arch) == ("ubuntu", "24.04", "deb", "amd64") and
+                    re.fullmatch(r"[0-9a-f]{64}", args.operator_guide_sha256), "operator guide requires the Noble amd64 DEB fixture")
         if args.mode == "exercise":
             exercise_stage("exercise-guard-verified")
             require(args.format in (native, "tar"), "format is outside this VM's acceptance cell")
             require(not args.verify_post_upgrade_recovery or args.format == "deb", "post-upgrade recovery currently requires a native Deb cell")
             require(not args.verify_restore_install or (host["distribution"], args.format) == ("ubuntu", "deb"),
                     "restore installation currently requires an Ubuntu DEB cell")
+            require(args.operator_guide_sha256 is None or args.verify_restore_install, "operator guide requires the restore trial")
             exercise(args, arch, host)
         elif args.mode == "upgrade-worker":
             require(native == "deb", "the upgrade worker requires a native Deb cell")
@@ -1557,7 +1607,7 @@ def main():
         elif args.mode == "verify-restore-isolation":
             verify_restore_isolation_trial(args.nonce, host)
         elif args.mode == "prepare-restore-install":
-            prepare_restore_install_trial(args.nonce, host)
+            prepare_restore_install_trial(args.nonce, host, args.operator_guide_sha256)
         elif args.mode == "verify-restore-install":
             verify_restore_install_trial(args.nonce, host)
         else:
