@@ -5,6 +5,7 @@
     canReadSecurity, securityKind, securityQuery, securityTitle, securityURL, userAccessRoute,
   } from './administration';
   import { formatTime, label, type Locale } from './preferences';
+  import TokenActions from './TokenActions.svelte';
 
   let { model, locale, expert }: { model: Model; locale: Locale; expert: boolean } = $props();
   const kind = $derived(securityKind(model.path, model.query));
@@ -52,6 +53,12 @@
       <label>{t('Filter by name', '按名称筛选')}<input bind:value={filter} maxlength="128" /></label>
       <button type="submit">{t('Filter', '筛选')}</button>
     </form>
+  {/if}
+
+  {#if kind === 'tokens' && model.sessionReady && canReadSecurity(model.session, 'tokens')}
+    {#key (model.session?.principal_id ?? '') + model.query}
+      <TokenActions {model} {locale} tokens={selected?.kind === 'tokens' ? selected.data.items : []} />
+    {/key}
   {/if}
 
   {#if !selected}

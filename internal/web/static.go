@@ -16,7 +16,24 @@ import (
 //go:embed assets
 var staticAssets embed.FS
 
-var uiRoute = regexp.MustCompile(`^/(?:switching/(?:topology|openflow|(?:tunnels|mirrors)(?:/(?:new|[0-9a-f-]{36}))?|(?:spanning-tree|isolation|multicast|qos)(?:/[0-9a-f-]{36})?)|ports(?:/[0-9a-f-]{36}(?:/vlan)?)?|bridges(?:/[0-9a-f-]{36})?|interfaces(?:/[0-9a-f-]{36}(?:/(?:mtu|policing))?)?|changes/(?:candidate|candidates/[0-9a-f-]{36}|validations/[0-9a-f-]{36}|transactions(?:/[0-9a-f-]{36})?|checkpoints(?:/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})?)|operations/(?:health|diagnostics|support-bundles|packet-capture|(?:jobs|events|audit)(?:/[0-9a-f-]{36})?)|admin/configuration-transfer|admin/ovs-lifecycle|admin/capabilities(?:/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})?|overview|visibility/(?:dpdk|offload)|visibility(?:/(?:telemetry|statistics|neighbors|lldp|fdb|endpoints)(?:/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})?)?|administration)?$`)
+const (
+	routeID   = `[0-9a-f-]{36}`
+	routeUUID = `[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`
+	routeV4   = `[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}`
+)
+
+// Static navigation serves the same shell for approved direct links. It does
+// not grant access to the data behind a page or act as a catch-all for APIs.
+var uiRoute = regexp.MustCompile(`^/(?:` +
+	`overview|search|administration|` +
+	`switching(?:/(?:bonds|vlans|topology|openflow(?:/(?:flows|groups-meters))?|` +
+	`(?:tunnels|mirrors)(?:/(?:new|` + routeID + `))?|(?:spanning-tree|isolation|multicast|qos)(?:/` + routeID + `)?))?|` +
+	`(?:switching/)?(?:ports(?:/` + routeID + `(?:/vlan)?)?|bridges(?:/` + routeID + `)?|interfaces(?:/` + routeID + `(?:/(?:mtu|policing))?)?)|` +
+	`changes/(?:candidate|workspace(?:/diff)?|(?:candidates|validations|apply)/` + routeID + `|transactions(?:/` + routeID + `)?|checkpoints(?:/` + routeV4 + `)?)|` +
+	`operations/(?:health|diagnostics|support-bundles|packet-capture|(?:jobs|events|audit)(?:/` + routeID + `)?)|` +
+	`admin/(?:settings|about|management-plane|configuration|configuration-transfer|ovs-lifecycle|access/(?:users|api-tokens|tls)|capabilities(?:/` + routeV4 + `)?)|` +
+	`visibility(?:/(?:local-topology|dpdk|offload|(?:telemetry|statistics|neighbors|lldp|fdb|endpoints)(?:/` + routeUUID + `)?))?` +
+	`)?$`)
 
 func staticHandler(assets fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

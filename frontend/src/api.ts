@@ -1,7 +1,9 @@
 import type {
+  Accepted,
   Problem,
   RequestReceipt,
   Session,
+  Token,
 } from '../../clients/typescript/public-v1.generated';
 import {
   receiptMatches,
@@ -17,6 +19,18 @@ import { supportBundlePath } from './support-bundles.ts';
 import { captureCancellationID, capturePath } from './packet-capture.ts';
 import { checkpointRestorePath, isManagementID } from './checkpoints.ts';
 import { vlanImportPath } from './vlan-transfer.ts';
+import {
+  canRevokeToken,
+  checkedIssuedSecret,
+  tokenElevationRemaining,
+  tokenIssuePath,
+  tokenIssueReceiptID,
+  tokenRevocationID,
+  tokenRevokePath,
+  validTokenIssue,
+  type IssuedToken,
+  type TokenIssue,
+} from './token-actions.ts';
 
 export class APIError extends Error {
   status: number;
@@ -49,6 +63,7 @@ export type Pending = RecoveryIdentity & {
 };
 export type StoragePort = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 type CandidateReview = { id: string; stillCurrent: () => boolean };
+type TokenReview = { input: TokenIssue; stillCurrent: () => boolean };
 
 const debugPath = '/health/debug';
 const restartPath = '/health/service-restarts';
@@ -77,6 +92,7 @@ export class API {
       !/^[0-9a-f-]{36}$/.test(p.request_id) ||
       !/^[0-9a-f-]{36}$/.test(p.request_epoch) ||
       !['workspace', 'management'].includes(p.request_domain) ||
+      ((p.path === tokenIssuePath || tokenRevocationID(p.path)) && p.request_domain !== 'management') ||
       (p.path === checkpointRestorePath &&
         (p.request_domain !== 'workspace' || !isManagementID(p.expected_candidate_id))) ||
       (p.path === interfaceCounterPath &&
@@ -151,6 +167,23 @@ export class API {
     }
     return run();
   }
+  issueToken(input: TokenIssue, stillCurrent: () => boolean): Promise<IssuedToken> {
+    return this.withRequestLock(() => {
+      if (!stillCurrent() || !validTokenIssue(input, this.session) || tokenElevationRemaining(this.session) <= 0)
+        throw new Error('TOKEN_REVIEW_CHANGED');
+      return this.dispatch<IssuedToken>(
+        tokenIssuePath, 'POST', 'management', input, undefined, undefined, { input, stillCurrent },
+      );
+    });
+  }
+  revokeToken(token: Token, stillCurrent: () => boolean): Promise<Accepted> {
+    return this.withRequestLock(() => {
+      const path = tokenRevokePath(token.id);
+      if (!path || !stillCurrent() || !canRevokeToken(this.session, token) || tokenElevationRemaining(this.session) <= 0)
+        throw new Error('TOKEN_REVIEW_CHANGED');
+      return this.dispatch<Accepted>(path, 'POST', 'management', {});
+    });
+  }
   private forget(pending: Pending) {
     const key = this.key(pending.principal_id);
     // A delayed recovery must never remove a newer request's identity.
@@ -164,10 +197,12 @@ export class API {
     body: object,
     revision?: string,
     expectedCandidateID?: string,
+    tokenReview?: TokenReview,
   ): Promise<T> {
     const session = this.session;
     if (!session) throw new Error('SESSION_REQUIRED');
     if (this.pending()) throw new Error('REQUEST_RECOVERY_REQUIRED');
+    if (path === tokenIssuePath && !tokenReview) throw new Error('TOKEN_REVIEW_CHANGED');
     const submitted = (body as { target_ref?: { kind: string; id: string } })
       .target_ref;
     const counterTarget =
@@ -205,6 +240,22 @@ export class API {
         this.forget(pending);
       throw error;
     });
+    if (tokenReview) {
+      // A replay returns only the original receipt. The first response includes
+      // a secret but omits request identity, so correlate it against that receipt.
+      const replayed = tokenIssueReceiptID(result, pending);
+      if (replayed) {
+        if (tokenReview.stillCurrent()) this.forget(pending);
+        return { id: replayed, secret: null } as T;
+      }
+      const issued = checkedIssuedSecret(result, tokenReview.input);
+      if (!issued || !tokenReview.stillCurrent()) throw new Error('TOKEN_RECEIPT_REQUIRED');
+      const receipt = await this.read<RequestReceipt>(receiptURL(pending).replace('/api/v1', ''));
+      if (tokenIssueReceiptID(receipt, pending) !== issued.id) throw new Error('RECEIPT_RESOURCE_MISMATCH');
+      const current = tokenReview.stillCurrent();
+      if (current) this.forget(pending);
+      return { id: issued.id, secret: current ? issued.secret : null } as T;
+    }
     const data = result as Record<string, unknown> | undefined;
     const uuid = (value: unknown) =>
       typeof value === 'string' && /^[0-9a-f-]{14}4[0-9a-f-]{21}$/.test(value);
@@ -248,6 +299,11 @@ export class API {
     );
     if (!receiptMatches(receipt, pending))
       throw new Error('RECEIPT_IDENTITY_MISMATCH');
+    if (pending.path === tokenIssuePath) {
+      if (!tokenIssueReceiptID(receipt, pending)) throw new Error('RECEIPT_RESOURCE_MISMATCH');
+      this.forget(pending);
+      return receipt;
+    }
     // Unknown future receipt states cannot unlock another configuration command.
     if (['accepted', 'completed'].includes(receipt.state)) {
       if (
@@ -260,7 +316,8 @@ export class API {
           pending.path === interfaceCounterPath ||
           pending.path === capturePath ||
           pending.path === debugPath ||
-          pending.path === restartPath) &&
+          pending.path === restartPath ||
+          tokenRevocationID(pending.path)) &&
           !this.referenceMatches('job', receipt.job_ref)) ||
         (pending.path === checkpointRestorePath && receipt.resource_ref?.id !== pending.expected_candidate_id) ||
         (pending.path === interfaceCounterPath &&
@@ -299,6 +356,8 @@ export class API {
     if (path === supportBundlePath)
       return this.referenceMatches('artifact', value);
     if (path === capturePath) return this.referenceMatches('interface', value);
+    const token = tokenRevocationID(path);
+    if (token) return this.referenceMatches('token', value) && (value as { id: string }).id === token;
     const cancelled = captureCancellationID(path);
     if (cancelled)
       return (
