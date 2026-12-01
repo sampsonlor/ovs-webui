@@ -82,8 +82,17 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
 - **Identity.** Use Local for first login and console recovery. Retain a usable
   local break-glass administrator. The login contract contains a TACACS+
   provider value. The current authentication service returns
-  `503 AUTH_PROVIDER_UNAVAILABLE` for that provider. Perform security changes
-  using current capability and browser reauthentication. For API tokens,
+  `503 AUTH_PROVIDER_UNAVAILABLE` for that provider.
+  In the desktop Users & Roles page, reauthenticate and review the exact
+  account before making administrative changes. Review the current role
+  assignments and the proposed set before saving. A password reset keeps the
+  account's current status and roles, and invalidates its sessions, grants and
+  API tokens. Reset another account from a separate administrator session,
+  deliver the new password through an approved channel and have the account
+  sign in again. If the account record changes, review its current version
+  before resubmitting. If a reply is lost, recover the original request
+  receipt before taking further action.
+  For API tokens,
   review the required scopes and expiry and retain the one-time value in
   approved secret storage. Use a token as Bearer, with no session Cookie.
   If the token creation reply is lost, recover the receipt, identify the

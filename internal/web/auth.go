@@ -298,12 +298,22 @@ func (a *Authentication) Execute(ctx context.Context, s publicapi.Subject, q pub
 	result, err := a.manager.ExecuteAuth(ctx, s.Credential, authn.Command{Method: c.Method, URI: c.URI, Epoch: c.Epoch, RequestID: c.ID, Precondition: c.Precondition, Payload: c.Payload})
 	err = authError(err)
 	var problem *apitypes.Problem
-	if q.Operation.ID == "decideTransaction" && errors.As(err, &problem) && problem.Status == 409 {
-		// mgrd replays under the transaction lock before these monotonic guards.
-		// Neither rejection can later accept this decision's old sequence. Busy,
-		// transport and post-commit failures deliberately remain unknown.
-		if problem.Code == "TRANSACTION_VERSION_CHANGED" || problem.Code == "TRANSACTION_SETTLED" {
-			problem.CommandEffect = "not-started"
+	if errors.As(err, &problem) {
+		switch q.Operation.ID {
+		case "decideTransaction":
+			// These monotonic guards run after the Manager's receipt lookup.
+			if problem.Status == 409 && (problem.Code == "TRANSACTION_VERSION_CHANGED" || problem.Code == "TRANSACTION_SETTLED") {
+				problem.CommandEffect = "not-started"
+			}
+		case "createUser", "changeUser", "changePassword", "createRole", "changeRole":
+			// These checks reject the Manager's SQLite transaction after it looks
+			// for a prior receipt. Storage and transport failures stay unknown.
+			if (problem.Status == 412 && problem.Code == "PRECONDITION_FAILED") ||
+				(problem.Status == 403 && problem.Code == "CAPABILITY_CEILING_EXCEEDED") ||
+				(problem.Status == 422 && problem.Code == "ROLE_NOT_FOUND") ||
+				(problem.Status == 409 && (problem.Code == "LAST_LOCAL_ADMINISTRATOR" || problem.Code == "USERNAME_EXISTS" || problem.Code == "ROLE_NAME_EXISTS")) {
+				problem.CommandEffect = "not-started"
+			}
 		}
 	}
 	return result, err

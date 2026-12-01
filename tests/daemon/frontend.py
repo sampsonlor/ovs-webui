@@ -79,6 +79,8 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
     for name, role in [('browser-admin', 'Administrator'), ('browser-deadline', 'Administrator'),
                        ('browser-page-admin', 'Administrator'), ('browser-page-reader', 'Reader'),
                        ('browser-role-admin', 'Administrator'),
+                       ('browser-user-roles-admin', 'Administrator'), ('browser-user-role-target', 'Reader'),
+                       ('browser-user-password-admin', 'Administrator'), ('browser-user-password-target', 'Reader'),
                        ('browser-page-search', 'Reader'),
                        ('browser-operator-guide', 'Reader'),
                        ('browser-reader', 'Reader'), ('browser-auth-diagnostics', 'Reader'), ('browser-revoke', 'NetworkAdmin'),

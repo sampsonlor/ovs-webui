@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { API } from '../frontend/src/api.ts';
-import { canAssignRole, checkedUser, validCreateUser, validUserStatus } from '../frontend/src/user-actions.ts';
+import {
+  canAssignRole, checkedUser, userPasswordID, userPasswordPath, validCreateUser,
+  validUserPasswordReset, validUserRoleUpdate, validUserStatus,
+} from '../frontend/src/user-actions.ts';
 
 const principal = '11111111-1111-4111-8111-111111111111';
 const epoch = '22222222-2222-4222-8222-222222222222';
@@ -101,4 +104,108 @@ void test('unverified or unrecoverable user requests do not dispatch', async () 
   await assert.rejects(blocked({ ...session, elevated_until: session.server_time }).createLocalUser(input, active), /USER_REVIEW_CHANGED/);
   await assert.rejects(blocked({ ...session, effective_capabilities: ['access.users.manage'] }).setUserDisabled(user, true, active), /USER_REVIEW_CHANGED/);
   await assert.rejects(blocked(session).createLocalUser(input, () => false), /USER_REVIEW_CHANGED/);
+});
+
+const replacementRole = '66666666-6666-4666-8666-666666666666';
+const roleSession = { ...session, effective_capabilities: [...session.effective_capabilities, 'access.roles.manage'] };
+const passwordPath = '/users/' + target + '/password';
+const resetPassword = 'ephemeral replacement test password';
+
+void test('existing account review fences the principal, exact role selection and UTF-8 password length', () => {
+  const self = { ...user, id: principal };
+  assert.equal(validUserRoleUpdate(user, [replacementRole], roleSession), true);
+  assert.equal(validUserRoleUpdate(user, [], roleSession), true);
+  assert.equal(validUserRoleUpdate(user, user.role_ids, roleSession), false);
+  assert.equal(validUserRoleUpdate(user, [replacementRole, replacementRole], roleSession), false);
+  assert.equal(validUserRoleUpdate(user, ['not-a-role'], roleSession), false);
+  assert.equal(validUserRoleUpdate(self, [replacementRole], roleSession), false);
+  assert.equal(validUserPasswordReset(self, resetPassword, session), false);
+  assert.equal(validUserPasswordReset(user, 'é'.repeat(6), session), true);
+  assert.equal(validUserPasswordReset(user, 'é'.repeat(5), session), false);
+  assert.equal(validUserPasswordReset(user, 'é'.repeat(513), session), false);
+  assert.equal(userPasswordPath(target), passwordPath);
+  assert.equal(userPasswordID(passwordPath), target);
+  assert.equal(userPasswordID(passwordPath + '/other'), null);
+  assert.equal(userPasswordPath('../roles'), null);
+});
+
+void test('role assignment preserves disabled status, sends the opaque revision and stops after a stale response', async () => {
+  const reviewed = { ...user, disabled: true };
+  let calls = 0;
+  let stale = false;
+  const { api } = client(async (path, init) => {
+    calls++;
+    assert.equal(path, '/api/v1/users/' + target);
+    assert.equal(init.method, 'PATCH');
+    assert.equal(new Headers(init.headers).get('If-Match'), '"reviewed-rev_1"');
+    const body = JSON.parse(init.body);
+    assert.deepEqual(body, { request_id: body.request_id, disabled: true, role_ids: [replacementRole] });
+    if (stale) return response({
+      code: 'PRECONDITION_FAILED', command_effect: 'not-started', request_id: body.request_id,
+      request_domain: 'management',
+    }, 412);
+    return response({ ...receipt(body.request_id), job_id: job }, 202);
+  }, roleSession);
+  const accepted = await api.setUserRoles(reviewed, [replacementRole], active);
+  assert.deepEqual(accepted.resource_ref, { kind: 'user', id: target });
+  assert.equal(api.pending(), null);
+  stale = true;
+  await assert.rejects(api.setUserRoles(reviewed, [replacementRole], active), /PRECONDITION_FAILED/);
+  assert.equal(api.pending(), null);
+  assert.equal(calls, 2);
+});
+
+void test('password reset recovers only the original user and keeps no password in pending storage', async () => {
+  let calls = 0;
+  let request;
+  let recoveryUser = principal;
+  let recoveryJob = { kind: 'validation', id: job };
+  const { api, storage } = client(async (path, init) => {
+    calls++;
+    if (init.method === 'POST') {
+      assert.equal(path, '/api/v1' + passwordPath);
+      assert.equal(new Headers(init.headers).get('If-Match'), '"reviewed-rev_1"');
+      const body = JSON.parse(init.body);
+      request = body.request_id;
+      assert.equal(body.password === resetPassword, true);
+      assert.deepEqual(Object.keys(body).sort(), ['password', 'request_id']);
+      const raw = [...storage.values()][0];
+      assert.equal(raw.includes(resetPassword), false);
+      assert.deepEqual(JSON.parse(raw), {
+        principal_id: principal, path: passwordPath, request_id: request,
+        request_domain: 'management', request_epoch: epoch,
+      });
+      throw new Error('LOST_ACK');
+    }
+    assert.equal(path, '/api/v1/requests/' + request + '?domain=management&epoch=' + epoch);
+    return response({ ...receipt(request, recoveryUser), job_ref: recoveryJob });
+  });
+  await assert.rejects(api.resetLocalUserPassword(user, resetPassword, active), /LOST_ACK/);
+  const pending = api.pending();
+  assert.equal(pending.path, passwordPath);
+  await assert.rejects(api.recoverManagedUser({ ...pending, path: '/users/' + principal + '/password' }, active));
+  await assert.rejects(api.recoverManagedUser({ ...pending, request_epoch: principal }, active));
+  await assert.rejects(api.recoverManagedUser(pending, () => false));
+  await assert.rejects(api.recoverManagedUser(pending, active), /RECEIPT_RESOURCE_MISMATCH/);
+  assert.equal(api.pending().request_id, request);
+  recoveryUser = target;
+  await assert.rejects(api.recoverManagedUser(pending, active), /RECEIPT_RESOURCE_MISMATCH/);
+  assert.equal(api.pending().request_id, request);
+  recoveryJob = { kind: 'job', id: job };
+  assert.deepEqual((await api.recoverManagedUser(pending, active)).resource_ref, { kind: 'user', id: target });
+  assert.equal(api.pending(), null);
+  assert.equal(calls, 4);
+});
+
+void test('review is required for existing-user writes even through the generic command helper', async () => {
+  let calls = 0;
+  const { api } = client(async () => { calls++; throw new Error('Unexpected HTTP dispatch'); }, roleSession);
+  await assert.rejects(api.setUserRoles(user, [replacementRole], () => false));
+  await assert.rejects(api.resetLocalUserPassword(user, resetPassword, () => false));
+  await assert.rejects(api.command('/users/' + target, 'PATCH', 'management', {
+    disabled: false, role_ids: [replacementRole],
+  }, user.revision));
+  await assert.rejects(api.command(passwordPath, 'POST', 'management', { password: resetPassword }, user.revision));
+  assert.equal(calls, 0);
+  assert.equal(api.pending(), null);
 });

@@ -376,21 +376,28 @@ jobs:
           # complementary filters retain every existing auth test, exactly once.
           # Keep formal validation and switching authority separate from core
           # account and service tests so their cumulative cost stays bounded.
-          # Other packages retain the complete normal suite, with no global skip.
+          # Run the Web authentication suite without competing package tests.
+          # Its public request deadline stays fixed while running under -race.
           auth_package=$(go list ./internal/repository/auth)
+          web_package=$(go list ./internal/web)
           mapfile -t all_packages <<< "$(go list ./...)"
           runtime_packages=()
           for package in "${all_packages[@]}"; do
-            if [[ "$package" != "$auth_package" ]]; then runtime_packages+=("$package"); fi
+            if [[ "$package" != "$auth_package" && "$package" != "$web_package" ]]; then
+              runtime_packages+=("$package")
+            fi
           done
           go test -json -race -count=1 -timeout=180s "${runtime_packages[@]}" | tee test-results/go-tests.json
+          go test -json -race -count=1 -timeout=180s "$web_package" | tee -a test-results/go-tests.json
           formal_validation='^TestFormalValidation'
+          account_and_runtime='^(TestAccountMutationRequiresAuthorityOverCurrentTargetCapabilities$|TestManagementDebug|TestRuntime)'
           auth_services='^(TestShared|TestRunningCancellation|TestEvidence|TestLegacy|TestExecution|TestTLS|TestVerifiedAuth|TestLinkLACPDiagnostic|TestSupportBundle|TestAuthSupportBundle)'
           mirror_authority='^TestMirrorKeepsExplicitCapabilityCurrentCeilingAndRootAuthority$'
           switching_authority='^(TestIsolation|TestInterface|TestTopology|TestMulticast|TestSpanningTree|TestStaticTunnel)'
           protected_navigation='^(TestManagerNavigationReadDispatchAndCredentialFence|TestOpenFlowObserveProviderCannotAdmitWrites)$'
-          go test -json -race -count=1 -timeout=180s -skip "$formal_validation|$auth_services|^TestSafeApply|$mirror_authority|$switching_authority|$protected_navigation" "$auth_package" | tee -a test-results/go-tests.json
+          go test -json -race -count=1 -timeout=180s -skip "$formal_validation|$account_and_runtime|$auth_services|^TestSafeApply|$mirror_authority|$switching_authority|$protected_navigation" "$auth_package" | tee -a test-results/go-tests.json
           go test -json -race -count=1 -timeout=180s -run "$formal_validation" "$auth_package" | tee -a test-results/go-tests.json
+          go test -json -race -count=1 -timeout=180s -run "$account_and_runtime" "$auth_package" | tee -a test-results/go-tests.json
           go test -json -race -count=1 -timeout=180s -run "$auth_services" "$auth_package" | tee -a test-results/go-tests.json
           go test -json -race -count=1 -timeout=180s -run '^TestSafeApply' "$auth_package" | tee -a test-results/go-tests.json
           go test -json -race -count=1 -timeout=180s -run "$mirror_authority" "$auth_package" | tee -a test-results/go-tests.json
