@@ -1,16 +1,30 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, request as requestContext, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import type { Accepted, RolePage, User } from '../../clients/typescript/public-v1.generated';
+import type { Accepted, RolePage, Session, TokenCreated, User } from '../../clients/typescript/public-v1.generated';
+import { requestID } from '../../frontend/src/api';
 
 const fixturePath = process.env.OVS_FRONTEND_FIXTURE;
 if (!fixturePath) throw new Error('Requires actual isolated Go/OVS services.');
 const fixture: { origin: string; accounts: Record<string, string> } =
   JSON.parse(readFileSync(fixturePath, 'utf8'));
 
+async function privateStep<T>(step: string, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch {
+    // Playwright exceptions can contain API headers or typed input values.
+    throw new Error(step + ' failed.');
+  }
+}
+
+function fillPassword(field: Locator, value: string) {
+  return privateStep('Enter fixture password', () => field.fill(value));
+}
+
 async function signIn(page: Page, account: string) {
   await page.getByLabel('Username', { exact: true }).fill(account);
-  await page.getByLabel('Password', { exact: true }).fill(fixture.accounts[account]);
+  await fillPassword(page.getByLabel('Password', { exact: true }), fixture.accounts[account]);
   const login = page.waitForResponse((response) =>
     response.request().method() === 'POST' && response.url().endsWith('/api/v1/sessions'));
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
@@ -34,7 +48,7 @@ test('creates a local Reader and reviews each concrete revision to disable and e
   await signIn(page, account);
   await expect(create).toBeDisabled();
   const elevation = when('/api/v1/session/reauthentication', 'POST');
-  await actions.getByLabel('Password for reauthentication', { exact: true }).fill(fixture.accounts[account]);
+  await fillPassword(actions.getByLabel('Password for reauthentication', { exact: true }), fixture.accounts[account]);
   await actions.getByRole('button', { name: 'Verify identity', exact: true }).click();
   expect((await elevation).status()).toBe(200);
   await expect(password).toBeEnabled();
@@ -51,7 +65,7 @@ test('creates a local Reader and reviews each concrete revision to disable and e
   await actions.getByRole('checkbox', { name: 'Reader', exact: true }).check();
 
   await actions.getByLabel('New username', { exact: true }).fill(username);
-  await password.fill(randomBytes(24).toString('base64url'));
+  await fillPassword(password, randomBytes(24).toString('base64url'));
   const creation = when(apiPath, 'POST');
   await create.click();
   const created = await creation;
@@ -106,4 +120,166 @@ test('creates a local Reader and reviews each concrete revision to disable and e
   await expect(row.getByRole('cell', { name: 'Enabled', exact: true })).toBeVisible();
   await expect(actions.getByText('Use the desktop view to create users or change account status.', { exact: true })).toBeVisible();
   await expect(create).toHaveCount(0);
+});
+
+function userResponse(page: Page, method: string, path: string) {
+  return page.waitForResponse((response) =>
+    response.request().method() === method && new URL(response.url()).pathname === path);
+}
+
+async function reviewAccount(page: Page, actor: string, username: string) {
+  const route = fixture.origin + '/admin/access/users?filter=' + encodeURIComponent(username);
+  expect((await page.goto(route))?.status()).toBe(200);
+  await signIn(page, actor);
+  const actions = page.getByRole('region', { name: 'User administration', exact: true });
+  await fillPassword(actions.getByLabel('Password for reauthentication', { exact: true }), fixture.accounts[actor]);
+  const elevation = userResponse(page, 'POST', '/api/v1/session/reauthentication');
+  await actions.getByRole('button', { name: 'Verify identity', exact: true }).click();
+  expect((await elevation).status()).toBe(200);
+  await actions.getByLabel('Account to review', { exact: true }).selectOption({ label: username });
+  const pending = page.waitForResponse((response) =>
+    response.request().method() === 'GET' && /^\/api\/v1\/users\/[^/]+$/.test(new URL(response.url()).pathname));
+  await actions.getByRole('button', { name: 'Review current account', exact: true }).click();
+  const reviewed = await pending;
+  expect(reviewed.status()).toBe(200);
+  const original: User = await reviewed.json();
+  expect(original.username).toBe(username);
+  return { actions, original, resource: '/api/v1/users/' + original.id };
+}
+
+async function fixtureRequest() {
+  const origin = new URL(fixture.origin);
+  if (origin.protocol !== 'https:' || origin.hostname !== '127.0.0.1')
+    throw new Error('Expected a private HTTPS loopback fixture.');
+  return requestContext.newContext({ baseURL: origin.origin, ignoreHTTPSErrors: true });
+}
+
+function fixtureLogin(ctx: APIRequestContext, username: string, password: string) {
+  return privateStep('Authenticate isolated target account', () => ctx.post('/api/v1/sessions', {
+    headers: { Origin: fixture.origin }, data: { provider: 'local', username, password },
+  }));
+}
+
+async function currentFixtureSession(ctx: APIRequestContext): Promise<Session> {
+  const response = await privateStep('Read target session', () => ctx.get('/api/v1/session'));
+  expect(response.status()).toBe(200);
+  return privateStep('Decode target session', () => response.json());
+}
+
+test('replaces a reviewed account’s roles while preserving status and authorizes the new Operator session', async ({ page }) => {
+  const username = 'browser-user-role-target';
+  const { actions, original, resource } = await reviewAccount(page, 'browser-user-roles-admin', username);
+  expect(original.disabled).toBe(false);
+  await actions.getByRole('button', { name: 'Edit role assignments', exact: true }).click();
+  const catalog = userResponse(page, 'GET', '/api/v1/roles');
+  await actions.getByRole('button', { name: 'Find roles for account', exact: true }).click();
+  const catalogReply = await catalog;
+  expect(catalogReply.status()).toBe(200);
+  const roles: RolePage = await catalogReply.json();
+  const reader = roles.items.find((role) => role.name === 'Reader');
+  const operator = roles.items.find((role) => role.name === 'Operator');
+  if (!reader || !operator) throw new Error('Fixture did not return the Reader and Operator roles.');
+  expect(original.role_ids).toEqual([reader.id]);
+  const previous = actions.getByRole('checkbox', { name: 'Reader', exact: true });
+  await expect(previous).toBeChecked();
+  await previous.uncheck();
+  await actions.getByRole('checkbox', { name: 'Operator', exact: true }).check();
+  const save = actions.getByRole('button', { name: 'Save role assignments', exact: true });
+  await expect(save).toBeDisabled();
+  await actions.getByRole('checkbox', { name: 'Confirm replacing these role assignments.', exact: true }).check();
+  const change = userResponse(page, 'PATCH', resource);
+  await save.click();
+  const changed = await change;
+  expect(changed.status()).toBe(202);
+  expect(changed.request().headers()['if-match']).toBe('"' + original.revision + '"');
+  const accepted: Accepted = await changed.json();
+  expect(accepted.resource_ref).toEqual({ kind: 'user', id: original.id });
+  await expect(actions.getByText('Role assignments updated. Refreshing user records.', { exact: true })).toBeVisible();
+  const persisted = await page.request.get(fixture.origin + resource);
+  expect(persisted.status()).toBe(200);
+  const updated: User = await persisted.json();
+  expect(updated.id).toBe(original.id);
+  expect(updated.disabled).toBe(original.disabled);
+  expect(updated.role_ids).toEqual([operator.id]);
+  expect(updated.revision).not.toBe(original.revision);
+
+  const target = await fixtureRequest();
+  try {
+    expect((await fixtureLogin(target, username, fixture.accounts[username])).status()).toBe(201);
+    const session = await currentFixtureSession(target);
+    expect(session.principal_id).toBe(original.id);
+    expect(session.effective_capabilities).toContain('diagnostics.active');
+    expect(reader.capabilities).not.toContain('diagnostics.active');
+  } finally {
+    await target.dispose();
+  }
+});
+
+test('administrator password reset preserves the target account and revokes its session and API token', async ({ page }) => {
+  const username = 'browser-user-password-target';
+  const originalPassword = fixture.accounts[username];
+  const replacement = randomBytes(24).toString('base64url');
+  const target = await fixtureRequest();
+  const bearer = await fixtureRequest();
+  const fresh = await fixtureRequest();
+  try {
+    expect((await fixtureLogin(target, username, originalPassword)).status()).toBe(201);
+    const old = await currentFixtureSession(target);
+    const security = { Origin: fixture.origin, 'X-OVS-CSRF-Token': old.csrf_token };
+    const elevated = await privateStep('Elevate isolated target account', () => target.post('/api/v1/session/reauthentication', {
+      headers: security, data: { password: originalPassword },
+    }));
+    expect(elevated.status()).toBe(200);
+    const id = requestID();
+    const issued = await privateStep('Issue isolated target token', () => target.post('/api/v1/tokens', {
+      headers: { ...security, 'Idempotency-Key': id, 'X-OVS-Request-Epoch': old.request_epochs.management },
+      data: { request_id: id, name: 'Synthetic password-reset token', scopes: ['state.read', 'inventory.read'],
+        expires_at: new Date(Date.now() + 3600_000).toISOString() },
+    }));
+    expect(issued.status()).toBe(201);
+    const token: TokenCreated = await privateStep('Decode issued target token', () => issued.json());
+    expect(token.secret_available && !!token.secret).toBe(true);
+    const useToken = () => privateStep('Read with isolated target token', () => bearer.get('/api/v1/ports?limit=1', {
+      headers: { Authorization: 'Bearer ' + token.secret },
+    }));
+    expect((await useToken()).status()).toBe(200);
+
+    const { actions, original, resource } = await reviewAccount(page, 'browser-user-password-admin', username);
+    expect(original.id).toBe(old.principal_id);
+    expect(original.disabled).toBe(false);
+    await actions.getByRole('button', { name: 'Reset account password', exact: true }).click();
+    const password = actions.getByLabel('New account password', { exact: true });
+    await fillPassword(password, replacement);
+    const submit = actions.getByRole('button', { name: 'Reset password', exact: true });
+    await expect(submit).toBeDisabled();
+    await actions.getByRole('checkbox', { name: 'Confirm resetting the password and invalidating sessions and tokens.', exact: true }).check();
+    const reset = userResponse(page, 'POST', resource + '/password');
+    await submit.click();
+    const changed = await reset;
+    expect(changed.status()).toBe(202);
+    expect(changed.request().headers()['if-match']).toBe('"' + original.revision + '"');
+    const accepted: Accepted = await privateStep('Decode password reset acknowledgement', () => changed.json());
+    expect(JSON.stringify(accepted).includes(replacement)).toBe(false);
+    expect(accepted.resource_ref).toEqual({ kind: 'user', id: original.id });
+    await expect(actions.getByText('Password reset. Refreshing user records.', { exact: true })).toBeVisible();
+    await expect.poll(async () => await password.count() === 0 ||
+      password.evaluate((input: HTMLInputElement) => input.value === '')).toBe(true);
+
+    const persisted = await page.request.get(fixture.origin + resource);
+    expect(persisted.status()).toBe(200);
+    const updated: User = await persisted.json();
+    expect(updated.disabled).toBe(original.disabled);
+    expect(updated.role_ids).toEqual(original.role_ids);
+    expect(updated.revision).not.toBe(original.revision);
+    const invalidated = await privateStep('Read revoked target session', () => target.get('/api/v1/session'));
+    expect(invalidated.status()).toBe(401);
+    expect((await useToken()).status()).toBe(401);
+    expect((await fixtureLogin(fresh, username, originalPassword)).status()).toBe(401);
+    expect((await fixtureLogin(fresh, username, replacement)).status()).toBe(201);
+    const current = await currentFixtureSession(fresh);
+    expect(current.principal_id).toBe(original.id);
+    expect(current.effective_capabilities).toEqual(old.effective_capabilities);
+  } finally {
+    await Promise.all([target.dispose(), bearer.dispose(), fresh.dispose()]);
+  }
 });

@@ -34,10 +34,15 @@ import {
   type TokenIssue,
 } from './token-actions.ts';
 import {
+  canOperateUsers,
   userChangeID,
   userChangePath,
   userCreatePath,
+  userPasswordID,
+  userPasswordPath,
   validCreateUser,
+  validUserPasswordReset,
+  validUserRoleUpdate,
   validUserStatus,
   type LocalUserInput,
 } from './user-actions.ts';
@@ -89,6 +94,10 @@ const debugPath = '/health/debug';
 const restartPath = '/health/service-restarts';
 const managementHealthID = '31fa3492-67e6-4a39-bfce-000000000001';
 
+function isUserCommand(path: string): boolean {
+  return path === userCreatePath || !!userChangeID(path) || !!userPasswordID(path);
+}
+
 // No credentials, CSRF tokens, form data or native configuration are persisted.
 // The principal-bound command identity and its original Port reference survive navigation and restart.
 export class API {
@@ -113,7 +122,7 @@ export class API {
       !/^[0-9a-f-]{36}$/.test(p.request_epoch) ||
       !['workspace', 'management'].includes(p.request_domain) ||
       ((p.path === tokenIssuePath || tokenRevocationID(p.path)) && p.request_domain !== 'management') ||
-      ((p.path === userCreatePath || userChangeID(p.path)) && p.request_domain !== 'management') ||
+      (isUserCommand(p.path) && p.request_domain !== 'management') ||
       (roleCommandPath(p.path) && p.request_domain !== 'management') ||
       (p.path === checkpointRestorePath &&
         (p.request_domain !== 'workspace' || !isManagementID(p.expected_candidate_id))) ||
@@ -167,6 +176,7 @@ export class API {
   ): Promise<T> {
     return this.withRequestLock(() => {
       if (roleCommandPath(path)) throw new Error('ROLE_REVIEW_CHANGED');
+      if (isUserCommand(path)) throw new Error('USER_REVIEW_CHANGED');
       if (path !== checkpointRestorePath) return this.dispatch<T>(path, method, domain, body, revision);
       if (domain !== 'workspace' || !review || !isManagementID(review.id) ||
           !isManagementID(revision) || !review.stillCurrent())
@@ -222,6 +232,24 @@ export class API {
       return this.dispatch<Accepted>(path, 'PATCH', 'management', {
         disabled, role_ids: [...reviewed.role_ids],
       }, reviewed.revision);
+    });
+  }
+  setUserRoles(reviewed: User, roleIDs: readonly string[], stillCurrent: () => boolean): Promise<Accepted> {
+    return this.withRequestLock(() => {
+      const path = userChangePath(reviewed.id);
+      if (!path || !stillCurrent() || !validUserRoleUpdate(reviewed, roleIDs, this.session) ||
+          tokenElevationRemaining(this.session) <= 0) throw new Error('USER_REVIEW_CHANGED');
+      return this.dispatch<Accepted>(path, 'PATCH', 'management', {
+        disabled: reviewed.disabled, role_ids: [...roleIDs],
+      }, reviewed.revision);
+    });
+  }
+  resetLocalUserPassword(reviewed: User, password: string, stillCurrent: () => boolean): Promise<Accepted> {
+    return this.withRequestLock(() => {
+      const path = userPasswordPath(reviewed.id);
+      if (!path || !stillCurrent() || !validUserPasswordReset(reviewed, password, this.session) ||
+          tokenElevationRemaining(this.session) <= 0) throw new Error('USER_REVIEW_CHANGED');
+      return this.dispatch<Accepted>(path, 'POST', 'management', { password }, reviewed.revision);
     });
   }
   createManagedRole(input: RoleDraft, stillCurrent: () => boolean): Promise<Accepted> {
@@ -337,7 +365,7 @@ export class API {
           data.request_domain !== domain ||
           data.request_epoch !== pending.request_epoch ||
           !uuid(data.job_id) ||
-          (roleCommandPath(path) && !isManagementID(data.job_id)) ||
+          ((roleCommandPath(path) || isUserCommand(path)) && !isManagementID(data.job_id)) ||
           !this.resourceMatches(path, data.resource_ref, data.job_id) ||
           ((path === linkLACPPath || path === interfaceCounterPath) &&
             (accepted?.kind !== submitted?.kind ||
@@ -356,6 +384,16 @@ export class API {
   }
   async recover(): Promise<RequestReceipt> {
     return this.withRequestLock(() => this.recoverOriginal());
+  }
+  recoverManagedUser(reviewed: Pending, stillCurrent: () => boolean): Promise<RequestReceipt> {
+    return this.withRequestLock(() => {
+      const pending = this.pending();
+      if (!stillCurrent() || !canOperateUsers(this.session) || !pending || !isUserCommand(pending.path) ||
+          pending.path !== reviewed.path || pending.principal_id !== reviewed.principal_id ||
+          pending.request_id !== reviewed.request_id || pending.request_domain !== reviewed.request_domain ||
+          pending.request_epoch !== reviewed.request_epoch) throw new Error('USER_REVIEW_CHANGED');
+      return this.recoverOriginal();
+    });
   }
   recoverManagedRole(reviewed: Pending, stillCurrent: () => boolean): Promise<RequestReceipt> {
     return this.withRequestLock(() => {
@@ -388,7 +426,7 @@ export class API {
           receipt.resource_ref,
           receipt.job_ref?.id,
         ) ||
-        (roleCommandPath(pending.path) && (
+        ((roleCommandPath(pending.path) || isUserCommand(pending.path)) && (
           receipt.job_ref?.kind !== 'job' || !isManagementID(receipt.job_ref.id)
         )) ||
         ((pending.path === linkLACPPath ||
@@ -396,8 +434,6 @@ export class API {
           pending.path === capturePath ||
           pending.path === debugPath ||
           pending.path === restartPath ||
-          pending.path === userCreatePath ||
-          userChangeID(pending.path) ||
           tokenRevocationID(pending.path)) &&
           !this.referenceMatches('job', receipt.job_ref)) ||
         (pending.path === checkpointRestorePath && receipt.resource_ref?.id !== pending.expected_candidate_id) ||
@@ -440,7 +476,7 @@ export class API {
     const token = tokenRevocationID(path);
     if (token) return this.referenceMatches('token', value) && (value as { id: string }).id === token;
     if (path === userCreatePath) return this.referenceMatches('user', value);
-    const user = userChangeID(path);
+    const user = userChangeID(path) ?? userPasswordID(path);
     if (user) return this.referenceMatches('user', value) && (value as { id: string }).id === user;
     if (roleCommandPath(path)) return !!roleResultID(path, value);
     const cancelled = captureCancellationID(path);

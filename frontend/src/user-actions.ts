@@ -5,6 +5,7 @@ import { has } from './policy.ts';
 export type LocalUserInput = Omit<UserCreateCommand, 'request_id'>;
 export const userCreatePath = '/users';
 const userPath = /^\/users\/([^/]+)$/;
+const passwordPath = /^\/users\/([^/]+)\/password$/;
 const revisionPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const usernamePattern = /^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,127}$/;
 
@@ -18,6 +19,13 @@ export function userChangeID(path: string): string | null {
   const id = userPath.exec(path)?.[1];
   return isManagementID(id) ? id : null;
 }
+export function userPasswordPath(id: unknown): string | null {
+  return isManagementID(id) ? `/users/${id}/password` : null;
+}
+export function userPasswordID(path: string): string | null {
+  const id = passwordPath.exec(path)?.[1];
+  return isManagementID(id) ? id : null;
+}
 function roleIDs(value: unknown): value is string[] {
   return Array.isArray(value) && value.length <= 64 && value.every(isManagementID) &&
     value.length === new Set(value).size;
@@ -27,8 +35,12 @@ export function canAssignRole(session: Session | null, role: Role) {
     role.capabilities.every((capability) => session.effective_capabilities.includes(capability));
 }
 export function validCreateUser(value: LocalUserInput, session: Session | null) {
-  if (!canOperateUsers(session) || !usernamePattern.test(value.username) || !roleIDs(value.role_ids)) return false;
-  const bytes = new TextEncoder().encode(value.password).length;
+  return canOperateUsers(session) && usernamePattern.test(value.username) &&
+    roleIDs(value.role_ids) && validPassword(value.password);
+}
+function validPassword(password: unknown) {
+  if (typeof password !== 'string') return false;
+  const bytes = new TextEncoder().encode(password).length;
   return bytes >= 12 && bytes <= 1024;
 }
 export function checkedUser(value: unknown, expected: string): User | null {
@@ -43,4 +55,13 @@ export function checkedUser(value: unknown, expected: string): User | null {
 export function validUserStatus(user: User, disabled: boolean, session: Session | null) {
   return canOperateUsers(session) && !!checkedUser(user, user.id) && disabled !== user.disabled &&
     (!disabled || user.id !== session?.principal_id);
+}
+export function validUserRoleUpdate(user: User, roles: readonly string[], session: Session | null) {
+  return canOperateUsers(session) && has(session, 'access.roles.manage') &&
+    !!checkedUser(user, user.id) && user.id !== session?.principal_id && roleIDs(roles) &&
+    (roles.length !== user.role_ids.length || roles.some((role) => !user.role_ids.includes(role)));
+}
+export function validUserPasswordReset(user: User, password: string, session: Session | null) {
+  return canOperateUsers(session) && !!checkedUser(user, user.id) &&
+    user.id !== session?.principal_id && validPassword(password);
 }

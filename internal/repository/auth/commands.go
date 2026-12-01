@@ -323,6 +323,13 @@ func (r *Repository) mutate(ctx context.Context, tx *sql.Tx, c authn.Claims, op 
 		if err := revision(ctx, tx, "auth_principals", "principal_id", id, expected); err != nil {
 			return result, err
 		}
+		targetCapabilities, err := capabilities(ctx, tx, id)
+		if err != nil {
+			return result, err
+		}
+		if !subset(targetCapabilities, c.Capabilities) {
+			return result, apitypes.Fail(403, "CAPABILITY_CEILING_EXCEEDED")
+		}
 		switch op.ID {
 		case "changeUser":
 			roles := stringValues(v["role_ids"])

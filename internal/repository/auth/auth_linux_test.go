@@ -382,6 +382,31 @@ func TestPasswordChangeAndDisableRevokeAllCredentials(t *testing.T) {
 	_, err := r.Authenticate(testContext, authn.Login{Provider: "local", Username: "reader", Password: "another-synthetic-password"})
 	wantCode(t, err, "AUTHENTICATION_REJECTED")
 }
+func TestAccountMutationRequiresAuthorityOverCurrentTargetCapabilities(t *testing.T) {
+	r, _ := fixture(t)
+	admin := login(t, r, "admin", true)
+	createUser(t, r, admin, "security-reviewer", roleID(t, r, admin, "SecurityAdmin"))
+	reviewer := login(t, r, "security-reviewer", true)
+	target := createUser(t, r, admin, "network-reviewer", roleID(t, r, admin, "NetworkAdmin"))
+	path := "/users/" + target
+	current := read(t, r, admin, path)
+	revision := `"` + current["revision"].(string) + `"`
+	for _, command := range []struct {
+		method, path string
+		body         map[string]any
+	}{
+		{"PATCH", path, map[string]any{"disabled": true, "role_ids": []string{}}},
+		{"POST", path + "/password", map[string]any{"password": "new-fixture-value-for-account"}},
+		{"POST", path + "/deletions", map[string]any{}},
+	} {
+		_, err := r.ExecuteAuth(testContext, reviewer.Grant, request(t, r, command.method, command.path, command.body, revision))
+		wantCode(t, err, "CAPABILITY_CEILING_EXCEEDED")
+	}
+	if got := read(t, r, admin, path); got["revision"] != current["revision"] || got["disabled"] != false {
+		t.Fatal("out-of-scope account mutation changed the reviewed account")
+	}
+	login(t, r, "network-reviewer", false)
+}
 func TestForgedIdentityModeAndUnsupportedObjectAuthority(t *testing.T) {
 	r, _ := fixture(t)
 	admin := login(t, r, "admin", true)
