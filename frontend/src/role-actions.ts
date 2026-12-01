@@ -29,7 +29,7 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 function roleName(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0 && /^.{1,128}$/su.test(value);
+  return typeof value === 'string' && value.trim().length > 0 && Array.from(value).length <= 128;
 }
 
 function capabilities(value: unknown): value is string[] {

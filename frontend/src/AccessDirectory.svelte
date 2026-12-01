@@ -130,13 +130,29 @@
                 {/each}
               </tbody>
             {:else if selected.kind === 'tokens'}
-              <thead><tr><th scope="col">{t('Token name', '令牌名称')}</th><th scope="col">{t('State', '状态')}</th><th scope="col">{t('Expires', '过期时间')}</th><th scope="col">{t('Scopes', '权限范围')}</th></tr></thead>
+              <thead><tr><th scope="col">{t('Token name', '令牌名称')}</th><th scope="col">{t('Owner', '所有者')}</th><th scope="col">{t('State', '状态')}</th><th scope="col">{t('Expires', '过期时间')}</th><th scope="col">{t('Last used', '最后使用')}</th><th scope="col">{t('Scopes', '权限范围')}</th></tr></thead>
               <tbody>
                 {#each selected.data.items as item (item.id)}
+                  {@const lastUsed = typeof item.last_used_at === 'string' ? formatTime(locale, item.last_used_at) : null}
                   <tr>
                     <th scope="row">{item.name}{#if expert}<small class="mono">{item.id}</small>{/if}</th>
+                    <td>
+                      {#if typeof item.principal_id === 'string'}
+                        {item.principal_id === model.session?.principal_id ? t('Current account', '当前账户') : t('Other account', '其他账户')}
+                        {#if expert}<small class="mono">{item.principal_id}</small>{/if}
+                      {:else}
+                        {t('Unknown', '未知')}
+                      {/if}
+                    </td>
                     <td>{tokenState(item.revoked, item.expires_at)}</td>
                     <td><time datetime={item.expires_at}>{formatTime(locale, item.expires_at) ?? t('Unknown', '未知')}</time></td>
+                    <td>
+                      {#if lastUsed && typeof item.last_used_at === 'string'}
+                        <time datetime={item.last_used_at}>{lastUsed}</time>
+                      {:else}
+                        {item.last_used_at === null ? t('Never used', '尚未使用') : t('Unknown', '未知')}
+                      {/if}
+                    </td>
                     <td>{#if item.scopes.length}<ul>{#each item.scopes as scope (scope)}<li class="mono">{scope}</li>{/each}</ul>{:else}{t('None', '无')}{/if}</td>
                   </tr>
                 {/each}

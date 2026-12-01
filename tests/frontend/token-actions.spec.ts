@@ -37,6 +37,7 @@ test('API tokens use desktop reauthentication, one-time issue evidence and exact
   await actions.getByLabel('Expires in local time', { exact: true }).fill(expiry);
   await actions.locator('summary').filter({ hasText: 'Scopes' }).click();
   await actions.getByRole('checkbox', { name: 'state.read', exact: true }).check();
+  await actions.getByRole('checkbox', { name: 'inventory.read', exact: true }).check();
   const issued = page.waitForResponse((reply) =>
     reply.request().method() === 'POST' && reply.url().endsWith('/api/v1/tokens'));
   await issue.click();
@@ -46,6 +47,18 @@ test('API tokens use desktop reauthentication, one-time issue evidence and exact
   await expect(secret).toBeVisible();
   expect(await secret.evaluate((input: HTMLInputElement) => /^ovst_[A-Za-z0-9_-]{43}$/.test(input.value))).toBe(true);
   expect(await page.evaluate(() => JSON.stringify(localStorage).includes('ovst_'))).toBe(false);
+
+  const row = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: tokenName, exact: true }) });
+  await expect(row.getByRole('cell', { name: 'Current account', exact: true })).toBeVisible();
+  await expect(row.getByRole('cell', { name: 'Never used', exact: true })).toBeVisible();
+  expect(await secret.evaluate(async (input: HTMLInputElement) => {
+    const response = await fetch('/api/v1/ports?limit=1', {
+      credentials: 'omit', cache: 'no-store', headers: { Authorization: 'Bearer ' + input.value },
+    });
+    return response.status;
+  })).toBe(200);
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect(row.locator('time')).toHaveCount(2);
 
   const records = await page.request.get(fixture.origin + '/api/v1/tokens?' + new URLSearchParams({ filter: tokenName }));
   expect(records.status()).toBe(200);
@@ -61,6 +74,5 @@ test('API tokens use desktop reauthentication, one-time issue evidence and exact
   const revoked = page.waitForResponse((reply) => reply.url().endsWith('/api/v1/tokens/' + id + '/revocations'));
   await actions.getByRole('button', { name: 'Revoke token', exact: true }).click();
   expect((await revoked).status()).toBe(202);
-  const row = page.getByRole('row').filter({ has: page.getByRole('rowheader', { name: tokenName, exact: true }) });
   await expect(row.getByRole('cell', { name: 'Revoked', exact: true })).toBeVisible();
 });
