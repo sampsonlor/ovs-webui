@@ -13,7 +13,8 @@
   const t = (en: string, zh: string) => label(locale, en, zh);
   const permitted = $derived(canBrowseVlanPorts(model.session));
   const configuration = $derived(has(model.session, 'configuration.read'));
-  const query = $derived(vlanOverviewQuery(model.query));
+  const routeQuery = $derived(model.query);
+  const query = $derived(vlanOverviewQuery(routeQuery));
   const exact = $derived(configuration ? vlanNumber(query.vlan) : null);
   const page = $derived(model.sessionReady && permitted && !query.invalid ? model.switchingVlans.value : null);
   const current = $derived(page?.availability === 'complete' && page.source.freshness === 'fresh');

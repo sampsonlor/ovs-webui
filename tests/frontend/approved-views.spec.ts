@@ -66,9 +66,27 @@ test('approved administration views preserve account permissions, locale and dep
 test('global search links current Bridge results to a one-hop mobile view', async ({ page }) => {
   expect((await page.goto(fixture.origin + '/overview'))?.status()).toBe(200);
   await signIn(page, 'browser-page-search');
-  await page.getByRole('link', { name: 'Global search', exact: true }).click();
-  await page.getByLabel('Search management resources', { exact: true }).fill('br-iso-ui');
-  const reply = page.waitForResponse((response) => response.url().includes('/api/v1/search?q=br-iso-ui&'));
+  let resume = () => {};
+  const hold = new Promise<void>((resolve) => { resume = resolve; });
+  await page.route('**/api/v1/session', async (route) => {
+    await hold;
+    await route.continue();
+  }, { times: 1 });
+  const search = page.getByLabel('Search management resources', { exact: true });
+  try {
+    const refresh = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/session');
+    await page.getByRole('link', { name: 'Global search', exact: true }).click();
+    await search.fill('br-iso-ui');
+    resume();
+    expect((await refresh).status()).toBe(200);
+    await expect(search).toHaveValue('br-iso-ui');
+  } finally {
+    resume();
+  }
+  const reply = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/v1/search' && url.searchParams.get('q') === 'br-iso-ui';
+  });
   await page.getByRole('button', { name: 'Search', exact: true }).click();
   expect((await reply).status()).toBe(200);
   const bridges = page.getByRole('region', { name: 'Bridges', exact: true });
@@ -85,6 +103,7 @@ test('global search links current Bridge results to a one-hop mobile view', asyn
   mkdirSync(evidence, { recursive: true });
   await page.screenshot({ path: evidence + '/approved-local-topology-mobile.png', fullPage: true });
 
+  await page.setViewportSize({ width: 1440, height: 1000 });
   const inventory = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/inventory');
   await page.getByRole('navigation', { name: 'Product domains' }).getByRole('link', { name: 'Switching', exact: true }).click();
   expect((await inventory).status()).toBe(200);

@@ -9,7 +9,8 @@
 
   let { model, locale, expert }: { model: Model; locale: Locale; expert: boolean } = $props();
   const kind = $derived(securityKind(model.path, model.query));
-  const query = $derived(securityQuery(model.query));
+  const routeQuery = $derived(model.query);
+  const query = $derived(securityQuery(routeQuery));
   const selected = $derived(model.sessionReady && model.security.status === 'ready' &&
     !!kind && model.security.value?.kind === kind && canReadSecurity(model.session, kind)
       ? model.security.value : null);

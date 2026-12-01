@@ -14,7 +14,8 @@
   const load = $derived(isBonds ? model.switchingBonds : model.switchingOverview);
   const overview = $derived(!isBonds && model.sessionReady && permitted ? model.switchingOverview.value : null);
   const bonds = $derived(isBonds && model.sessionReady && permitted ? model.switchingBonds.value : null);
-  const query = $derived(bondQuery(model.query));
+  const routeQuery = $derived(model.query);
+  const query = $derived(bondQuery(routeQuery));
   let filter = $state('');
   $effect(() => { filter = query.filter; });
   const numbers = $derived(new Intl.NumberFormat(locale));

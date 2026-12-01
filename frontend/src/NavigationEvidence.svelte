@@ -9,7 +9,8 @@
 
   let { model, locale, expert }: { model: Model; locale: Locale; expert: boolean } = $props();
   const isSearch = $derived(model.path === searchRoute);
-  const query = $derived(searchQuery(model.query));
+  const routeQuery = $derived(model.query);
+  const query = $derived(searchQuery(routeQuery));
   const anchor = $derived(topologySelection(model.query));
   const canRead = $derived(model.sessionReady &&
     (isSearch ? canOpenSearch(model.session) : canOpenTopology(model.session)));

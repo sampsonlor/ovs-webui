@@ -357,6 +357,12 @@ jobs:
           sudo -- env OVS_CAPTURE_HOSTED_FIXTURE=1 GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             outputs/runtime/capture.test -test.run '^TestNativeCaptureInIsolatedNamespace$' -test.v -test.timeout=40s \
             | go tool test2json -p native-capture | tee test-results/go-native-capture.json
+      - name: Build separately qualified Mirror runtime for formal browser acceptance
+        env:
+          MIRROR_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash tests/ovs_mirror/build.sh
+      - name: Embedded Svelte browser against real Go services and kernel OVS safety
+        run: sudo -- env PLAYWRIGHT_BROWSERS_PATH=/tmp/ovs-frontend-browsers python3 tests/daemon/inventory.py --bin-dir outputs/runtime --frontend-browser --mirror-bin-dir outputs/ovs-mirror-ci/fixed --browser-node "$(command -v node)"
       - name: Vet and native race tests
         env:
           CGO_ENABLED: '1'
@@ -487,12 +493,6 @@ jobs:
           go test -c -o outputs/runtime/systemd-restart.test ./internal/runtimecontrol
           sudo -- env OVS_CI_SYSTEMD_RESTART=1 GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
             python3 tests/daemon/smoke.py --bin-dir outputs/runtime --systemd-restart-probe
-      - name: Build separately qualified Mirror runtime for formal browser acceptance
-        env:
-          MIRROR_SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: bash tests/ovs_mirror/build.sh
-      - name: Embedded Svelte browser against real Go services and kernel OVS safety
-        run: sudo -- env PLAYWRIGHT_BROWSERS_PATH=/tmp/ovs-frontend-browsers python3 tests/daemon/inventory.py --bin-dir outputs/runtime --frontend-browser --mirror-bin-dir outputs/ovs-mirror-ci/fixed --browser-node "$(command -v node)"
       - name: Native multicast listener forwarding and guarded compensation matrix
         run: |
           set -o pipefail
