@@ -62,9 +62,11 @@ func Open(ctx context.Context, root string, review *lifecycle.ReviewedTransition
 			}
 		}
 		proof := lifecycle.Proof{State: lifecycle.ProofVerified, ObservedAt: time.Now().UTC()}
+		// Retaining both signed archives proves the reviewed inputs. Package
+		// recovery also needs the dependency closure and a proven reversal of
+		// the package database and service handoff.
 		return lifecycle.RecoveryEvidence{
-			TargetArtifacts:  lifecycle.BoundObservation{Proof: proof, Value: declaration.To.ManifestSHA256},
-			PreviousPackages: lifecycle.BoundObservation{Proof: proof, Value: declaration.From.ManifestSHA256},
+			TargetArtifacts: lifecycle.BoundObservation{Proof: proof, Value: declaration.To.ManifestSHA256},
 		}
 	}, nil
 }

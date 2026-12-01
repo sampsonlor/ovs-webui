@@ -5,6 +5,7 @@ import { Controller } from '../frontend/src/model.ts';
 import { checkedSecurityPage, securityEndpoint } from '../frontend/src/administration.ts';
 import { formatTime, intentCount, readPreferences, savePreferences } from '../frontend/src/preferences.ts';
 import { checkedSearch, checkedTopology, searchEndpoint, topologyEndpoint } from '../frontend/src/navigation-query.ts';
+import { bondEndpoint, checkedSwitchingBonds, checkedSwitchingOverview } from '../frontend/src/switching-read.ts';
 
 const admin = '11111111-1111-4111-8111-111111111111';
 const reader = '22222222-2222-4222-8222-222222222222';
@@ -138,5 +139,55 @@ void test('approved direct URLs reuse formal inventory and change workflows alon
     const controller = new Controller(api, entry + '?filter=test');
     assert.equal(controller.state.path, existing, entry);
     assert.equal(controller.state.query, '?filter=test', entry);
+  }
+});
+
+void test('switching overview only counts authoritative native rows and keeps unknown distinct from zero', async () => {
+  const inventory = {
+    resource_kind: 'inventory', availability: 'complete', reason: '', source: fixtureSource,
+    instance_generation: snapshot, reconciliation_state: 'confirmed',
+    coverage: { state: 'complete-for-selected-columns', row_counts: { Bridge: 1, Port: 0 } },
+  };
+  assert.deepEqual(checkedSwitchingOverview(inventory)?.rows, { Bridge: 1, Port: 0 });
+  assert.deepEqual(checkedSwitchingOverview({
+    ...inventory, source: { ...fixtureSource, freshness: 'stale' }, availability: 'degraded',
+  })?.rows, {});
+  const calls = [];
+  const controller = new Controller(new API(async (url) => {
+    calls.push(url);
+    return url.endsWith('/session') ? json({ principal_id: reader, effective_capabilities: ['inventory.read'] })
+      : json(inventory);
+  }, storage()), '/switching');
+  await controller.refresh();
+  assert.deepEqual(calls, ['/api/v1/session', '/api/v1/inventory']);
+  assert.equal(controller.state.switchingOverview.value?.reconciliation, 'confirmed');
+});
+
+void test('Bond browsing preserves encoded scope, proven membership and independent permissions', async () => {
+  const row = {
+    management_id: target, instance_generation: snapshot, kind: 'bond', name: 'test-bond',
+    bridge_ref: { kind: 'bridge', id: admin }, member_refs: [{ kind: 'interface', id: reader }, { kind: 'interface', id: snapshot }],
+    bond_mode: 'balance-tcp', lacp: 'active',
+  };
+  const list = {
+    snapshot_id: admin, instance_generation: snapshot, items: [row], next_cursor: null, truncated: false,
+    availability: 'complete', reason: '', source: fixtureSource,
+  };
+  assert.equal(bondEndpoint('?filter=a%26b&cursor=sealed&limit=500'), '/bonds?filter=a%26b&cursor=sealed&limit=25');
+  assert.equal(checkedSwitchingBonds(list)?.items[0].name, 'test-bond');
+  assert.equal(checkedSwitchingBonds({ ...list, items: [] })?.items.length, 0);
+  assert.equal(checkedSwitchingBonds({ ...list, items: [{ ...row, kind: 'single' }] }), null);
+  assert.equal(checkedSwitchingBonds({ ...list, items: [{ ...row, instance_generation: admin }] }), null);
+  for (const permitted of [true, false]) {
+    const calls = [];
+    const controller = new Controller(new API(async (url) => {
+      calls.push(url);
+      return url.endsWith('/session') ? json({
+        principal_id: reader, effective_capabilities: permitted ? ['inventory.read', 'state.read'] : ['state.read'],
+      }) : json(list);
+    }, storage()), '/switching/bonds?filter=a%26b');
+    await controller.refresh();
+    assert.deepEqual(calls, permitted ? ['/api/v1/session', '/api/v1/bonds?filter=a%26b&limit=25'] : ['/api/v1/session']);
+    assert.equal(controller.state.switchingBonds.status, permitted ? 'ready' : 'denied');
   }
 });

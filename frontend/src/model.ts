@@ -66,6 +66,15 @@ import {
   type LocalTopology,
   type SearchPage,
 } from './navigation-query.ts';
+import {
+  bondEndpoint,
+  bondsRoute,
+  checkedSwitchingBonds,
+  checkedSwitchingOverview,
+  switchingRoute,
+  type SwitchingBonds,
+  type SwitchingOverview,
+} from './switching-read.ts';
 import { checkpointEvidence, checkpointLocation, checkpointPath, checkpointRestorePath, type CheckpointEvidence } from './checkpoints.ts';
 import {
   canRestoreCheckpoint, checkpointDestinationQuery, checkpointPortTarget,
@@ -183,6 +192,8 @@ export type Model = {
   aboutRuntime: Load<Runtime>;
   search: Load<SearchPage>;
   localTopology: Load<LocalTopology>;
+  switchingOverview: Load<SwitchingOverview>;
+  switchingBonds: Load<SwitchingBonds>;
 };
 function route(value: string) {
   const [path, query = ''] = value.split('?', 2);
@@ -233,6 +244,8 @@ function initial(path: string): Model {
     aboutRuntime: empty(),
     search: empty(),
     localTopology: empty(),
+    switchingOverview: empty(),
+    switchingBonds: empty(),
   };
 }
 export function refPath(ref: ResourceRef | null): string | null {
@@ -388,6 +401,8 @@ export class Controller {
       aboutRuntime: empty(),
       search: empty(),
       localTopology: empty(),
+      switchingOverview: empty(),
+      switchingBonds: empty(),
       message: '',
     });
     void this.refresh();
@@ -468,6 +483,17 @@ export class Controller {
       if (parts[1] === 'transactions') transactionID = parts[2];
       const tasks: Promise<void>[] = [];
       const changes: Partial<Model> = { workspace };
+      if (path === switchingRoute) {
+        tasks.push(read<SwitchingOverview>('/inventory', 'inventory.read').then((load) => {
+          changes.switchingOverview = checkedRead(load, checkedSwitchingOverview);
+        }));
+      }
+      if (path === bondsRoute) {
+        const required = has(session, 'state.read') ? 'inventory.read' : 'state.read';
+        tasks.push(read<SwitchingBonds>(bondEndpoint(query), required).then((load) => {
+          changes.switchingBonds = checkedRead(load, checkedSwitchingBonds);
+        }));
+      }
       const access = securityKind(path, query);
       if (access) {
         tasks.push(
@@ -971,6 +997,8 @@ export class Controller {
           aboutRuntime: empty(),
           search: empty(),
           localTopology: empty(),
+          switchingOverview: empty(),
+          switchingBonds: empty(),
         });
       }
     } finally {

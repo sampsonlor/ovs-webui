@@ -19,6 +19,11 @@ async function signIn(page: Page, account: string) {
 test('approved administration views preserve account permissions, locale and depth across reload', async ({ page }) => {
   const users = fixture.origin + '/admin/access/users';
   expect((await page.goto(users))?.status()).toBe(200);
+  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await expect(page.getByLabel('身份验证来源', { exact: true })).toHaveValue('local');
+  await expect(page.getByLabel('用户名', { exact: true })).toBeVisible();
+  await expect(page.getByLabel('密码', { exact: true })).toBeVisible();
+  await page.getByLabel('语言', { exact: true }).selectOption('en-US');
   await signIn(page, 'browser-page-admin');
   await expect(page.getByRole('heading', { name: 'Users & Roles', exact: true })).toBeVisible();
   const response = page.waitForResponse((reply) => reply.url().includes('/api/v1/users?filter=browser-page-admin&'));
@@ -38,6 +43,8 @@ test('approved administration views preserve account permissions, locale and dep
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
   await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+  await expect(page.getByLabel('语言', { exact: true })).toHaveValue('zh-CN');
+  await expect(page.getByLabel('配色主题', { exact: true })).toHaveValue('dark');
   await expect(page.getByLabel('详情级别', { exact: true })).toHaveValue('expert');
   mkdirSync(evidence, { recursive: true });
   await page.screenshot({ path: evidence + '/approved-settings-zh-expert.png', fullPage: true });
@@ -77,4 +84,18 @@ test('global search links current Bridge results to a one-hop mobile view', asyn
   await expect(page.getByRole('heading', { name: 'Interface observations', exact: true })).toHaveCount(0);
   mkdirSync(evidence, { recursive: true });
   await page.screenshot({ path: evidence + '/approved-local-topology-mobile.png', fullPage: true });
+
+  const inventory = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/v1/inventory');
+  await page.getByRole('navigation', { name: 'Product domains' }).getByRole('link', { name: 'Switching', exact: true }).click();
+  expect((await inventory).status()).toBe(200);
+  await expect(page.getByRole('heading', { name: 'Switching Overview', exact: true })).toBeVisible();
+  const switching = page.getByRole('navigation', { name: 'Switching inventory views' });
+  await expect(switching.getByRole('link', { name: 'Interfaces', exact: true })).toHaveAttribute('href', '/switching/interfaces');
+  await switching.getByRole('link', { name: 'Bonds & LACP', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Bonds & LACP', exact: true })).toBeVisible();
+  const emptyBonds = page.waitForResponse((response) => response.url().includes('/api/v1/bonds?filter=fixture-no-such-bond&'));
+  await page.getByLabel('Filter Bond Ports by name', { exact: true }).fill('fixture-no-such-bond');
+  await page.getByRole('button', { name: 'Filter', exact: true }).click();
+  expect((await emptyBonds).status()).toBe(200);
+  await expect(page.getByText('No Bond Ports match this view.', { exact: true })).toBeVisible();
 });

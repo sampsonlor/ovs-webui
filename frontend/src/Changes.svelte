@@ -13,13 +13,15 @@
   import { isMirrorOperation, mirrorMessage } from './mirror';
   import { isQoSOperation, qosMessage } from './qos';
   import { isTelemetryOperation, telemetryMessage } from './telemetry';
+  import type { Locale } from './preferences';
   let {
     model,
     expert,
     desktop,
     mobile,
     tick,
-  }: { model: Model; expert: boolean; desktop: boolean; mobile: boolean; tick: number } =
+    locale,
+  }: { model: Model; expert: boolean; desktop: boolean; mobile: boolean; tick: number; locale: Locale } =
     $props();
   const c = $derived(model.workspace.value?.candidate ?? null);
   const mirror = $derived(c?.intents.some(i => isMirrorOperation(i.operation)) ?? false);
@@ -121,7 +123,7 @@
     {#if c.diff_truncated}<p class="notice warning">
         Review is incomplete. Applying this Candidate is blocked.
       </p>{/if}
-    <Diff fields={c.diff ?? []} {expert} />
+    <Diff fields={c.diff ?? []} {expert} {locale} />
     {#if qos && c.state === 'reconciliation-required'}
       <p class="notice warning">{qosCreate ? 'Discard the QoS intent and check the currently available profile names before staging again.' : 'Discard the QoS intent and review the current Port and Queues before staging again.'}</p>
     {/if}
@@ -244,7 +246,7 @@
         <Status value={gate.state} /> <strong>{telemetryValidation ? telemetryMessage(gate.code, gate.reason || gate.code) : qosValidation ? qosMessage(gate.code) : mirrorValidation ? mirrorMessage(gate.code) : tunnelValidation ? tunnelMessage(gate.code) : multicastValidation ? multicastMessage(gate.code) : isolationValidation ? isolationMessage(gate.code) : treeValidation ? treeGateMessage(gate.code) : gate.code}</strong>
         {#if telemetryValidation || qosValidation || mirrorValidation || tunnelValidation || treeValidation || isolationValidation || multicastValidation}{#if expert}<code>{gate.code}</code>{/if}{:else}<p>{gate.reason}</p>{/if}
       </div>{/each}
-    <Diff fields={v.diff} {expert} />
+    <Diff fields={v.diff} {expert} {locale} />
     {#if expert}<details>
         <summary>Validation identity and policy</summary>
         <dl>

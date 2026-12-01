@@ -119,9 +119,11 @@ func TestNativeReviewedNoblePackagePair(t *testing.T) {
 		t.Fatal(err)
 	}
 	verified := reader(ctx, scope)
-	if verified.TargetArtifacts.State != lifecycle.ProofVerified || verified.PreviousPackages.State != lifecycle.ProofVerified ||
-		verified.TargetArtifacts.Value != builds[1].ManifestSHA256 || verified.PreviousPackages.Value != builds[0].ManifestSHA256 {
-		t.Fatal("approved package roles were not independently verified")
+	if verified.TargetArtifacts.State != lifecycle.ProofVerified || verified.TargetArtifacts.Value != builds[1].ManifestSHA256 {
+		t.Fatal("approved package input pair was not verified")
+	}
+	if verified.PreviousPackages.State == lifecycle.ProofVerified {
+		t.Fatal("retained package inputs were misreported as verified package recovery")
 	}
 	moved := scope
 	moved.GenerationID = repository.NewID()

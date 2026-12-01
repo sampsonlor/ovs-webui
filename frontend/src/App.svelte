@@ -60,6 +60,8 @@
   import SystemSettings from './SystemSettings.svelte';
   import About from './About.svelte';
   import NavigationEvidence from './NavigationEvidence.svelte';
+  import SwitchingRead from './SwitchingRead.svelte';
+  import { bondsRoute, switchingRoute } from './switching-read';
   import {
     aboutRoute, canReadSecurity, securityKind, securityURL, settingsRoute, tlsRoute, tokensRoute, userAccessRoute,
   } from './administration';
@@ -125,7 +127,7 @@
   );
   const domains = [
     { name: 'Overview', zh: '概览', href: '/overview', icon: '◈' },
-    { name: 'Switching', zh: '交换配置', href: '/ports', icon: '⑂' },
+    { name: 'Switching', zh: '交换配置', href: switchingRoute, icon: '⑂' },
     { name: 'Visibility', zh: '可观测性', href: '/visibility', icon: '◎' },
     { name: 'Operations', zh: '运维', href: '/operations/jobs', icon: '↗' },
     { name: 'Administration', zh: '系统管理', href: '/administration', icon: '⚙' },
@@ -237,36 +239,40 @@
     </section>
     <section class="panel login-panel">
       <h2>{t('Sign in', '登录')}</h2>
-      <label>{t('Language', '语言')}
-        <select value={locale} onchange={(event) => updatePreferences({ locale: event.currentTarget.value === 'zh-CN' ? 'zh-CN' : 'en-US' })}>
+      <div class="login-field">
+        <label for="login-language">{t('Language', '语言')}</label>
+        <select id="login-language" value={locale} onchange={(event) => updatePreferences({ locale: event.currentTarget.value === 'zh-CN' ? 'zh-CN' : 'en-US' })}>
           <option lang="en" value="en-US">English</option>
           <option lang="zh-CN" value="zh-CN">简体中文</option>
         </select>
-      </label>
+      </div>
       <p>{t('Use your management account to resume its Candidate and transaction history.', '使用管理账号登录后可继续处理候选配置并查看事务历史。')}</p>
       <form onsubmit={login}>
-        <label
-          >{t('Authentication provider', '身份验证来源')}<select bind:value={provider}
-            ><option value="local">{t('Local', '本地')}</option><option value="tacacs">TACACS+</option
-            ></select
-          ></label
-        >
-        <label
-          >{t('Username', '用户名')}<input
+        <div class="login-field">
+          <label for="login-provider">{t('Authentication provider', '身份验证来源')}</label>
+          <select id="login-provider" bind:value={provider}>
+            <option value="local">{t('Local', '本地')}</option>
+            <option value="tacacs">TACACS+</option>
+          </select>
+        </div>
+        <div class="login-field">
+          <label for="login-username">{t('Username', '用户名')}</label>
+          <input id="login-username"
             autocomplete="username"
             bind:value={username}
             required
             maxlength="128"
-          /></label
-        >
-        <label
-          >{t('Password', '密码')}<input
+          />
+        </div>
+        <div class="login-field">
+          <label for="login-password">{t('Password', '密码')}</label>
+          <input id="login-password"
             type="password"
             autocomplete="current-password"
             bind:value={password}
             required
-          /></label
-        >
+          />
+        </div>
         <button class="primary" disabled={$model.busy || $model.booting}
           >{$model.busy ? t('Signing in…', '正在登录…') : t('Sign in', '登录')}</button
         >
@@ -300,7 +306,7 @@
               (domain.name === 'Operations' && path.startsWith('/operations/')) ||
               (domain.name === 'Administration' && path.startsWith('/admin/')) ||
               (domain.name === 'Switching' &&
-                (path.startsWith('/switching/') || path.startsWith('/ports/') ||
+                (path.startsWith('/switching/') || ['/ports', '/bridges', '/interfaces'].includes(path) || path.startsWith('/ports/') ||
                   path.startsWith('/bridges/') ||
                   path.startsWith('/interfaces/')))}
             ><span aria-hidden="true">{domain.icon}</span> {t(domain.name, domain.zh)}</Link
@@ -309,6 +315,9 @@
       <div class="nav-section">
         <p class="eyebrow">{t('Switching', '交换配置')}</p>
         <Link href="/ports" current={path.startsWith('/ports')}>{t('Ports', '端口')}</Link>
+        {#if $model.sessionReady && has($model.session, 'state.read') && has($model.session, 'inventory.read')}
+          <Link href={bondsRoute} current={path === bondsRoute}>{t('Bonds & LACP', '聚合端口与 LACP')}</Link>
+        {/if}
         <Link href="/switching/spanning-tree" current={path.startsWith('/switching/spanning-tree')}>STP / RSTP</Link>
         <Link href="/switching/multicast" current={path.startsWith('/switching/multicast')}>{t('Multicast', '组播')}</Link>
         <Link href="/switching/tunnels" current={path.startsWith('/switching/tunnels')}>{t('Tunnels', '隧道')}</Link>
@@ -463,7 +472,9 @@
               >{t('Recover original request', '恢复原请求')}</button
             >
           </section>{/if}
-        {#if path === searchRoute || path === localTopologyRoute}
+        {#if path === switchingRoute || path === bondsRoute}
+          <SwitchingRead model={$model} {locale} {expert} />
+        {:else if path === searchRoute || path === localTopologyRoute}
           <NavigationEvidence model={$model} {locale} {expert} />
         {:else if path === openFlowRoute}
           {#await import('./OpenFlow.svelte')}
@@ -708,7 +719,7 @@
         {:else if checkpointLocation(path)}
           <Checkpoints model={$model} {expert} {desktop} />
         {:else if path.startsWith('/changes/') && path !== '/changes/transactions'}
-          {#key path}<Changes model={$model} {expert} {desktop} {mobile} {tick} />{/key}
+          {#key path}<Changes model={$model} {expert} {desktop} {mobile} {tick} {locale} />{/key}
         {:else if isManagementHealthRoute(path)}
           <Health model={$model} {expert} {desktop} {locale} />
         {:else if path === diagnosticsRoute}
@@ -979,3 +990,8 @@
     </div>
   </div>
 {/if}
+
+<style>
+  .login-field { margin-block: 1rem; }
+  .login-field label { margin-block: 0; }
+</style>

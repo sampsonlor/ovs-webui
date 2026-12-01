@@ -3,7 +3,9 @@
   import Link from './Link.svelte';
   import TopologyDiff from './TopologyDiff.svelte';
   import { isTelemetryOperation, telemetryDiffLabels } from './telemetry';
-  let { fields, expert = false }: { fields: DiffField[]; expert?: boolean } = $props();
+  import { label, type Locale } from './preferences';
+  let { fields, expert = false, locale }: { fields: DiffField[]; expert?: boolean; locale: Locale } = $props();
+  const t = (en: string, zh: string) => label(locale, en, zh);
   const internalPorts = $derived(fields.filter((field) => field.operation === 'port.create-internal'));
   const portDeletions = $derived(fields.filter((field) => field.operation === 'port.delete-internal'));
   const deletions = $derived(fields.filter((field) => field.operation === 'bridge.delete-isolated'));
@@ -96,6 +98,33 @@
           : '∅'
         : JSON.stringify(value);
   const treeFields: Record<string, string> = {'stp_enable':'STP enabled', 'rstp_enable':'RSTP enabled', 'other_config.stp-priority':'STP priority', 'other_config.stp-hello-time':'STP hello time (seconds)', 'other_config.stp-max-age':'STP max age (seconds)', 'other_config.stp-forward-delay':'STP forward delay (seconds)', 'other_config.rstp-priority':'RSTP priority', 'other_config.rstp-max-age':'RSTP max age (seconds)', 'other_config.rstp-forward-delay':'RSTP forward delay (seconds)'};
+  const reviewLabels: Record<string, [string, string]> = {
+    vlan_mode: ['VLAN mode', 'VLAN 模式'],
+    tag: ['VLAN tag', 'VLAN 标签'],
+    trunks: ['Trunk VLANs', '中继 VLAN'],
+    cvlans: ['Customer VLANs', '客户 VLAN'],
+    qinq_context: ['QinQ context', 'QinQ 配置依据'],
+    mtu_request: ['MTU request (bytes)', '请求 MTU（字节）'],
+    mtu_default_dependency: ['Automatic MTU dependency (bytes)', '自动 MTU 依赖（字节）'],
+    ingress_policing_rate: ['Ingress bandwidth (kbit/s)', '入口带宽（kbit/s）'],
+    ingress_policing_kpkts_rate: ['Ingress packet rate (kpps)', '入口包速率（kpps）'],
+    ingress_policing_burst: ['Ingress bandwidth burst', '入口带宽突发量'],
+    ingress_policing_kpkts_burst: ['Ingress packet burst', '入口包突发量'],
+  };
+  const objectLabels: Record<string, [string, string]> = {
+    Bridge: ['Bridge', '网桥'], Port: ['Port', '端口'], Interface: ['Interface', '接口'],
+  };
+  function objectLabel(table: string) {
+    return Object.hasOwn(objectLabels, table) ? t(...objectLabels[table]) : table;
+  }
+  function fieldLabel(field: DiffField) {
+    if (field.operation === 'port.create-internal') return t('Create internal Port', '创建内部端口');
+    if (field.operation === 'port.delete-internal') return t('Delete internal Port', '删除内部端口');
+    if (field.operation === 'bridge.spanning-tree.prepare' || field.operation === 'bridge.spanning-tree.configure')
+      return treeFields[field.field] ?? field.field;
+    if (isTelemetryOperation(field.operation)) return telemetryDiffLabels[field.field] ?? field.field;
+    return Object.hasOwn(reviewLabels, field.field) ? t(...reviewLabels[field.field]) : field.field;
+  }
 </script>
 
 {#if mtu}<div class="notice warning"><strong>Interface MTU request</strong><p>Values are bytes. Review the peer and management path before Safe Apply. The confirmation window waits for the actual device MTU; automatic mode depends on the current Bridge devices. Rollback restores the original explicit or empty request with captured dependencies and verifies the actual device value.</p></div>{/if}
@@ -153,25 +182,54 @@
 {#each fields.filter(field => field.field === 'native_topology') as field}<TopologyDiff {field} {expert}/>{/each}
 {#if fields.some(field => field.field !== 'native_topology') || fields.length === 0}
 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users must be able to scroll a wide Diff.) -->
-<div class="table-scroll" tabindex="0" role="region" aria-label="Configuration Diff">
+<div class="table-scroll diff-scroll" tabindex="0" role="region" aria-label={t('Configuration Diff', '配置差异')}>
   <table>
-    <caption>Original → Current → Yours · values supplied by the server</caption><thead
-      ><tr><th>Object / field</th><th>Original</th><th>Current</th><th>Yours</th></tr
-      ></thead
-    ><tbody>
+    <caption>{t('Original → Current → Yours · values supplied by the server', '原始值 → 当前值 → 提议值 · 由服务端提供')}</caption>
+    <thead>
+      <tr>
+        <th scope="col" class="object-column">{t('Object / field', '对象 / 字段')}</th>
+        <th scope="col">{t('Original', '原始值')}</th>
+        <th scope="col">{t('Current', '当前值')}</th>
+        <th scope="col">{t('Yours', '提议值')}</th>
+      </tr>
+    </thead>
+    <tbody>
       {#each fields.filter(field => field.field !== 'native_topology') as field}
-        <tr class:conflict={field.conflict}
-          ><th scope="row"
-            >{#if field.operation !== 'qos.create'}{#if field.object.table === 'Port' && !['port.create-internal', 'port.delete-internal'].includes(field.operation ?? '')}<Link href={`/ports/${field.object.management_id}`}
-              >{field.object.management_id.slice(0, 8)}</Link
-            >{:else if field.object.table === 'Interface'}<Link href={`/interfaces/${field.object.management_id}`}>Interface · {field.object.management_id.slice(0, 8)}</Link>{:else if isTelemetryOperation(field.operation)}<Link href={`/visibility/telemetry/${field.object.management_id}`}>Bridge · {field.object.management_id.slice(0, 8)}</Link>{:else}<span>{field.object.table} · {field.object.management_id.slice(0, 8)}</span>{/if}<br />{/if}{field.operation === 'port.create-internal' ? 'Create internal Port' : field.operation === 'port.delete-internal' ? 'Delete internal Port' : field.field === 'mtu_default_dependency' ? 'Automatic MTU dependency (bytes)' : (field.operation === 'bridge.spanning-tree.prepare' || field.operation === 'bridge.spanning-tree.configure') ? treeFields[field.field] ?? field.field : isTelemetryOperation(field.operation) ? telemetryDiffLabels[field.field] ?? field.field : field.field}{#if field.conflict}<span class="badge">Conflict</span
-              >{/if}</th
-          ><td>{display(field.before, field, 'before')}</td><td
-            >{display(field.current, field, 'current')}</td
-          ><td>{display(field.after, field, 'after')}</td></tr
-        >
-      {:else}<tr><td colspan="4">No field changes to review.</td></tr>{/each}
+        {@const id = field.object.management_id}
+        {@const reference = objectLabel(field.object.table) + ' · ' + id.slice(0, 8)}
+        <tr class:conflict={field.conflict}>
+          <th scope="row">
+            {#if field.operation !== 'qos.create'}
+              <span class="diff-object">
+                {#if field.object.table === 'Port' && !['port.create-internal', 'port.delete-internal'].includes(field.operation ?? '')}
+                  <Link href={`/ports/${id}`}>{id.slice(0, 8)}</Link>
+                {:else if field.object.table === 'Interface'}
+                  <Link href={`/interfaces/${id}`}>{reference}</Link>
+                {:else if isTelemetryOperation(field.operation)}
+                  <Link href={`/visibility/telemetry/${id}`}>{reference}</Link>
+                {:else}{reference}{/if}
+              </span>
+            {/if}
+            {fieldLabel(field)}
+            {#if field.conflict}<span class="badge">{t('Conflict', '冲突')}</span>{/if}
+          </th>
+          <td>{display(field.before, field, 'before')}</td>
+          <td>{display(field.current, field, 'current')}</td>
+          <td>{display(field.after, field, 'after')}</td>
+        </tr>
+      {:else}
+        <tr><td colspan="4">{t('No field changes to review.', '没有待审阅的字段变更。')}</td></tr>
+      {/each}
     </tbody>
   </table>
 </div>
 {/if}
+
+<style>
+  .diff-scroll { min-inline-size: 0; overflow-x: auto; }
+  .diff-scroll table { min-width: 42rem; table-layout: fixed; }
+  .diff-scroll .object-column { width: 28%; }
+  .diff-scroll thead th, .diff-object { white-space: nowrap; }
+  .diff-object { display: block; margin-block-end: 0.25rem; }
+  .diff-object :global(a) { overflow-wrap: normal; }
+</style>
