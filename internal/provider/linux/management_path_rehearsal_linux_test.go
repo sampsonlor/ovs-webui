@@ -95,6 +95,9 @@ func TestNativeLinuxManagementPathRecoveryRehearsal(t *testing.T) {
 			source := before[0].Addresses[1].Prefix.Addr()
 			intermediate := before
 			intermediate[0].Addresses = before[0].Addresses[:1]
+			intermediate[0].Routes = slices.DeleteFunc(slices.Clone(before[0].Routes), func(route lifecycle.PathRoute) bool {
+				return route.GeneratedFrom == before[0].Addresses[1].Prefix
+			})
 			intermediate[0].LocalIPv4 = nil
 			for _, route := range before[0].LocalIPv4 {
 				if route["dst"] == anchor.String() {
@@ -412,9 +415,8 @@ func readRehearsalStep(t *testing.T, ctx context.Context, store *sqlite.Store, i
 
 func readRehearsalPath(t *testing.T, ctx context.Context) (path rehearsalPath) {
 	t.Helper()
-	// The product's read adapter deliberately withholds generated kernel
-	// routes. Read the fresh fixture namespace's entire IPv4 route table and
-	// partition by device here. ip omits the device field if passed a dev filter.
+	// Independently read all IPv4 tables to check the provider's generated
+	// local routes. ip omits the device field with a dev filter.
 	raw, err := exec.CommandContext(ctx, "ip", "-j", "-4", "route", "show", "table", "all").Output()
 	rehearsalMust(t, err)
 	var routes []map[string]any
@@ -465,23 +467,47 @@ func readRehearsalPath(t *testing.T, ctx context.Context) (path rehearsalPath) {
 			!snapshot.IPv4Complete || !snapshot.IPv6Complete || !snapshot.AddressesComplete {
 			t.Fatalf("fixture cannot inspect the exact native path: %+v", read)
 		}
+		routes := byName[name]
+		if len(routes) != len(snapshot.Addresses) || !snapshot.RoutesComplete {
+			ipv6Routes, err := exec.CommandContext(ctx, "ip", "-j", "-6", "route", "show", "table", "all", "dev", name).Output()
+			t.Fatalf("unexpected fixture route/address evidence on %s: IPv4 local routes=%d addresses=%d native routes=%d routes complete=%t IPv6 routes=%q (read error: %v)",
+				name, len(routes), len(snapshot.Addresses), len(snapshot.Routes), snapshot.RoutesComplete, ipv6Routes[:min(len(ipv6Routes), 1024)], err)
+		}
+		expected := make([]lifecycle.PathRoute, 0, len(routes)+1)
 		if index == 0 {
-			exact := lifecycle.PathRoute{
+			expected = append(expected, lifecycle.PathRoute{
 				Family: lifecycle.PathIPv4, IfIndex: int32(link.Index), Destination: netip.MustParsePrefix(nativeL3PeerIP + "/32"),
 				Protocol: lifecycle.PathRouteStatic, Kind: lifecycle.PathRouteUnicast, Table: lifecycle.PathTableMain,
 				Scope: lifecycle.PathScopeLink, NextHops: 1, AttributesComplete: true,
-			}
-			if len(snapshot.Routes) != 1 || snapshot.Routes[0] != exact {
-				t.Fatalf("fixture cannot prove its exact static peer route: %+v", snapshot.Routes)
-			}
-		} else if len(snapshot.Routes) != 0 {
-			t.Fatalf("fixture destination has unrelated static routes: %+v", snapshot.Routes)
+			})
 		}
-		routes := byName[name]
-		if len(routes) != len(snapshot.Addresses) || snapshot.RoutesComplete != (len(routes) == 0) {
-			ipv6Routes, err := exec.CommandContext(ctx, "ip", "-j", "-6", "route", "show", "table", "all", "dev", name).Output()
-			t.Fatalf("unexpected fixture route/address evidence on %s: IPv4 local routes=%d addresses=%d static routes=%d routes complete=%t IPv6 routes=%q (read error: %v)",
-				name, len(routes), len(snapshot.Addresses), len(snapshot.Routes), snapshot.RoutesComplete, ipv6Routes[:min(len(ipv6Routes), 1024)], err)
+		for _, route := range routes {
+			ip, err := netip.ParseAddr(route["dst"].(string))
+			rehearsalMust(t, err)
+			prefix := netip.PrefixFrom(ip, 32)
+			if !ip.Is4() || !slices.ContainsFunc(snapshot.Addresses, func(a lifecycle.PathAddress) bool { return a.Prefix == prefix }) {
+				t.Fatalf("fixture local route has no exact address on %s: %+v", name, route)
+			}
+			var source netip.Addr
+			if preferred, present := route["prefsrc"]; present {
+				if preferred != ip.String() {
+					t.Fatalf("fixture local route has an unrelated preferred source on %s: %+v", name, route)
+				}
+				source = ip
+			}
+			expected = append(expected, lifecycle.PathRoute{
+				Family: lifecycle.PathIPv4, IfIndex: int32(link.Index), Destination: prefix, PreferredSource: source,
+				Protocol: lifecycle.PathRouteKernel, Kind: lifecycle.PathRouteLocal, Table: lifecycle.PathTableLocal,
+				Scope: lifecycle.PathScopeHost, GeneratedFrom: prefix, NextHops: 1, AttributesComplete: true,
+			})
+		}
+		compareRoutes := func(a, b lifecycle.PathRoute) int {
+			return a.Destination.Addr().Compare(b.Destination.Addr())
+		}
+		slices.SortFunc(expected, compareRoutes)
+		slices.SortFunc(snapshot.Routes, compareRoutes)
+		if !slices.Equal(snapshot.Routes, expected) {
+			t.Fatalf("fixture cannot prove the complete exact route set on %s: got %+v, want %+v", name, snapshot.Routes, expected)
 		}
 		slices.SortFunc(routes, func(a, b map[string]any) int {
 			return strings.Compare(a["dst"].(string), b["dst"].(string))

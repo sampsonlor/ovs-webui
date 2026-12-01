@@ -10,6 +10,7 @@ import (
 
 	"github.com/sampsonlor/ovs-webui/internal/inventory"
 	"github.com/sampsonlor/ovs-webui/internal/lifecycle"
+	"github.com/sampsonlor/ovs-webui/internal/lifecycleartifacts"
 	"github.com/sampsonlor/ovs-webui/internal/lifecyclebackup"
 	"github.com/sampsonlor/ovs-webui/internal/runtimehost"
 )
@@ -18,6 +19,7 @@ type lifecycleObservationOptions struct {
 	switchSocket, databaseExecutable, switchExecutable, manifest, manifestDigest string
 	review, reviewDigest                                                         string
 	backupRoot, backupUse, backupUseDigest                                       string
+	packageRoot                                                                  string
 }
 
 func lifecycleObservationFlags() *lifecycleObservationOptions {
@@ -32,12 +34,16 @@ func lifecycleObservationFlags() *lifecycleObservationOptions {
 	flag.StringVar(&options.backupRoot, "lifecycle-backup-pair-root", "", "Private root containing the sealed lifecycle backup pair")
 	flag.StringVar(&options.backupUse, "lifecycle-backup-pair-use", "", "Root-reviewed use of the exact sealed lifecycle backup pair")
 	flag.StringVar(&options.backupUseDigest, "lifecycle-backup-pair-use-sha256", "", "Independently approved SHA-256 of the lifecycle backup pair use declaration")
+	flag.StringVar(&options.packageRoot, "lifecycle-package-root", "", "Root-owned exact reviewed Noble upgrade and rollback package evidence")
 	return options
 }
 
 func (o lifecycleObservationOptions) nativeObserver(databaseSocket string, uid uint32) (*runtimehost.OVSLifecycleObserver, error) {
 	if (o.review == "") != (o.reviewDigest == "") {
 		return nil, errors.New("incomplete lifecycle transition review configuration")
+	}
+	if o.packageRoot != "" && o.review == "" {
+		return nil, errors.New("lifecycle package inputs require an approved transition")
 	}
 	if o.backupRoot != "" || o.backupUse != "" || o.backupUseDigest != "" {
 		if o.review == "" || o.backupRoot == "" || o.backupUse == "" || o.backupUseDigest == "" {
@@ -62,32 +68,45 @@ func (o lifecycleObservationOptions) connect(ctx context.Context, native *runtim
 	if native == nil {
 		return nil
 	}
-	var recovery lifecycle.RecoveryEvidenceReader
+	var backupReader, packageReader atomic.Pointer[lifecycle.RecoveryEvidenceReader]
 	if o.backupRoot != "" {
-		var verified atomic.Pointer[lifecycle.RecoveryEvidenceReader]
 		go func() {
 			reader, err := lifecyclebackup.Open(ctx, o.backupRoot, o.backupUse, o.backupUseDigest)
 			if err == nil && ctx.Err() == nil {
-				verified.Store(&reader)
+				backupReader.Store(&reader)
 			}
 		}()
-		recovery = func(ctx context.Context, scope lifecycle.RecoveryEvidenceScope) lifecycle.RecoveryEvidence {
-			if reader := verified.Load(); reader != nil {
-				return (*reader)(ctx, scope)
+	}
+	if o.packageRoot != "" {
+		go func() {
+			reader, err := lifecycleartifacts.Open(ctx, o.packageRoot, o.loadReview(ctx))
+			if err == nil && ctx.Err() == nil {
+				packageReader.Store(&reader)
 			}
-			return lifecycle.RecoveryEvidence{}
+		}()
+	}
+	recovery := func(ctx context.Context, scope lifecycle.RecoveryEvidenceScope) lifecycle.RecoveryEvidence {
+		var result lifecycle.RecoveryEvidence
+		if reader := backupReader.Load(); reader != nil {
+			result = (*reader)(ctx, scope)
 		}
+		if reader := packageReader.Load(); reader != nil {
+			result.TargetArtifacts = (*reader)(ctx, scope).TargetArtifacts
+		}
+		return result
 	}
 	view := lifecycle.NewPreflightObserver(nil, native, observed, recovery)
 	if o.review != "" {
-		view.WithReviewedTransition(func(ctx context.Context) *lifecycle.ReviewedTransition {
-			raw, ok := runtimehost.ReadApprovedOVSLifecycleReview(ctx, o.review, o.reviewDigest)
-			if !ok {
-				return nil
-			}
-			review, _ := lifecycle.ParseReviewedTransition(raw, o.reviewDigest)
-			return review
-		})
+		view.WithReviewedTransition(o.loadReview)
 	}
 	return view
+}
+
+func (o lifecycleObservationOptions) loadReview(ctx context.Context) *lifecycle.ReviewedTransition {
+	raw, ok := runtimehost.ReadApprovedOVSLifecycleReview(ctx, o.review, o.reviewDigest)
+	if !ok {
+		return nil
+	}
+	review, _ := lifecycle.ParseReviewedTransition(raw, o.reviewDigest)
+	return review
 }

@@ -4159,7 +4159,7 @@ test('explicit internal Interface MTU follows responsive Candidate review, actua
     await stageMTU(page, '2000');
     expect(vsctl('get', 'Interface', 'pi-ui-mtu', 'mtu_request')).toBe('1500');
     const diff = page.getByRole('region', { name: 'Configuration Diff' });
-    await expect(diff).toContainText('mtu_request');
+    await expect(diff).toContainText('MTU request (bytes)');
     await expect(
       diff.getByRole('cell', { name: '1500', exact: true }),
     ).toHaveCount(2);
@@ -4186,6 +4186,14 @@ test('explicit internal Interface MTU follows responsive Candidate review, actua
           () => document.documentElement.scrollWidth <= innerWidth + 1,
         ),
       ).toBe(true);
+      if (device === 'mobile') {
+        await expect(diff.getByRole('columnheader', { name: 'Object / field', exact: true })).toBeVisible();
+        await expect(diff.getByRole('link', { name: /^Interface · / })).toBeVisible();
+        await diff.focus();
+        await expect(diff).toBeFocused();
+        await page.keyboard.press('ArrowRight');
+        await expect.poll(() => diff.evaluate((region) => region.scrollLeft)).toBeGreaterThan(0);
+      }
     }
     await page.setViewportSize({ width: 1280, height: 1000 });
     await validate(page);

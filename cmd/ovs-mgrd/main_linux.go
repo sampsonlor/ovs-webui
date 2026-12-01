@@ -136,7 +136,11 @@ func run() int {
 	localBridgeDeleteNames := flag.String("local-bridge-delete-names", "", "Reviewed names for deleting unchanged manager-created isolated Bridges; independent of creation authority")
 	probeAddress := flag.String("safe-apply-probe-address", "", "Reviewed numeric management endpoint IP:TCP-port; empty disables Safe Apply")
 	probeInterface := flag.String("safe-apply-probe-interface", "", "Reviewed management interface; probe sockets bind to this device")
+	inspectManagementPath := flag.String(managementPathPreviewFlag, "", "Root-only read of scoped kernel addresses and routes for source:index,destination:index")
 	flag.Parse()
+	if requestedManagementPathPreview(flag.CommandLine) {
+		return runManagementPathPreview(flag.CommandLine, *inspectManagementPath, os.Stdout, os.Stderr)
+	}
 	restoreCommand, restoreRequested, restoreErr := restoreStage.command(*backupRoot)
 	checkpointCommand, checkpointRequested, checkpointErr := checkpoint.command()
 	reconcileRestore, reconcileFlagsValid := restoreReconciliationFlags(flag.CommandLine)

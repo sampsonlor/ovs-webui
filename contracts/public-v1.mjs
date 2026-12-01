@@ -872,7 +872,39 @@ for (const path of ['/capabilities','/capabilities/{capability_id}']) {
  api.paths[path].get['x-service-state'] = 'implemented';
  api.paths[path].get.description = 'The fixed management capability registry requires both state.read and capabilities.read. Entries explain readiness, prerequisites, current caller grants and scope of recovery evidence.';
 }
-add('/search','get','searchResources','ResourcePage','state.read',52,{page:true,query:[param('q','query',string(256),true)]});
+const searchKind = choices('bridge','port','interface','vlan','mac','ip','job','event','audit');
+const topologyKind = choices('bridge','port','interface');
+const navigationCoverage = { kind: string(32), availability: string(32), reason: string(128), truncated: bool,
+ eligible: integer(0,2048), observed: integer(0,2048), source: ref('Source') };
+const coverageRequired = ['kind','availability','truncated','source'];
+s.NavigationCoverage = { ...closed(navigationCoverage), required: coverageRequired };
+s.NavigationSearchGroup = { ...closed({ ...navigationCoverage, matched: integer(0,4096),
+ sources: array(ref('NavigationCoverage'),2) }), required: [...coverageRequired,'matched'] };
+const navigationResource = Object.fromEntries(s.Resource.required.map(key => [key,s.Resource.properties[key]]));
+s.NavigationSearchHit = closed({ ...navigationResource, resource_kind: searchKind, label: string(160),
+ resource_ref: ref('ResourceRef'), instance_generation: nullable(id), ovs_uuid: nullable(id) });
+s.NavigationSearchPage = closed({ snapshot_id: id, instance_generation: nullable(id),
+ items: array(ref('NavigationSearchHit'),50), groups: array(ref('NavigationSearchGroup'),9),
+ next_cursor: nullable(string(4096)), truncated: bool });
+s.NavigationTopologyNode = closed({ resource_ref: ref('ResourceRef'), instance_generation: id,
+ ovs_uuid: id, name: string(160), source: ref('Source') });
+s.NavigationTopologyLink = closed({ from: ref('ResourceRef'), to: ref('ResourceRef'),
+ kind: choices('bridge-port','port-interface'), source: ref('Source') });
+s.NavigationTopologyObservation = closed({ resource_ref: ref('ResourceRef'), interface_ref: ref('ResourceRef'),
+ label: string(160), state: string(32), source: ref('Source') });
+s.NavigationLocalTopology = closed({ ...navigationResource, resource_kind: { const: 'local-topology' },
+ scope: { const: 'one-hop-local' }, instance_generation: nullable(id), availability: string(32),
+ reason: string(128), anchor: nullable(ref('NavigationTopologyNode')), nodes: array(ref('NavigationTopologyNode'),33),
+ links: array(ref('NavigationTopologyLink'),32), observations: array(ref('NavigationTopologyObservation'),32),
+ sources: array(ref('NavigationCoverage'),3), truncated: bool });
+s.NavigationLocalTopology.required = [...s.Resource.required,'scope','instance_generation','availability','anchor','nodes','links','observations','sources','truncated'];
+add('/search','get','searchResources','ResourcePage','state.read',52,{page:true,
+ query:[param('q','query',string(256),true),param('kind','query',searchKind)]});
+api.paths['/search'].get['x-service-state']='implemented';
+api.paths['/search'].get.description = 'Returns a NavigationSearchPage projection of ResourcePage. Authorized class selection precedes matching and counts. Bridge, Port, Interface, MAC and IP require inventory.read. Explicit configured VLANs also require configuration.read. Jobs require ownership, jobs.read and the original operation capability. Events and Audit each require the corresponding read grant. The optional kind is also accepted as the generic filter alias. Each response has at most 50 items; evidence collections scan up to 512 visible retained rows each. Rows and coverage carry independent source information; inaccessible groups are omitted. Cursors expire in 30 seconds and are bound to credential, permissions, query and visible evidence. JSON pages remain bounded and can be saved without requesting a broader export.';
+api.paths['/topology'].get['x-service-state']='implemented';
+api.paths['/topology'].get.parameters.push(param('kind','query',topologyKind),param('id','query',id));
+api.paths['/topology'].get.description = 'Returns a NavigationLocalTopology projection of Resource. Requires inventory.read and state.read. Select an exact active management identity with both kind and id. Without an anchor, returns explicit unknown coverage. Up to 32 direct local native relations are shown. On Interface anchors, scoped ARP/NDP and optional passive LLDP observations are separate evidence, with up to 16 records from each source. Missing, stale and truncated source coverage is explicit. The graph contains only verified native relationships.';
 for (const [path, op, body, cap, issue, options] of [
  ['/profiles','createProfile','ProfileCommand','config.stage',43,{domain:'workspace',status:201,response:'Metadata'}],
  ['/profiles/{profile_id}','saveProfile','ProfileCommand','config.stage',43,{domain:'workspace',status:200,etag:true,method:'patch'}],

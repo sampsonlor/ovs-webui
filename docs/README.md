@@ -1,5 +1,8 @@
 # Documentation index
 
+The [Phase 1 administrator and API guide](implementation/PHASE1_OPERATOR_GUIDE_v0.1.md)
+covers installation, the supported configuration workflow, maintenance and recovery.
+
 Start with [current status](STATUS.md) and the
 [main consolidation review](reviews/MAIN_CONSOLIDATION_2026-09-15.md).
 Phase 1 engineering tasks #30–#38 have been accepted in PRs #56–#64, most recently
@@ -25,6 +28,8 @@ Older records below describe their own review date and implementation slice.
 
 - [Implementation design](implementation/PHASE1_IMPLEMENTATION_DESIGN_v0.1.md) — proposed processes, IPC, dual databases, identity, authorization, execution and recovery
 - [Scope and IA traceability](implementation/PHASE1_SCOPE_TRACEABILITY_v0.1.md) — all 58 Scope IDs, 53 Page IDs, release deliverables and acceptance owners
+- [Release review](implementation/PHASE1_RELEASE_GATE_v0.1.md) — candidate evidence and release boundaries
+- [OpenFlow local-managed design](implementation/OPENFLOW_LOCAL_MANAGE_DESIGN_v0.1.md) — conditional write authority and recovery
 - [Machine-readable mapping](implementation/phase1-traceability.v0.1.json) — source hashes and per-requirement responsibilities
 - [ADR 0001](adr/0001-phase1-runtime-contracts.md) — proposed runtime, driver and protocol choices
 - [API migration](contracts/PHASE1_API_MIGRATION_v0.1.md) and [core OpenAPI proposal](../contracts/proposals/phase1-v1.openapi.json) — future REST contract; current lab remains a reference

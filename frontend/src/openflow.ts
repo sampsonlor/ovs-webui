@@ -2,6 +2,12 @@ import type { OpenFlowReadPage, OpenFlowReadQuery, OpenFlowReadRow, Session } fr
 import { has } from './policy.ts';
 
 export const openFlowRoute = '/switching/openflow';
+export const openFlowFlowsRoute = '/switching/openflow/flows';
+export const openFlowGroupsRoute = '/switching/openflow/groups-meters';
+export type OpenFlowRoute = typeof openFlowRoute | typeof openFlowFlowsRoute | typeof openFlowGroupsRoute;
+export function isOpenFlowRoute(path: string): path is OpenFlowRoute {
+  return path === openFlowRoute || path === openFlowFlowsRoute || path === openFlowGroupsRoute;
+}
 export const openFlowMaxRows = 128;
 export const openFlowPageSize = 25;
 const maxCookie = 18_446_744_073_709_551_615n;
@@ -37,11 +43,11 @@ export function openFlowBridgePage(filter: string, cursor = ''): string {
   return `/bridges?${query}`;
 }
 
-export function openFlowInventoryRoute(filter: string, cursor = ''): string {
+export function openFlowInventoryRoute(filter: string, cursor = '', view: OpenFlowRoute = openFlowRoute): string {
   const query = new URLSearchParams();
   if (filter) query.set('filter', filter);
   if (cursor) query.set('cursor', cursor);
-  return openFlowRoute + (query.size ? `?${query}` : '');
+  return view + (query.size ? `?${query}` : '');
 }
 
 export function openFlowObservationValid(value: Observation): boolean {
@@ -59,8 +65,8 @@ export function openFlowObservationPath(value: Observation): string | null {
   return `/openflow/bridges/${value.bridge}/snapshots?${query}`;
 }
 
-export function openFlowSnapshotRoute(id: string, offset = 0): string {
-  return `${openFlowRoute}?${new URLSearchParams({ snapshot: id, offset: String(offset) })}`;
+export function openFlowSnapshotRoute(id: string, offset = 0, view: OpenFlowRoute = openFlowRoute): string {
+  return `${view}?${new URLSearchParams({ snapshot: id, offset: String(offset) })}`;
 }
 
 export function openFlowSnapshotPath(id: string, offset: number | 'export'): string {

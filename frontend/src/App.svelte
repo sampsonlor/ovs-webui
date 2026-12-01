@@ -26,7 +26,7 @@
   import Statistics from './Statistics.svelte';
   import Acceleration from './Acceleration.svelte';
   import { accelerationKind, canReadAcceleration, dpdkRoute, offloadRoute } from './acceleration';
-  import { canReadOpenFlow, openFlowRoute } from './openflow';
+  import { canReadOpenFlow, isOpenFlowRoute, openFlowRoute } from './openflow';
   import { canUseVlanTransfer, vlanTransferRoute } from './vlan-transfer';
   import { canReadOVSLifecycle, ovsLifecycleRoute } from './ovs-lifecycle';
   import {
@@ -45,7 +45,7 @@
   import PacketCapture from './PacketCapture.svelte';
   import CaptureResult from './CaptureResult.svelte';
   import Capabilities from './Capabilities.svelte';
-  import { capabilitiesRoute, healthRoute } from './management-observation';
+  import { capabilitiesRoute, healthRoute, isManagementHealthRoute, managementPlaneRoute } from './management-observation';
   import { canReadCheckpoints, checkpointLocation, checkpointsRoute } from './checkpoints';
   import {
     canObserveDiagnostics,
@@ -56,11 +56,32 @@
   } from './diagnostics';
   import { supportBundleOperation, supportBundleResultRoute, supportBundleRoute } from './support-bundles';
   import { capturePermission, captureRoute, isCaptureJob } from './packet-capture';
+  import AccessDirectory from './AccessDirectory.svelte';
+  import SystemSettings from './SystemSettings.svelte';
+  import About from './About.svelte';
+  import NavigationEvidence from './NavigationEvidence.svelte';
+  import SwitchingRead from './SwitchingRead.svelte';
+  import { bondsRoute, switchingRoute } from './switching-read';
+  import VlanOverview from './VlanOverview.svelte';
+  import { canBrowseVlanPorts, vlanOverviewRoute } from './vlan-overview';
+  import {
+    aboutRoute, canReadSecurity, securityKind, securityURL, settingsRoute, tlsRoute, tokensRoute, userAccessRoute,
+  } from './administration';
+  import {
+    browserPreferenceStorage, formatTime, intentCount, label, preferenceKeyChanged, readPreferences, savePreferences, type Preferences,
+  } from './preferences';
+  import { canOpenSearch, canOpenTopology, localTopologyRoute, searchRoute, topologyAnchor, topologyURL } from './navigation-query';
 
   const controller = start();
   const model = controller.store;
-  let expert = $state(false);
-  let dark = $state(false);
+  const preferenceStorage = browserPreferenceStorage();
+  let preferences = $state(readPreferences(preferenceStorage, null));
+  let preferencesSaved = $state(true);
+  const locale = $derived(preferences.locale);
+  const expert = $derived(preferences.depth === 'expert');
+  const dark = $derived(preferences.theme === 'dark');
+  const principal = $derived($model.session?.principal_id ?? null);
+  const t = (en: string, zh: string) => label(locale, en, zh);
   let width = $state(window.innerWidth);
   let tick = $state(performance.now());
   let visible = $state(document.visibilityState === 'visible');
@@ -72,6 +93,7 @@
   const desktop = $derived(width >= 1100);
   const mobile = $derived(width < 700);
   const path = $derived($model.path);
+  const access = $derived(securityKind(path, $model.query));
   const accelerationView = $derived(accelerationKind(path));
   const statisticView = $derived.by(() => {
     const id = statisticDetailID(path);
@@ -86,6 +108,18 @@
   const statisticEpoch = $derived($model.session?.request_epochs.management);
   const statisticWorkspaceEpoch = $derived($model.session?.request_epochs.workspace);
   const port = $derived($model.port.value);
+  const localAnchor = $derived.by(() => {
+    if (!$model.sessionReady || !canOpenTopology($model.session)) return null;
+    const [, collection, id, extra] = path.split('/');
+    if (!id || extra) return null;
+    if (collection === 'ports' && $model.port.status === 'ready' && port?.management_id === id)
+      return topologyAnchor({ kind: 'port', id });
+    if (collection === 'interfaces' && $model.interface.status === 'ready' && $model.interface.value?.management_id === id)
+      return topologyAnchor({ kind: 'interface', id });
+    if (collection === 'bridges' && $model.resource.status === 'ready' && $model.resource.value?.id === id)
+      return topologyAnchor({ kind: 'bridge', id });
+    return null;
+  });
   const candidate = $derived($model.workspace.value?.candidate);
   const transaction = $derived($model.transaction.value);
   const records = $derived(
@@ -94,12 +128,16 @@
       : [],
   );
   const domains = [
-    { name: 'Overview', href: '/overview', icon: '◈' },
-    { name: 'Switching', href: '/ports', icon: '⑂' },
-    { name: 'Visibility', href: '/visibility', icon: '◎' },
-    { name: 'Operations', href: '/operations/jobs', icon: '↗' },
-    { name: 'Administration', href: '/administration', icon: '⚙' },
+    { name: 'Overview', zh: '概览', href: '/overview', icon: '◈' },
+    { name: 'Switching', zh: '交换配置', href: switchingRoute, icon: '⑂' },
+    { name: 'Visibility', zh: '可观测性', href: '/visibility', icon: '◎' },
+    { name: 'Operations', zh: '运维', href: '/operations/jobs', icon: '↗' },
+    { name: 'Administration', zh: '系统管理', href: '/administration', icon: '⚙' },
   ];
+  function updatePreferences(change: Partial<Preferences>) {
+    preferences = { ...preferences, ...change };
+    preferencesSaved = savePreferences(preferenceStorage, principal, preferences);
+  }
   function text(value: unknown) {
     return value === null || value === undefined
       ? 'Unknown'
@@ -159,8 +197,6 @@
   });
 
   onMount(() => {
-    dark = localStorage.getItem('ovs.theme') === 'dark';
-    expert = localStorage.getItem('ovs.depth') === 'expert';
     void controller.refresh();
     const timer = window.setInterval(() => {
       tick = performance.now();
@@ -170,9 +206,12 @@
     return () => clearInterval(timer);
   });
   $effect(() => {
+    preferences = readPreferences(preferenceStorage, principal);
+    preferencesSaved = true;
+  });
+  $effect(() => {
     document.documentElement.classList.toggle('dark', dark);
-    localStorage.setItem('ovs.theme', dark ? 'dark' : 'light');
-    localStorage.setItem('ovs.depth', expert ? 'expert' : 'standard');
+    document.documentElement.lang = locale;
   });
 </script>
 
@@ -182,6 +221,7 @@
   ononline={() => controller.refresh()}
   onstorage={(event) => {
     if (event.key?.startsWith('ovs.pending.v1.')) void controller.refresh();
+    if (preferenceKeyChanged(event.key, principal)) preferences = readPreferences(preferenceStorage, principal);
   }}
 />
 <svelte:document onvisibilitychange={() => {
@@ -189,54 +229,64 @@
   if (visible && statisticDetailID(controller.state.path) && !controller.state.busy)
     void controller.refresh();
 }} />
-<a class="skip-link" href="#main">Skip to content</a>
+<a class="skip-link" href="#main">{t('Skip to content', '跳至主要内容')}</a>
 {#if !$model.session}
   <main id="main" class="login-layout">
     <section class="login-intro">
       <div class="brand-mark">OVS</div>
-      <p class="eyebrow">Single-node management</p>
+      <p class="eyebrow">{t('Single-node management', '单节点管理')}</p>
       <h1>OVS WebUI</h1>
-      <p>Inspect the switch.<br />Review the intent.<br />Apply with evidence.</p>
+      <p>{t('Inspect the switch.', '检查交换机。')}<br />{t('Review the intent.', '审阅变更意图。')}<br />{t('Apply with evidence.', '执行变更并保留证据。')}</p>
       <div class="login-flow">Bridge → Port → Interface</div>
     </section>
     <section class="panel login-panel">
-      <h2>Sign in</h2>
-      <p>Use your management account to resume its Candidate and transaction history.</p>
+      <h2>{t('Sign in', '登录')}</h2>
+      <div class="login-field">
+        <label for="login-language">{t('Language', '语言')}</label>
+        <select id="login-language" value={locale} onchange={(event) => updatePreferences({ locale: event.currentTarget.value === 'zh-CN' ? 'zh-CN' : 'en-US' })}>
+          <option lang="en" value="en-US">English</option>
+          <option lang="zh-CN" value="zh-CN">简体中文</option>
+        </select>
+      </div>
+      <p>{t('Use your management account to resume its Candidate and transaction history.', '使用管理账号登录后可继续处理候选配置并查看事务历史。')}</p>
       <form onsubmit={login}>
-        <label
-          >Authentication provider<select bind:value={provider}
-            ><option value="local">Local</option><option value="tacacs">TACACS+</option
-            ></select
-          ></label
-        >
-        <label
-          >Username<input
+        <div class="login-field">
+          <label for="login-provider">{t('Authentication provider', '身份验证来源')}</label>
+          <select id="login-provider" bind:value={provider}>
+            <option value="local">{t('Local', '本地')}</option>
+            <option value="tacacs">TACACS+</option>
+          </select>
+        </div>
+        <div class="login-field">
+          <label for="login-username">{t('Username', '用户名')}</label>
+          <input id="login-username"
             autocomplete="username"
             bind:value={username}
             required
             maxlength="128"
-          /></label
-        >
-        <label
-          >Password<input
+          />
+        </div>
+        <div class="login-field">
+          <label for="login-password">{t('Password', '密码')}</label>
+          <input id="login-password"
             type="password"
             autocomplete="current-password"
             bind:value={password}
             required
-          /></label
-        >
+          />
+        </div>
         <button class="primary" disabled={$model.busy || $model.booting}
-          >{$model.busy ? 'Signing in…' : 'Sign in'}</button
+          >{$model.busy ? t('Signing in…', '正在登录…') : t('Sign in', '登录')}</button
         >
       </form>
       {#if $model.message}<p class="notice" role="status">{$model.message}</p>{/if}
       <button
         class="text-button"
         onclick={() => controller.refresh()}
-        disabled={$model.busy}>Check existing session</button
+        disabled={$model.busy}>{t('Check existing session', '检查现有会话')}</button
       >
       <p class="muted">
-        Safe Apply recovery continues on the server when this browser is closed.
+        {t('Safe Apply recovery continues on the server when this browser is closed.', '关闭浏览器后，服务器仍会继续执行安全应用的恢复流程。')}
       </p>
     </section>
   </main>
@@ -246,11 +296,11 @@
       <Link href="/overview"
         ><span class="brand"
           ><span class="brand-mark">OVS</span><span
-            >WebUI<small>Single-node management</small></span
+            >WebUI<small>{t('Single-node management', '单节点管理')}</small></span
           ></span
         ></Link
       >
-      <nav aria-label="Product domains">
+      <nav aria-label={t('Product domains', '功能模块')}>
         {#each domains as domain}<Link
             href={domain.href}
             current={path === domain.href ||
@@ -258,87 +308,105 @@
               (domain.name === 'Operations' && path.startsWith('/operations/')) ||
               (domain.name === 'Administration' && path.startsWith('/admin/')) ||
               (domain.name === 'Switching' &&
-                (path.startsWith('/switching/') || path.startsWith('/ports/') ||
+                (path.startsWith('/switching/') || ['/ports', '/bridges', '/interfaces'].includes(path) || path.startsWith('/ports/') ||
                   path.startsWith('/bridges/') ||
                   path.startsWith('/interfaces/')))}
-            ><span aria-hidden="true">{domain.icon}</span> {domain.name}</Link
+            ><span aria-hidden="true">{domain.icon}</span> {t(domain.name, domain.zh)}</Link
           >{/each}
       </nav>
       <div class="nav-section">
-        <p class="eyebrow">Switching</p>
-        <Link href="/ports" current={path.startsWith('/ports')}>Ports</Link>
-        <Link href="/switching/spanning-tree" current={path.startsWith('/switching/spanning-tree')}>STP / RSTP</Link>
-        <Link href="/switching/multicast" current={path.startsWith('/switching/multicast')}>Multicast</Link>
-        <Link href="/switching/tunnels" current={path.startsWith('/switching/tunnels')}>Tunnels</Link>
-        <Link href="/switching/mirrors" current={path.startsWith('/switching/mirrors')}>Mirrors</Link>
-        <Link href="/switching/qos" current={path.startsWith('/switching/qos')}>QoS &amp; Queues</Link>
-        <Link href="/switching/isolation" current={path.startsWith('/switching/isolation')}>Port isolation</Link>
-        {#if $model.sessionReady && canReadOpenFlow($model.session)}
-          <Link href={openFlowRoute} current={path === openFlowRoute}>OpenFlow</Link>
+        <p class="eyebrow">{t('Switching', '交换配置')}</p>
+        <Link href="/ports" current={path.startsWith('/ports')}>{t('Ports', '端口')}</Link>
+        {#if $model.sessionReady && has($model.session, 'state.read') && has($model.session, 'inventory.read')}
+          <Link href={bondsRoute} current={path === bondsRoute}>{t('Bonds & LACP', '聚合端口与 LACP')}</Link>
         {/if}
-        {#if expert}<Link href="/interfaces" current={path.startsWith('/interfaces')}>Interfaces</Link>{/if}
+        {#if $model.sessionReady && canBrowseVlanPorts($model.session)}
+          <Link href={vlanOverviewRoute} current={path === vlanOverviewRoute}>{t('VLANs', 'VLAN')}</Link>
+        {/if}
+        <Link href="/switching/spanning-tree" current={path.startsWith('/switching/spanning-tree')}>STP / RSTP</Link>
+        <Link href="/switching/multicast" current={path.startsWith('/switching/multicast')}>{t('Multicast', '组播')}</Link>
+        <Link href="/switching/tunnels" current={path.startsWith('/switching/tunnels')}>{t('Tunnels', '隧道')}</Link>
+        <Link href="/switching/mirrors" current={path.startsWith('/switching/mirrors')}>{t('Mirrors', '镜像')}</Link>
+        <Link href="/switching/qos" current={path.startsWith('/switching/qos')}>{t('QoS & Queues', 'QoS 与队列')}</Link>
+        <Link href="/switching/isolation" current={path.startsWith('/switching/isolation')}>{t('Port isolation', '端口隔离')}</Link>
+        {#if $model.sessionReady && canReadOpenFlow($model.session)}
+          <Link href={openFlowRoute} current={isOpenFlowRoute(path)}>OpenFlow</Link>
+        {/if}
+        {#if expert}<Link href="/interfaces" current={path.startsWith('/interfaces')}>{t('Interfaces', '接口')}</Link>{/if}
       </div>
-      <nav aria-label="Visibility views" class="nav-section">
-        <p class="eyebrow">Visibility</p>
+      <nav aria-label={t('Visibility views', '观测页面')} class="nav-section">
+        <p class="eyebrow">{t('Visibility', '可观测性')}</p>
         {#if $model.sessionReady && canReadAcceleration($model.session)}
           <Link href={dpdkRoute} current={path === dpdkRoute}>DPDK</Link>
-          <Link href={offloadRoute} current={path === offloadRoute}>Hardware Offload</Link>
+          <Link href={offloadRoute} current={path === offloadRoute}>{t('Hardware Offload', '硬件卸载')}</Link>
         {/if}
-        <Link href="/visibility/telemetry" current={path === '/visibility/telemetry' || path.startsWith('/visibility/telemetry/')}>Telemetry</Link>
-        <Link href="/visibility/statistics" current={path === '/visibility/statistics' || path.startsWith('/visibility/statistics/')}>Statistics</Link>
-        <Link href="/visibility/neighbors" current={path === '/visibility/neighbors' || path.startsWith('/visibility/neighbors/')}>Neighbors</Link>
+        <Link href="/visibility/telemetry" current={path === '/visibility/telemetry' || path.startsWith('/visibility/telemetry/')}>{t('Telemetry', '遥测')}</Link>
+        <Link href="/visibility/statistics" current={path === '/visibility/statistics' || path.startsWith('/visibility/statistics/')}>{t('Statistics', '统计')}</Link>
+        <Link href="/visibility/neighbors" current={path === '/visibility/neighbors' || path.startsWith('/visibility/neighbors/')}>{t('Neighbors', '邻居')}</Link>
         <Link href="/visibility/lldp" current={path === '/visibility/lldp' || path.startsWith('/visibility/lldp/')}>LLDP</Link>
-        <Link href="/visibility/endpoints" current={path === '/visibility/endpoints' || path.startsWith('/visibility/endpoints/')}>Endpoints</Link>
+        <Link href="/visibility/endpoints" current={path === '/visibility/endpoints' || path.startsWith('/visibility/endpoints/')}>{t('Endpoints', '终端')}</Link>
         <Link href="/visibility/fdb" current={path === '/visibility/fdb' || path.startsWith('/visibility/fdb/')}>FDB</Link>
       </nav>
       {#if $model.sessionReady && has($model.session, 'state.read')}
-        <nav aria-label="Management views" class="nav-section">
-          <p class="eyebrow">Management</p>
-          <Link href={healthRoute} current={path === healthRoute}>System Health</Link>
+        <nav aria-label={t('Management views', '管理页面')} class="nav-section">
+          <p class="eyebrow">{t('Management', '管理')}</p>
+          <Link href={healthRoute} current={path === healthRoute}>{t('System Health', '系统健康')}</Link>
           {#if has($model.session, 'capabilities.read')}
-            <Link href={capabilitiesRoute} current={path === capabilitiesRoute || path.startsWith(capabilitiesRoute + '/')}>Capabilities</Link>
+            <Link href={capabilitiesRoute} current={path === capabilitiesRoute || path.startsWith(capabilitiesRoute + '/')}>{t('Capabilities', '能力')}</Link>
           {/if}
         </nav>
       {/if}
-      {#if $model.sessionReady && (canUseVlanTransfer($model.session) || canReadOVSLifecycle($model.session))}
-        <nav class="nav-section" aria-label="Administration views">
-          <p class="eyebrow">Administration</p>
+      <nav class="nav-section" aria-label={t('Administration views', '系统管理页面')}>
+        <p class="eyebrow">{t('Administration', '系统管理')}</p>
+        <Link href={settingsRoute} current={path === settingsRoute}>{t('System Settings', '系统设置')}</Link>
+        <Link href={aboutRoute} current={path === aboutRoute}>{t('About & Support', '关于与支持')}</Link>
+        {#if $model.sessionReady}
+          {#if has($model.session, 'state.read')}
+            <Link href={managementPlaneRoute} current={path === managementPlaneRoute}>{t('Management Plane', '管理平面')}</Link>
+          {/if}
+          {#if canReadSecurity($model.session, 'users') || canReadSecurity($model.session, 'roles')}
+            <Link href={securityURL(canReadSecurity($model.session, 'users') ? 'users' : 'roles')} current={path === userAccessRoute}>
+              {t('Users & Roles', '用户与角色')}
+            </Link>
+          {/if}
+          {#if canReadSecurity($model.session, 'tokens')}<Link href={tokensRoute} current={path === tokensRoute}>{t('API Tokens', 'API 令牌')}</Link>{/if}
+          {#if canReadSecurity($model.session, 'certificates')}<Link href={tlsRoute} current={path === tlsRoute}>{t('TLS & Certificates', 'TLS 与证书')}</Link>{/if}
           {#if canUseVlanTransfer($model.session)}
-            <Link href={vlanTransferRoute} current={path === vlanTransferRoute}>Configuration Transfer</Link>
+            <Link href={vlanTransferRoute} current={path === vlanTransferRoute}>{t('Configuration Transfer', '配置导入导出')}</Link>
           {/if}
           {#if canReadOVSLifecycle($model.session)}
-            <Link href={ovsLifecycleRoute} current={path === ovsLifecycleRoute}>OVS Lifecycle</Link>
+            <Link href={ovsLifecycleRoute} current={path === ovsLifecycleRoute}>{t('OVS Lifecycle', 'OVS 生命周期')}</Link>
           {/if}
-        </nav>
-      {/if}
-      <nav aria-label="Change Control" class="nav-section">
-        <p class="eyebrow">Shared Change Control</p>
+        {/if}
+      </nav>
+      <nav aria-label={t('Change Control', '变更控制')} class="nav-section">
+        <p class="eyebrow">{t('Shared Change Control', '统一变更控制')}</p>
         <Link href="/changes/candidate" current={path.includes('/candidate')}
-          >Candidate Workspace</Link
+          >{t('Candidate Workspace', '候选配置工作区')}</Link
         ><Link href="/changes/transactions" current={path.includes('/transactions')}
-          >Transactions</Link
+          >{t('Transactions', '事务')}</Link
         >{#if $model.sessionReady && canReadCheckpoints($model.session)}
-          <Link href={checkpointsRoute} current={!!checkpointLocation(path)}>Checkpoints</Link>
-        {/if}<Link href="/operations/jobs" current={path.includes('/jobs')}>Jobs</Link><Link
+          <Link href={checkpointsRoute} current={!!checkpointLocation(path)}>{t('Checkpoints', '检查点')}</Link>
+        {/if}<Link href="/operations/jobs" current={path.includes('/jobs')}>{t('Jobs', '作业')}</Link><Link
           href="/operations/events"
-          current={path.includes('/events')}>Events</Link
-        ><Link href="/operations/audit" current={path.includes('/audit')}>Audit</Link>
+          current={path.includes('/events')}>{t('Events', '事件')}</Link
+        ><Link href="/operations/audit" current={path.includes('/audit')}>{t('Audit', '审计')}</Link>
         {#if $model.sessionReady && (canObserveDiagnostics($model.session) || canSampleInterfaceCounters($model.session))}
-          <Link href={diagnosticsRoute} current={path === diagnosticsRoute}>Diagnostics</Link>
+          <Link href={diagnosticsRoute} current={path === diagnosticsRoute}>{t('Diagnostics', '诊断')}</Link>
         {/if}
         {#if $model.sessionReady && has($model.session, 'support_bundle.create')}
-          <Link href={supportBundleRoute} current={path === supportBundleRoute}>Support Bundle</Link>
+          <Link href={supportBundleRoute} current={path === supportBundleRoute}>{t('Support Bundle', '支持包')}</Link>
         {/if}
         {#if $model.sessionReady && capturePermission($model.session)}
-          <Link href={captureRoute} current={path === captureRoute}>Packet Capture</Link>
+          <Link href={captureRoute} current={path === captureRoute}>{t('Packet Capture', '抓包')}</Link>
         {/if}
       </nav>
       <p class="sidebar-footer">
         {mobile
-          ? 'Incident companion'
+          ? t('Incident companion', '事件处理')
           : desktop
-            ? 'Full review & configuration'
-            : 'Review & existing Safe Apply'}
+            ? t('Full review & configuration', '完整审阅与配置')
+            : t('Review & existing Safe Apply', '审阅与处理现有安全应用')}
       </p>
     </aside>
     <div class="workspace">
@@ -346,57 +414,59 @@
         <span class="service-label"
           ><span class="dot" class:offline={!$model.sessionReady}></span>
           {$model.sessionReady
-            ? 'Authenticated management'
-            : 'Connection / authorization unavailable'}</span
+            ? t('Authenticated management', '管理会话已认证')
+            : t('Connection / authorization unavailable', '连接或授权不可用')}</span
         >
         <div class="actions">
+          {#if $model.sessionReady && canOpenSearch($model.session)}
+            <Link href={searchRoute} current={path === searchRoute}>{t('Global search', '全局搜索')}</Link>
+          {/if}
           <button
             aria-pressed={expert}
-            onclick={() => {
-              expert = !expert;
-            }}>{expert ? 'Expert' : 'Standard'}</button
+            onclick={() => updatePreferences({ depth: expert ? 'standard' : 'expert' })}>
+            {expert ? t('Expert', '专家') : t('Standard', '标准')}</button
           ><button
-            aria-label="Toggle color theme"
-            onclick={() => {
-              dark = !dark;
-            }}>{dark ? 'Light theme' : 'Dark theme'}</button
+            aria-label={t('Toggle color theme', '切换配色主题')}
+            onclick={() => updatePreferences({ theme: dark ? 'light' : 'dark' })}>
+            {dark ? t('Light theme', '浅色主题') : t('Dark theme', '深色主题')}</button
           ><span>{$model.session.display_name}</span><button
             onclick={() => controller.logout()}
-            disabled={$model.busy}>Sign out</button
+            disabled={$model.busy}>{t('Sign out', '退出登录')}</button
           >
         </div>
       </header>
       <div class="change-strip">
-        <Link href="/switching/topology">Topology operations</Link>
+        <Link href="/switching/topology">{t('Topology operations', '拓扑操作')}</Link>
+        {#if localAnchor}
+          <Link href={topologyURL(localAnchor)}>{t('Local topology', '本地拓扑')}</Link>
+        {/if}
         <Link
           href={candidate ? `/changes/candidates/${candidate.id}` : '/changes/candidate'}
-          >Candidate {candidate
-            ? `· ${candidate.intents.length} intents`
-            : '· unavailable'}</Link
+          >{t('Candidate', '候选配置')} · {candidate
+            ? intentCount(locale, candidate.intents.length)
+            : t('unavailable', '不可用')}</Link
         >
         {#if candidate}<Status value={candidate.state} />{/if}
         {#if transaction}<Link href={`/changes/transactions/${transaction.id}`}
-            >Safe Apply · {transaction.safe_apply}</Link
+            >{t('Safe Apply', '安全应用')} · {transaction.safe_apply}</Link
           >{/if}
         <span class="muted"
           >{expert
-            ? 'Expert exposes native detail; permissions are unchanged.'
-            : 'Standard · task-focused review'}</span
+            ? t('Expert · native details', '专家 · 原生详情')
+            : t('Standard · task-focused review', '标准 · 按任务审阅')}</span
         >
       </div>
       <main id="main" tabindex="-1">
         {#if $model.message}<div class="notice" role="status">{$model.message}</div>{/if}
         {#if !$model.sessionReady}<div class="notice warning" role="alert">
-            Current authorization or connection could not be verified. Configuration
-            actions are disabled.<button onclick={() => controller.refresh()}
-              >Refresh session and state</button
+            {t('Current authorization or connection could not be verified. Configuration actions are disabled.', '无法确认当前连接或授权，配置操作已禁用。')}<button onclick={() => controller.refresh()}
+              >{t('Refresh session and state', '刷新会话与状态')}</button
             >
           </div>{/if}
         {#if $model.pending}<section class="notice warning" role="alert">
-            <strong>Request outcome needs recovery</strong>
+            <strong>{t('Request outcome needs recovery', '需要恢复原请求结果')}</strong>
             <p>
-              The original request is preserved. New commands are blocked until its
-              receipt is recovered.
+              {t('The original request is preserved. New commands are blocked until its receipt is recovered.', '已保留原请求。恢复回执后才能提交新命令。')}
             </p>
             <p class="mono">
               {$model.pending.request_id} · {$model.pending.request_domain}
@@ -404,14 +474,20 @@
             <button
               onclick={() => controller.recover()}
               disabled={$model.busy || !$model.sessionReady}
-              >Recover original request</button
+              >{t('Recover original request', '恢复原请求')}</button
             >
           </section>{/if}
-        {#if path === openFlowRoute}
+        {#if path === vlanOverviewRoute}
+          <VlanOverview model={$model} {locale} {expert} />
+        {:else if path === switchingRoute || path === bondsRoute}
+          <SwitchingRead model={$model} {locale} {expert} />
+        {:else if path === searchRoute || path === localTopologyRoute}
+          <NavigationEvidence model={$model} {locale} {expert} />
+        {:else if isOpenFlowRoute(path)}
           {#await import('./OpenFlow.svelte')}
             <p class="notice" role="status">Loading OpenFlow viewer…</p>
           {:then { default: OpenFlow }}
-            {#key $model.query}<OpenFlow model={$model} {expert} />{/key}
+            {#key path + $model.query}<OpenFlow model={$model} {expert} {locale} />{/key}
           {:catch}
             <p class="notice warning" role="alert">The OpenFlow viewer could not load. Reload the page to try again.</p>
           {/await}
@@ -650,9 +726,9 @@
         {:else if checkpointLocation(path)}
           <Checkpoints model={$model} {expert} {desktop} />
         {:else if path.startsWith('/changes/') && path !== '/changes/transactions'}
-          {#key path}<Changes model={$model} {expert} {desktop} {mobile} {tick} />{/key}
-        {:else if path === healthRoute}
-          <Health model={$model} {expert} {desktop} />
+          {#key path}<Changes model={$model} {expert} {desktop} {mobile} {tick} {locale} />{/key}
+        {:else if isManagementHealthRoute(path)}
+          <Health model={$model} {expert} {desktop} {locale} />
         {:else if path === diagnosticsRoute}
           {#key $model.query}<Diagnostics model={$model} {expert} {mobile} />{/key}
         {:else if path === supportBundleRoute}
@@ -841,34 +917,37 @@
           {:catch}
             <p class="notice warning" role="alert">The transfer page could not load. Reload the page to try again.</p>
           {/await}
+        {:else if path === settingsRoute}
+          <SystemSettings value={preferences} update={updatePreferences} saved={preferencesSaved} />
+        {:else if path === aboutRoute}
+          <About {locale} {expert} contract={$model.aboutContract} runtime={$model.aboutRuntime}
+            showHealth={$model.sessionReady && has($model.session, 'state.read')}
+            showDiagnostics={$model.sessionReady && (canObserveDiagnostics($model.session) || canSampleInterfaceCounters($model.session))} />
+        {:else if access}
+          <AccessDirectory model={$model} {locale} {expert} />
         {:else if path === '/administration'}
           <header class="page-heading">
             <div>
-              <p class="eyebrow">Administration / Account</p>
-              <h1>Account & access</h1>
-              <p>Current session claims come from the management service.</p>
+              <p class="eyebrow">{t('Administration / Account', '系统管理 / 账号')}</p>
+              <h1>{t('Account & access', '账号与访问')}</h1>
+              <p>{t('Current session claims come from the management service.', '当前会话权限来自管理服务。')}</p>
             </div>
             {#if $model.sessionReady && canUseVlanTransfer($model.session)}<Link href={vlanTransferRoute}>Configuration Transfer</Link>{/if}
           </header>
           <section class="panel">
             <h2>{$model.session.display_name}</h2>
             <dl>
-              <dt>Session expires</dt>
-              <dd>{$model.session.expires_at}</dd>
-              <dt>Principal</dt>
-              <dd class="mono">{$model.session.principal_id}</dd>
-              <dt>Depth</dt>
-              <dd>{expert ? 'Expert' : 'Standard'} · permissions are unchanged</dd>
+              <dt>{t('Session expires', '会话过期时间')}</dt>
+              <dd>{formatTime(locale, $model.session.expires_at) ?? t('Unknown', '未知')}</dd>
+              {#if expert}<dt>{t('Principal', '主体标识')}</dt><dd class="mono">{$model.session.principal_id}</dd>{/if}
+              <dt>{t('Depth', '详情级别')}</dt>
+              <dd>{expert ? t('Expert', '专家') : t('Standard', '标准')}</dd>
             </dl>
-            <h3>Effective capabilities</h3>
+            <h3>{t('Effective capabilities', '有效权限')}</h3>
             <ul class="capabilities">
               {#each $model.session.effective_capabilities as cap}<li>{cap}</li>{/each}
             </ul>
           </section>
-          <p class="notice">
-            User and role administration is tracked in #20. Its full management screen
-            remains outside this Ports/VLAN slice.
-          </p>
         {:else if path === '/visibility'}
           <header class="page-heading">
             <div>
@@ -912,9 +991,14 @@
       </main>
       <footer>
         OVS WebUI · {has($model.session, 'configuration.apply')
-          ? 'Changes require Candidate, Validation and server admission'
-          : 'Current permissions do not allow applying configuration'}
+          ? t('Changes require Candidate, Validation and server admission', '变更需要经过候选配置、校验及服务端准入')
+          : t('Current permissions do not allow applying configuration', '当前没有应用配置的权限')}
       </footer>
     </div>
   </div>
 {/if}
+
+<style>
+  .login-field { margin-block: 1rem; }
+  .login-field label { margin-block: 0; }
+</style>

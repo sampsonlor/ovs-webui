@@ -3302,3 +3302,82 @@ func (v SpanningTreeObservationPage) MarshalJSON() ([]byte, error) {
 	type plain SpanningTreeObservationPage
 	return encodeOpen(plain(v), v.ExtraFields)
 }
+
+type NavigationCoverage struct {
+	Kind         string `json:"kind"`
+	Availability string `json:"availability"`
+	Reason       string `json:"reason,omitempty"`
+	Truncated    bool   `json:"truncated"`
+	Eligible     int64  `json:"eligible,omitempty"`
+	Observed     int64  `json:"observed,omitempty"`
+	Source       Source `json:"source"`
+}
+type NavigationSearchGroup struct {
+	Kind         string               `json:"kind"`
+	Availability string               `json:"availability"`
+	Reason       string               `json:"reason,omitempty"`
+	Truncated    bool                 `json:"truncated"`
+	Eligible     int64                `json:"eligible,omitempty"`
+	Observed     int64                `json:"observed,omitempty"`
+	Source       Source               `json:"source"`
+	Matched      int64                `json:"matched"`
+	Sources      []NavigationCoverage `json:"sources,omitempty"`
+}
+type NavigationSearchHit struct {
+	Id                 Id              `json:"id"`
+	State              string          `json:"state"`
+	Sequence           Sequence        `json:"sequence"`
+	ResourceKind       string          `json:"resource_kind"`
+	Source             Source          `json:"source"`
+	AllowedActions     []string        `json:"allowed_actions"`
+	Label              string          `json:"label"`
+	ResourceRef        ResourceRef     `json:"resource_ref"`
+	InstanceGeneration json.RawMessage `json:"instance_generation"`
+	OvsUuid            json.RawMessage `json:"ovs_uuid"`
+}
+type NavigationSearchPage struct {
+	SnapshotId         Id                      `json:"snapshot_id"`
+	InstanceGeneration json.RawMessage         `json:"instance_generation"`
+	Items              []NavigationSearchHit   `json:"items"`
+	Groups             []NavigationSearchGroup `json:"groups"`
+	NextCursor         json.RawMessage         `json:"next_cursor"`
+	Truncated          bool                    `json:"truncated"`
+}
+type NavigationTopologyNode struct {
+	ResourceRef        ResourceRef `json:"resource_ref"`
+	InstanceGeneration Id          `json:"instance_generation"`
+	OvsUuid            Id          `json:"ovs_uuid"`
+	Name               string      `json:"name"`
+	Source             Source      `json:"source"`
+}
+type NavigationTopologyLink struct {
+	From   ResourceRef `json:"from"`
+	To     ResourceRef `json:"to"`
+	Kind   string      `json:"kind"`
+	Source Source      `json:"source"`
+}
+type NavigationTopologyObservation struct {
+	ResourceRef  ResourceRef `json:"resource_ref"`
+	InterfaceRef ResourceRef `json:"interface_ref"`
+	Label        string      `json:"label"`
+	State        string      `json:"state"`
+	Source       Source      `json:"source"`
+}
+type NavigationLocalTopology struct {
+	Id                 Id                              `json:"id"`
+	State              string                          `json:"state"`
+	Sequence           Sequence                        `json:"sequence"`
+	ResourceKind       json.RawMessage                 `json:"resource_kind"`
+	Source             Source                          `json:"source"`
+	AllowedActions     []string                        `json:"allowed_actions"`
+	Scope              json.RawMessage                 `json:"scope"`
+	InstanceGeneration json.RawMessage                 `json:"instance_generation"`
+	Availability       string                          `json:"availability"`
+	Reason             string                          `json:"reason,omitempty"`
+	Anchor             json.RawMessage                 `json:"anchor"`
+	Nodes              []NavigationTopologyNode        `json:"nodes"`
+	Links              []NavigationTopologyLink        `json:"links"`
+	Observations       []NavigationTopologyObservation `json:"observations"`
+	Sources            []NavigationCoverage            `json:"sources"`
+	Truncated          bool                            `json:"truncated"`
+}

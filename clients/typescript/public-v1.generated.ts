@@ -290,6 +290,14 @@ export type UserPage = { "snapshot_id": Id; "instance_generation": (Id | null); 
 export type RolePage = { "snapshot_id": Id; "instance_generation": (Id | null); "items": Array<Role>; "next_cursor": (string | null); "truncated": boolean; [key: string]: unknown };
 export type TokenPage = { "snapshot_id": Id; "instance_generation": (Id | null); "items": Array<Token>; "next_cursor": (string | null); "truncated": boolean; [key: string]: unknown };
 export type SpanningTreeObservationPage = { "snapshot_id": Id; "instance_generation": (Id | null); "items": Array<SpanningTree>; "next_cursor": (string | null); "truncated": boolean; "source": Source; "availability": string; "reason": (string | null); "coverage": { [key: string]: unknown }; [key: string]: unknown };
+export type NavigationCoverage = { "kind": string; "availability": string; "reason"?: string; "truncated": boolean; "eligible"?: number; "observed"?: number; "source": Source };
+export type NavigationSearchGroup = { "kind": string; "availability": string; "reason"?: string; "truncated": boolean; "eligible"?: number; "observed"?: number; "source": Source; "matched": number; "sources"?: Array<NavigationCoverage> };
+export type NavigationSearchHit = { "id": Id; "state": string; "sequence": Sequence; "resource_kind": "bridge" | "port" | "interface" | "vlan" | "mac" | "ip" | "job" | "event" | "audit"; "source": Source; "allowed_actions": Array<string>; "label": string; "resource_ref": ResourceRef; "instance_generation": (Id | null); "ovs_uuid": (Id | null) };
+export type NavigationSearchPage = { "snapshot_id": Id; "instance_generation": (Id | null); "items": Array<NavigationSearchHit>; "groups": Array<NavigationSearchGroup>; "next_cursor": (string | null); "truncated": boolean };
+export type NavigationTopologyNode = { "resource_ref": ResourceRef; "instance_generation": Id; "ovs_uuid": Id; "name": string; "source": Source };
+export type NavigationTopologyLink = { "from": ResourceRef; "to": ResourceRef; "kind": "bridge-port" | "port-interface"; "source": Source };
+export type NavigationTopologyObservation = { "resource_ref": ResourceRef; "interface_ref": ResourceRef; "label": string; "state": string; "source": Source };
+export type NavigationLocalTopology = { "id": Id; "state": string; "sequence": Sequence; "resource_kind": "local-topology"; "source": Source; "allowed_actions": Array<string>; "scope": "one-hop-local"; "instance_generation": (Id | null); "availability": string; "reason"?: string; "anchor": (NavigationTopologyNode | null); "nodes": Array<NavigationTopologyNode>; "links": Array<NavigationTopologyLink>; "observations": Array<NavigationTopologyObservation>; "sources": Array<NavigationCoverage>; "truncated": boolean };
 export interface Operations {
   createSession: { method: "POST"; path: "/sessions"; body: Login; response: Session };
   readSession: { method: "GET"; path: "/session"; body: never; response: Session };

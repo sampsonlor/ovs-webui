@@ -7,13 +7,16 @@
   import LoadNotice from './LoadNotice.svelte';
   import Status from './Status.svelte';
   import { controller, errorText, navigate, refPath, type Model } from './model';
+  import { label, type Locale } from './preferences';
   import {
     canReadOpenFlow, canReadOpenFlowRawFields, matchesOpenFlowExport, matchesOpenFlowObservation, openFlowInventoryRoute,
     openFlowLocation, openFlowMaxRows, openFlowObservationPath, openFlowPageSize, openFlowReason,
-    openFlowRoute, openFlowSnapshotAvailable, openFlowSnapshotPath, openFlowSnapshotRoute,
+    isOpenFlowRoute, openFlowFlowsRoute, openFlowGroupsRoute, openFlowRoute,
+    openFlowSnapshotAvailable, openFlowSnapshotPath, openFlowSnapshotRoute, type OpenFlowRoute,
   } from './openflow';
 
-  let { model, expert }: { model: Model; expert: boolean } = $props();
+  let { model, expert, locale }: { model: Model; expert: boolean; locale: Locale } = $props();
+  const t = (en: string, zh: string) => label(locale, en, zh);
   let filter = $state(untrack(() => {
     const location = openFlowLocation(model.query);
     return location.kind === 'inventory' ? location.filter : '';
@@ -33,6 +36,8 @@
 
   const allowed = $derived(model.sessionReady && canReadOpenFlow(model.session));
   const rawAllowed = $derived(model.sessionReady && canReadOpenFlowRawFields(model.session));
+  const view = $derived(isOpenFlowRoute(model.path) ? model.path : openFlowRoute);
+  const groupsOnly = $derived(view === openFlowGroupsRoute);
   const location = $derived(openFlowLocation(model.query));
   const bridges = $derived(location.kind === 'inventory' && model.resource.status === 'ready' ? diagnosticTargets(model.resource.value, 'bridge') : null);
   const selectedBridge = $derived(bridges?.some(({ ref }) => ref.id === bridge) ?? false);
@@ -66,13 +71,24 @@
 
   function filterBridges(event: SubmitEvent) {
     event.preventDefault();
-    navigate(openFlowInventoryRoute(filter.trim()));
+    navigate(openFlowInventoryRoute(filter.trim(), '', view));
+  }
+
+  function viewURL(next: OpenFlowRoute) {
+    if (location.kind === 'snapshot')
+      return openFlowSnapshotRoute(location.id, next === openFlowGroupsRoute ? 0 : location.offset, next);
+    return location.kind === 'inventory'
+      ? openFlowInventoryRoute(location.filter, location.cursor, next) : next;
   }
 
   async function observe(event: SubmitEvent) {
     event.preventDefault();
     if (!allowed || (rawFields && !rawAllowed) || observing || location.kind !== 'inventory' || !selectedBridge) return;
-    const scope = { bridge, table, cookie: cookie.trim(), limit, groups, rawFields };
+    const scope = {
+      bridge, table, cookie: groupsOnly ? '' : cookie.trim(), limit,
+      groups: groupsOnly || view === openFlowRoute && groups,
+      rawFields: !groupsOnly && rawFields,
+    };
     const path = openFlowObservationPath(scope);
     if (!path) {
       failure = 'INVALID_OPENFLOW_FORM';
@@ -86,7 +102,7 @@
       if (!active()) return;
       if (!matchesOpenFlowObservation(observed, scope)) throw new Error('OPENFLOW_VIEW_MISMATCH');
       if (!openFlowSnapshotAvailable(observed)) throw new Error('OPENFLOW_SNAPSHOT_UNAVAILABLE');
-      navigate(openFlowSnapshotRoute(observed.snapshot.id));
+      navigate(openFlowSnapshotRoute(observed.snapshot.id, 0, view));
     } catch (error) {
       if (active()) failure = errorText(error);
     } finally {
@@ -127,11 +143,19 @@
 <header class="page-heading">
   <div>
     <p class="eyebrow">Switching</p>
-    <h1>OpenFlow Viewer</h1>
-    <p>Inspect bounded, read-only OpenFlow 1.3 snapshots for a Bridge.</p>
+    <h1>{groupsOnly ? t('Groups & Meters', '组与计量器') : view === openFlowFlowsRoute ? t('Flows', '流表项') : t('OpenFlow Viewer', 'OpenFlow 查看器')}</h1>
+    <p>{t('Inspect bounded, read-only OpenFlow 1.3 snapshots for a Bridge.', '查看网桥的有界只读 OpenFlow 1.3 快照。')}</p>
   </div>
-  {#if allowed && location.kind !== 'inventory'}<Link href={openFlowRoute}>New observation</Link>{/if}
+  {#if allowed && location.kind !== 'inventory'}<Link href={view}>{t('New observation', '新建观测')}</Link>{/if}
 </header>
+
+{#if allowed}
+  <nav class="actions" aria-label={t('OpenFlow views', 'OpenFlow 页面')}>
+    <Link href={viewURL(openFlowRoute)} current={view === openFlowRoute}>{t('OpenFlow overview', 'OpenFlow 概览')}</Link>
+    <Link href={viewURL(openFlowFlowsRoute)} current={view === openFlowFlowsRoute}>{t('Flows', '流表项')}</Link>
+    <Link href={viewURL(openFlowGroupsRoute)} current={groupsOnly}>{t('Groups & Meters', '组与计量器')}</Link>
+  </nav>
+{/if}
 
 {#if !allowed}
   <p class="notice warning" role="status">Current permissions or connection do not allow OpenFlow observations.</p>
@@ -149,8 +173,8 @@
     {#if bridges && !bridges.length}<p role="status">No authorized Bridges match this page.</p>{/if}
     {#if location.cursor || nextBridges}
       <div class="actions">
-        {#if location.cursor}<Link href={openFlowInventoryRoute(location.filter)}>First Bridge page</Link>{/if}
-        {#if bridges && nextBridges}<Link href={openFlowInventoryRoute(location.filter, nextBridges)}>Next Bridge page</Link>{/if}
+        {#if location.cursor}<Link href={openFlowInventoryRoute(location.filter, '', view)}>First Bridge page</Link>{/if}
+        {#if bridges && nextBridges}<Link href={openFlowInventoryRoute(location.filter, nextBridges, view)}>Next Bridge page</Link>{/if}
       </div>
     {/if}
     {#if bridges?.length}
@@ -162,14 +186,18 @@
             <option value="">Select a Bridge</option>
             {#each bridges as target (target.ref.id)}<option value={target.ref.id}>{target.name}</option>{/each}
           </select>
-          <label for="openflow-table">Table</label>
-          <input id="openflow-table" type="number" min="0" max="254" step="1" required bind:value={table} />
-          <label for="openflow-cookie">Cookie (optional decimal)</label>
-          <input id="openflow-cookie" inputmode="numeric" maxlength="20" bind:value={cookie} />
-          <label for="openflow-limit">Maximum flow rows</label>
-          <input id="openflow-limit" type="number" min="1" max={openFlowMaxRows} step="1" required bind:value={limit} />
-          <label><input type="checkbox" bind:checked={groups} /> Include Group and Meter configuration</label>
-          {#if rawAllowed}<label><input type="checkbox" bind:checked={rawFields} /> Include raw Flow fields</label>{/if}
+          {#if groupsOnly}
+            <p>{t('Capture Group and Meter configuration for this Bridge.', '采集此网桥的组和计量器配置。')}</p>
+          {:else}
+            <label for="openflow-table">Table</label>
+            <input id="openflow-table" type="number" min="0" max="254" step="1" required bind:value={table} />
+            <label for="openflow-cookie">Cookie (optional decimal)</label>
+            <input id="openflow-cookie" inputmode="numeric" maxlength="20" bind:value={cookie} />
+            <label for="openflow-limit">Maximum flow rows</label>
+            <input id="openflow-limit" type="number" min="1" max={openFlowMaxRows} step="1" required bind:value={limit} />
+            {#if view === openFlowRoute}<label><input type="checkbox" bind:checked={groups} /> Include Group and Meter configuration</label>{/if}
+            {#if rawAllowed}<label><input type="checkbox" bind:checked={rawFields} /> Include raw Flow fields</label>{/if}
+          {/if}
           <button class="primary" disabled={!selectedBridge}>{observing ? 'Observing…' : 'Observe OpenFlow'}</button>
         </fieldset>
       </form>
@@ -206,6 +234,7 @@
     {#if meta.truncated}<p class="notice warning" role="status">Some matching rows or metadata were outside this snapshot's limits.</p>{/if}
   </section>
 
+  {#if !groupsOnly}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll retained flow metadata.) -->
   <div class="table-scroll" role="region" aria-label="Retained OpenFlow rows" tabindex="0">
     <table>
@@ -240,14 +269,15 @@
       </tbody>
     </table>
   </div>
+  {/if}
 
-  <nav class="actions" aria-label="OpenFlow snapshot pages">
-    {#if page.offset > 0}<Link href={openFlowSnapshotRoute(meta.id, Math.max(0, page.offset - openFlowPageSize))}>Previous page</Link>{/if}
-    {#if page.next_offset !== undefined}<Link href={openFlowSnapshotRoute(meta.id, page.next_offset)}>Next page</Link>{/if}
+  <nav class="actions" aria-label={groupsOnly ? t('OpenFlow snapshot actions', 'OpenFlow 快照操作') : t('OpenFlow snapshot pages', 'OpenFlow 快照分页')}>
+    {#if !groupsOnly && page.offset > 0}<Link href={openFlowSnapshotRoute(meta.id, Math.max(0, page.offset - openFlowPageSize), view)}>Previous page</Link>{/if}
+    {#if !groupsOnly && page.next_offset !== undefined}<Link href={openFlowSnapshotRoute(meta.id, page.next_offset, view)}>Next page</Link>{/if}
     <button disabled={exporting || expired} onclick={exportSnapshot}>{exporting ? 'Reading original snapshot…' : 'Download original snapshot as JSON'}</button>
   </nav>
 
-  {#if query.include_groups_meters}
+  {#if view !== openFlowFlowsRoute && query.include_groups_meters}
     <section class="panel" aria-labelledby="openflow-aux-heading">
       <h2 id="openflow-aux-heading">Group and Meter configuration</h2>
       <p>Statistics <Status value={result.group_meter_statistics ?? 'unknown'} /></p>
@@ -259,7 +289,7 @@
           <ul>{#each group.buckets as bucket}<li>Bucket weight {bucket.weight}{#if bucket.action_types.length} · Action types {bucket.action_types.join(', ')}{/if}</li>{:else}<li>No bucket descriptors retained.</li>{/each}</ul>
           {#if group.metadata_truncated}<p>Some group metadata was omitted.</p>{/if}
         </details>
-      {/each}
+      {:else}<p>{t('No Group descriptors retained in this snapshot.', '此快照未保留组描述。')}</p>{/each}
       <h3>Meters <Status value={result.meters} /></h3>
       {#if expert && result.meter_reason}<p><code>{result.meter_reason}</code></p>{/if}
       {#each result.meter_rows ?? [] as meter (meter.meter_id)}
@@ -268,8 +298,13 @@
           <ul>{#each meter.bands as band}<li>Band type {band.type_code}, rate {band.rate}, burst {band.burst}</li>{:else}<li>No meter-band descriptors retained.</li>{/each}</ul>
           {#if meter.metadata_truncated}<p>Some meter metadata was omitted.</p>{/if}
         </details>
-      {/each}
+      {:else}<p>{t('No Meter descriptors retained in this snapshot.', '此快照未保留计量器描述。')}</p>{/each}
     </section>
+  {:else if groupsOnly}
+    <p class="notice" role="status">
+      {t('This snapshot did not request Group and Meter configuration.', '此快照未请求组和计量器配置。')}
+      <Link href={openFlowGroupsRoute}>{t('Observe Groups & Meters', '观测组与计量器')}</Link>
+    </p>
   {/if}
 {:else if page && expired}
   <p class="notice warning" role="status">{openFlowReason('OPENFLOW_SNAPSHOT_UNAVAILABLE')}</p>

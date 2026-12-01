@@ -24048,9 +24048,31 @@
         "summary": "readTopology",
         "x-capability": "state.read",
         "x-service-issue": 52,
-        "x-service-state": "service-pending",
+        "x-service-state": "implemented",
         "x-resource-kind": "",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "bridge",
+                "port",
+                "interface"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Authoritative representation.",
@@ -24212,7 +24234,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Returns a NavigationLocalTopology projection of Resource. Requires inventory.read and state.read. Select an exact active management identity with both kind and id. Without an anchor, returns explicit unknown coverage. Up to 32 direct local native relations are shown. On Interface anchors, scoped ARP/NDP and optional passive LLDP observations are separate evidence, with up to 16 records from each source. Missing, stale and truncated source coverage is explicit. The graph contains only verified native relationships."
       }
     },
     "/runtime/acceleration": {
@@ -27037,7 +27060,7 @@
         "summary": "searchResources",
         "x-capability": "state.read",
         "x-service-issue": 52,
-        "x-service-state": "service-pending",
+        "x-service-state": "implemented",
         "x-resource-kind": "",
         "parameters": [
           {
@@ -27079,6 +27102,25 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 256
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "bridge",
+                "port",
+                "interface",
+                "vlan",
+                "mac",
+                "ip",
+                "job",
+                "event",
+                "audit"
+              ]
             }
           }
         ],
@@ -27243,7 +27285,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Returns a NavigationSearchPage projection of ResourcePage. Authorized class selection precedes matching and counts. Bridge, Port, Interface, MAC and IP require inventory.read. Explicit configured VLANs also require configuration.read. Jobs require ownership, jobs.read and the original operation capability. Events and Audit each require the corresponding read grant. The optional kind is also accepted as the generic filter alias. Each response has at most 50 items; evidence collections scan up to 512 visible retained rows each. Rows and coverage carry independent source information; inaccessible groups are omitted. Cursors expire in 30 seconds and are bound to credential, permissions, query and visible evidence. JSON pages remain bounded and can be saved without requesting a broader export."
       }
     },
     "/users/{user_id}/password": {
@@ -46915,6 +46958,456 @@
           "coverage"
         ],
         "additionalProperties": true
+      },
+      "NavigationCoverage": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "availability": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "eligible": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2048
+          },
+          "observed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2048
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          }
+        },
+        "required": [
+          "kind",
+          "availability",
+          "truncated",
+          "source"
+        ],
+        "additionalProperties": false
+      },
+      "NavigationSearchGroup": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "availability": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "eligible": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2048
+          },
+          "observed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2048
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "matched": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4096
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NavigationCoverage"
+            },
+            "minItems": 0,
+            "maxItems": 2
+          }
+        },
+        "required": [
+          "kind",
+          "availability",
+          "truncated",
+          "source",
+          "matched"
+        ],
+        "additionalProperties": false
+      },
+      "NavigationSearchHit": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "sequence": {
+            "$ref": "#/components/schemas/Sequence"
+          },
+          "resource_kind": {
+            "type": "string",
+            "enum": [
+              "bridge",
+              "port",
+              "interface",
+              "vlan",
+              "mac",
+              "ip",
+              "job",
+              "event",
+              "audit"
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "allowed_actions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "minItems": 0,
+            "maxItems": 64
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "resource_ref": {
+            "$ref": "#/components/schemas/ResourceRef"
+          },
+          "instance_generation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Id"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ovs_uuid": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Id"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "sequence",
+          "resource_kind",
+          "source",
+          "allowed_actions",
+          "label",
+          "resource_ref",
+          "instance_generation",
+          "ovs_uuid"
+        ],
+        "additionalProperties": false
+      },
+      "NavigationSearchPage": {
+        "type": "object",
+        "properties": {
+          "snapshot_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "instance_generation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Id"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NavigationSearchHit"
+            },
+            "minItems": 0,
+            "maxItems": 50
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NavigationSearchGroup"
+            },
+            "minItems": 0,
+            "maxItems": 9
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "instance_generation",
+          "items",
+          "groups",
+          "next_cursor",
+          "truncated"
+        ],
+        "additionalProperties": false
+      },
+      "NavigationTopologyNode": {
+        "type": "object",
+        "properties": {
+          "resource_ref": {
+            "$ref": "#/components/schemas/ResourceRef"
+          },
+          "instance_generation": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "ovs_uuid": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          }
+        },
+        "required": [
+          "resource_ref",
+          "instance_generation",
+          "ovs_uuid",
+          "name",
+          "source"
+        ],
+        "additionalProperties": false
+      },
+      "NavigationTopologyLink": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/ResourceRef"
+          },
+          "to": {
+            "$ref": "#/components/schemas/ResourceRef"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "bridge-port",
+              "port-interface"
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          }
+        },
+        "required": [
+          "from",
+          "to",
+          "kind",
+          "source"
+        ],
+        "additionalProperties": false
+      },
+      "NavigationTopologyObservation": {
+        "type": "object",
+        "properties": {
+          "resource_ref": {
+            "$ref": "#/components/schemas/ResourceRef"
+          },
+          "interface_ref": {
+            "$ref": "#/components/schemas/ResourceRef"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          }
+        },
+        "required": [
+          "resource_ref",
+          "interface_ref",
+          "label",
+          "state",
+          "source"
+        ],
+        "additionalProperties": false
+      },
+      "NavigationLocalTopology": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "state": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "sequence": {
+            "$ref": "#/components/schemas/Sequence"
+          },
+          "resource_kind": {
+            "const": "local-topology"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "allowed_actions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "minItems": 0,
+            "maxItems": 64
+          },
+          "scope": {
+            "const": "one-hop-local"
+          },
+          "instance_generation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Id"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "availability": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "anchor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NavigationTopologyNode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NavigationTopologyNode"
+            },
+            "minItems": 0,
+            "maxItems": 33
+          },
+          "links": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NavigationTopologyLink"
+            },
+            "minItems": 0,
+            "maxItems": 32
+          },
+          "observations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NavigationTopologyObservation"
+            },
+            "minItems": 0,
+            "maxItems": 32
+          },
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NavigationCoverage"
+            },
+            "minItems": 0,
+            "maxItems": 3
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "sequence",
+          "resource_kind",
+          "source",
+          "allowed_actions",
+          "scope",
+          "instance_generation",
+          "availability",
+          "anchor",
+          "nodes",
+          "links",
+          "observations",
+          "sources",
+          "truncated"
+        ],
+        "additionalProperties": false
       }
     }
   },

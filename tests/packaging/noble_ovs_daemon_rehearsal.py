@@ -165,7 +165,7 @@ def running_pair(root, runtime, database, phase):
     require(stopped == [True, True], "fixture daemon shutdown was interrupted or required force")
 
 
-def ovsdb_rpc(path, process, method, params):
+def ovsdb_rpc(path, process, method, params, *, observe_reply=None):
     request_id = "fixture"
     message = json.dumps({"method": method, "params": params, "id": request_id}, separators=(",", ":")).encode("ascii")
     with connect_peer(path, process) as connection:
@@ -183,6 +183,8 @@ def ovsdb_rpc(path, process, method, params):
                 continue
             require(isinstance(reply, dict) and reply.get("id") == request_id and reply.get("error") is None and
                     "result" in reply, "fixture OVSDB RPC response differs")
+            if observe_reply is not None:
+                observe_reply(bytes(incoming))
             return reply["result"]
     raise RuntimeError("fixture OVSDB response was incomplete or exceeded its bound")
 
@@ -216,7 +218,7 @@ def seed_topology(call, rpc, run, marker):
             "fixture scoped Flow_Table could not be initialized")
 
 
-def observe_pair(root, slot, database, phase, marker, *, seed=False, prefix_capacity):
+def observe_pair(root, slot, database, phase, marker, *, seed=False, prefix_capacity, record_schema=None):
     runtime = slot["runtime"]
     with running_pair(root, runtime, database, phase) as (run, children):
         def call(name, *args):
@@ -233,7 +235,11 @@ def observe_pair(root, slot, database, phase, marker, *, seed=False, prefix_capa
             wait_for(path.is_socket, children, "fixture is missing a required private socket")
             with connect_peer(path, children[name][0]):
                 pass
-        schema = rpc("get_schema", ["Open_vSwitch"])
+        def record_schema_reply(wire):
+            record_schema(phase, wire)
+
+        schema = ovsdb_rpc(run / "db.sock", children["ovsdb-server"][0], "get_schema", ["Open_vSwitch"],
+                           observe_reply=record_schema_reply if record_schema is not None else None)
         require((schema["name"], schema["version"], schema["tables"]["Flow_Table"]["columns"]["prefixes"]["type"]["max"]) ==
                 ("Open_vSwitch", slot["identity"]["version"], prefix_capacity), "live OVSDB schema differs from reviewed schema")
         observed = rows(rpc)
@@ -350,6 +356,7 @@ def main():
     run.add_argument("--libraries", type=Path, required=True)
     run.add_argument("--manifest-sha256", required=True)
     run.add_argument("--pid1-netns-fd", type=int, required=True, help="inherited handle opened before dropping privileges")
+    run.add_argument("--observed-schemas", type=Path, help="private scratch directory for the three fixture schemas")
     args = parser.parse_args()
     require_native_host(args.arch)
     os.umask(0o077)
@@ -372,7 +379,22 @@ def main():
                 staged = slots[slot]["runtime"]
                 lines = native_command(root, root, staged, name, "--version").splitlines()
                 require(lines and lines[0] == f"{name} (Open vSwitch) {version}", "fixture daemon did not load the reviewed version")
-        report = handoff(root, slots, secrets.token_hex(16))
+        observe = observe_pair
+        if args.observed_schemas is not None:
+            destination = args.observed_schemas.absolute()
+            info = destination.lstat()
+            require(destination.resolve(strict=True) == destination and stat.S_ISDIR(info.st_mode) and
+                    info.st_uid == os.geteuid() and stat.S_IMODE(info.st_mode) == 0o700,
+                    "fixture schema output requires a private owned directory")
+
+            def record_schema(phase, wire):
+                require(phase in ("prior", "candidate", "restored"), "fixture schema phase differs")
+                write_new(destination / (phase + ".json"), wire, 0o400)
+
+            def observe(*positional, **keywords):
+                return observe_pair(*positional, **keywords, record_schema=record_schema)
+
+        report = handoff(root, slots, secrets.token_hex(16), observe)
     sys.stdout.buffer.write(json_bytes({**report, "architecture": args.arch, "snapshot": REVIEWED_SNAPSHOT,
                                        "input_manifest_sha256": args.manifest_sha256, "runtime_libraries": libraries,
                                        "private_namespace_verified": True,
