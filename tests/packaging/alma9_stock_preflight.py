@@ -29,7 +29,7 @@ RELEASE = "9.9"
 REPORT_FORMAT = "ovs-webui.alma-stock-preflight.v2"
 KEY_NAME = "RPM-GPG-KEY-AlmaLinux-9"
 KEY_MEMBER = f"etc/pki/rpm-gpg/{KEY_NAME}"
-KEY_SHA256 = "387a8be6b70ecff4949d28778bf8abd06231654283b6e9515afc9305a1391458"
+KEY_SHA256 = "387a8be6b70ecff4949d28778bf8abd06231654283b6e9515afc9305a1391458"  # gitleaks:allow SHA-256 of the public AlmaLinux signing key.
 PROBE_RPM_SHA256 = {
     "amd64": "a5d61553ed99ab9beb20b7007f32e7e64f4f242694c7d5a02a427007adb4b566",
     "arm64": "5604df8a86bbc35f815d45430226d3570f1667e2b602c2014bf9d2a4b3b335a2",

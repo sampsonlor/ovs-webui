@@ -77,6 +77,8 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
     # The deadline scenario has its own principal so rapid test logins/step-ups
     # respect the production per-account authentication budget.
     for name, role in [('browser-admin', 'Administrator'), ('browser-deadline', 'Administrator'),
+                       ('browser-page-admin', 'Administrator'), ('browser-page-reader', 'Reader'),
+                       ('browser-page-search', 'Reader'),
                        ('browser-reader', 'Reader'), ('browser-auth-diagnostics', 'Reader'), ('browser-revoke', 'NetworkAdmin'),
                        ('browser-bridge', 'NetworkAdmin'), ('browser-bridge-delete', 'NetworkAdmin'),
                        ('browser-qinq', 'NetworkAdmin'), ('browser-interfaces', 'Reader'),

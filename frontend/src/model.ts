@@ -2,6 +2,7 @@ import { writable } from 'svelte/store';
 import type {
   Accepted,
   Candidate,
+  ContractInfo,
   CaptureArtifact,
   CaptureTargets,
   InterfaceCounterDiagnosticCommand,
@@ -19,6 +20,7 @@ import type {
   OpenFlowReadPage,
   OVSLifecycleEvidence,
   RuntimeAccelerationEvidence,
+  Runtime,
   Session,
   SupportBundleMetadata,
   Transaction,
@@ -41,7 +43,29 @@ import { has } from './policy.ts';
 import { interfaceListPath, readInterfaceQuery } from './interface-query.ts';
 import type { InterfaceScope } from './interface-query';
 import { telemetryMessage } from './telemetry.ts';
-import { capabilitiesRoute, healthRoute } from './management-observation.ts';
+import { capabilitiesRoute, isManagementHealthRoute } from './management-observation.ts';
+import {
+  aboutRoute,
+  checkedContract,
+  checkedRuntime,
+  checkedSecurityPage,
+  securityCapability,
+  securityEndpoint,
+  securityKind,
+  type SecurityPage,
+} from './administration.ts';
+import {
+  canOpenTopology,
+  checkedSearch,
+  checkedTopology,
+  localTopologyRoute,
+  searchEndpoint,
+  searchRoute,
+  topologyEndpoint,
+  topologySelection,
+  type LocalTopology,
+  type SearchPage,
+} from './navigation-query.ts';
 import { checkpointEvidence, checkpointLocation, checkpointPath, checkpointRestorePath, type CheckpointEvidence } from './checkpoints.ts';
 import {
   canRestoreCheckpoint, checkpointDestinationQuery, checkpointPortTarget,
@@ -99,6 +123,13 @@ export const empty = <T>(): Load<T> => ({
   error: '',
   received: 0,
 });
+function checkedRead<T>(load: Load<T>, check: (value: unknown) => T | null): Load<T> {
+  if (load.status !== 'ready') return load;
+  const value = check(load.value);
+  return value
+    ? { ...load, value }
+    : { ...load, status: 'unavailable', value: null, error: 'RESPONSE_SHAPE_INVALID' };
+}
 function checkedCounterResult(
   load: Load<InterfaceCounterDiagnosticResult>,
   target: string,
@@ -147,10 +178,25 @@ export type Model = {
   ovsLifecycle: Load<OVSLifecycleEvidence>;
   openFlowSnapshot: Load<OpenFlowReadPage>;
   vlanTransferPorts: Load<PortsPage>;
+  security: Load<SecurityPage>;
+  aboutContract: Load<ContractInfo>;
+  aboutRuntime: Load<Runtime>;
+  search: Load<SearchPage>;
+  localTopology: Load<LocalTopology>;
 };
 function route(value: string) {
   const [path, query = ''] = value.split('?', 2);
-  return { path, query: query ? `?${query}` : '' };
+  return { path: existingPage(path), query: query ? `?${query}` : '' };
+}
+function existingPage(path: string) {
+  if (/^\/switching\/(bridges|ports|interfaces)(\/|$)/u.test(path))
+    return path.slice('/switching'.length);
+  if (path === '/changes/workspace') return '/changes/candidate';
+  if (path === '/changes/workspace/diff') return '/changes/validations';
+  if (/^\/changes\/apply\/[0-9a-f-]{36}$/u.test(path))
+    return '/changes/transactions/' + path.slice('/changes/apply/'.length);
+  if (path === '/admin/configuration') return vlanTransferRoute;
+  return path;
 }
 function initial(path: string): Model {
   return {
@@ -182,6 +228,11 @@ function initial(path: string): Model {
     ovsLifecycle: empty(),
     openFlowSnapshot: empty(),
     vlanTransferPorts: empty(),
+    security: empty(),
+    aboutContract: empty(),
+    aboutRuntime: empty(),
+    search: empty(),
+    localTopology: empty(),
   };
 }
 export function refPath(ref: ResourceRef | null): string | null {
@@ -332,6 +383,11 @@ export class Controller {
       ovsLifecycle: empty(),
       openFlowSnapshot: empty(),
       vlanTransferPorts: empty(),
+      security: empty(),
+      aboutContract: empty(),
+      aboutRuntime: empty(),
+      search: empty(),
+      localTopology: empty(),
       message: '',
     });
     void this.refresh();
@@ -412,6 +468,37 @@ export class Controller {
       if (parts[1] === 'transactions') transactionID = parts[2];
       const tasks: Promise<void>[] = [];
       const changes: Partial<Model> = { workspace };
+      const access = securityKind(path, query);
+      if (access) {
+        tasks.push(
+          read<SecurityPage>(securityEndpoint(access, query), securityCapability(access)).then((load) => {
+            changes.security = checkedRead(load, (value) => checkedSecurityPage(access, value));
+          }),
+        );
+      }
+      if (path === aboutRoute) {
+        tasks.push(
+          read<ContractInfo>('/contract').then((load) => { changes.aboutContract = checkedRead(load, checkedContract); }),
+          read<Runtime>('/runtime').then((load) => { changes.aboutRuntime = checkedRead(load, checkedRuntime); }),
+        );
+      }
+      if (path === searchRoute) {
+        const endpoint = searchEndpoint(query);
+        if (endpoint) {
+          tasks.push(read<SearchPage>(endpoint, 'state.read').then((load) => {
+            changes.search = checkedRead(load, checkedSearch);
+          }));
+        }
+      }
+      if (path === localTopologyRoute && canOpenTopology(session)) {
+        const anchor = topologySelection(query);
+        const endpoint = topologyEndpoint(query);
+        if (anchor && endpoint) {
+          tasks.push(read<LocalTopology>(endpoint).then((load) => {
+            changes.localTopology = checkedRead(load, (value) => checkedTopology(value, anchor));
+          }));
+        }
+      }
       if (path.startsWith('/ports')) {
         if (parts[1])
           tasks.push(
@@ -539,7 +626,7 @@ export class Controller {
         tasks.push(read<OVSLifecycleEvidence>(ovsLifecycleEvidencePath, required).then((evidence) => {
           changes.ovsLifecycle = evidence;
         }));
-      } else if (path === healthRoute) {
+      } else if (isManagementHealthRoute(path)) {
         resourceURL = '/health';
         capability = 'state.read';
       } else if (path === captureRoute) {
@@ -879,6 +966,11 @@ export class Controller {
           ovsLifecycle: empty(),
           openFlowSnapshot: empty(),
           vlanTransferPorts: empty(),
+          security: empty(),
+          aboutContract: empty(),
+          aboutRuntime: empty(),
+          search: empty(),
+          localTopology: empty(),
         });
       }
     } finally {
@@ -945,7 +1037,7 @@ export class Controller {
   }
   setManagementDebug(duration: ManagementDebugCommand['duration_seconds']) {
     if (
-      this.state.path !== healthRoute ||
+      !isManagementHealthRoute(this.state.path) ||
       !has(this.state.session, 'management.debug.write')
     )
       return;
@@ -998,7 +1090,7 @@ export class Controller {
     service: ManagementServiceRestartCommand['service'],
   ) {
     if (
-      this.state.path !== healthRoute ||
+      !isManagementHealthRoute(this.state.path) ||
       !has(this.state.session, 'management.services.control')
     )
       return;

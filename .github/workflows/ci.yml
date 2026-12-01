@@ -56,6 +56,51 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  security:
+    name: Dependency and credential checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SCAN_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+      GOTOOLCHAIN: local
+      GOTELEMETRY: 'off'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: pnpm/setup@84cb39b217b10273981911c288cd62326dc7c6d2 # v2
+        with:
+          runtime: node@24.19.0
+          install: false
+      - name: Scan Go dependencies and the standard library
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          export GOBIN="$RUNNER_TEMP/ovs-webui-security-bin"
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          "$GOBIN/govulncheck" -mode source ./...
+      - name: Scan workspace JavaScript dependencies
+        if: ${{ !cancelled() }}
+        run: pnpm audit --audit-level high
+      - name: Scan tracked source and incoming commits for credentials
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          export GOBIN="$RUNNER_TEMP/ovs-webui-security-bin"
+          go install github.com/zricethezav/gitleaks/v8@v8.30.1
+          snapshot=$(mktemp -d "$RUNNER_TEMP/ovs-webui-scan.XXXXXXXX")
+          git archive HEAD | tar -x -C "$snapshot"
+          "$GOBIN/gitleaks" dir --no-banner --redact=100 "$snapshot"
+          if [[ "$SCAN_BASE" =~ ^[0-9a-f]{40}$ && "$SCAN_BASE" != 0000000000000000000000000000000000000000 ]]; then
+            git cat-file -e "$SCAN_BASE^{commit}"
+            "$GOBIN/gitleaks" git --no-banner --redact=100 --log-opts="$SCAN_BASE..HEAD" .
+          fi
+
   integration:
     name: Isolated integration environment
     runs-on: ubuntu-24.04
@@ -923,6 +968,7 @@ jobs:
     needs:
       [
         quality,
+        security,
         integration,
         browser,
         go-runtime,
@@ -937,6 +983,7 @@ jobs:
       - name: Require every check to succeed
         env:
           QUALITY_RESULT: ${{ needs.quality.result }}
+          SECURITY_RESULT: ${{ needs.security.result }}
           INTEGRATION_RESULT: ${{ needs.integration.result }}
           BROWSER_RESULT: ${{ needs.browser.result }}
           GO_RUNTIME_RESULT: ${{ needs.go-runtime.result }}
@@ -946,6 +993,7 @@ jobs:
           OVS_WITNESS_RESULT: ${{ needs.ovs-witness.result }}
         run: |
           test "$QUALITY_RESULT" = success
+          test "$SECURITY_RESULT" = success
           test "$INTEGRATION_RESULT" = success
           test "$BROWSER_RESULT" = success
           test "$GO_RUNTIME_RESULT" = success

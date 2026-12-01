@@ -52,6 +52,9 @@ func (r *Repository) ReadAuth(ctx context.Context, credential string, input auth
 	if op.ID == "readOVSLifecycleEvidence" {
 		return r.readLifecycleStatus(ctx, credential, op)
 	}
+	if op.ID == "searchResources" || op.ID == "readTopology" {
+		return r.readNavigation(ctx, credential, op, query)
+	}
 	if op.ID == "listCertificates" || op.ID == "readCertificate" {
 		if _, err = r.TLSState(ctx); err != nil {
 			return out, err

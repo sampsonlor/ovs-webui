@@ -167,7 +167,7 @@ BOOT_CONSOLE_MARKERS = {
     for state in ("snapshot-scheduled", "snapshot-unavailable", "snapshot-observing",
                   "nic-present", "nic-absent", "nic-unknown",
                   "ipv4-present", "ipv4-absent", "ipv4-unknown", "port22-listening", "port22-closed",
-                  "port22-unknown", "ed25519-key-present", "ed25519-key-absent", "ed25519-key-unknown",
+                  "port22-unknown", "ed25519-key-present", "ed25519-key-absent", "ed25519-key-unknown",  # gitleaks:allow Enumerated probe result labels.
                   "loopback-banner-probing", "loopback-banner-observed", "loopback-banner-refused", "loopback-banner-timeout",
                   "loopback-banner-invalid", "loopback-banner-unavailable", "serial-relay-guard-failed",
                   "serial-relay-unavailable", "serial-relay-ready", "serial-relay-session-failed")

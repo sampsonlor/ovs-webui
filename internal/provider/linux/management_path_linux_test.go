@@ -146,6 +146,70 @@ func TestManagementPathLinuxEpochIsIndependent(t *testing.T) {
 	}
 }
 
+func TestManagementPathLinuxCorrelatesKernelRouteShape(t *testing.T) {
+	prefix := netip.MustParsePrefix("192.0.2.18/24")
+	connected := managementPathRouteWire(unix.AF_INET, 24, unix.RTPROT_KERNEL, unix.RT_SCOPE_LINK,
+		genericAttribute(unix.RTA_OIF, managementPathWord(8)),
+		genericAttribute(unix.RTA_DST, prefix.Masked().Addr().AsSlice()),
+		genericAttribute(unix.RTA_PREFSRC, prefix.Addr().AsSlice()),
+	)
+	row, applies, known, err := decodeManagementPathRoute(connected, unix.AF_INET, 8)
+	if err != nil || !applies || !known || row.Protocol != lifecycle.PathRouteKernel || row.GeneratedFrom.IsValid() {
+		t.Fatalf("connected route lost its observed shape or gained an address dependency: %+v %v", row, err)
+	}
+	address := lifecycle.PathAddress{Family: lifecycle.PathIPv4, IfIndex: 8, Prefix: prefix, AttributesComplete: true}
+	scoped, ok := lifecycle.AssociateKernelPathRoute(row, []lifecycle.PathAddress{address})
+	if !ok || scoped.GeneratedFrom != prefix {
+		t.Fatalf("the route did not correlate to its observed address: %+v", scoped)
+	}
+	foreign := address
+	foreign.IfIndex++
+	for _, in := range [][]lifecycle.PathAddress{{}, {foreign}, {address, address}} {
+		if _, ok = lifecycle.AssociateKernelPathRoute(row, in); ok {
+			t.Fatal("unbound or ambiguous kernel route gained a dependency")
+		}
+	}
+}
+
+func TestManagementPathLinuxPolicyRequiresExactDefaultShape(t *testing.T) {
+	for _, item := range []struct {
+		family, table byte
+		priority      uint32
+		bit           uint8
+	}{
+		{unix.AF_INET, unix.RT_TABLE_LOCAL, 0, 1},
+		{unix.AF_INET, unix.RT_TABLE_MAIN, 32766, 2},
+		{unix.AF_INET, unix.RT_TABLE_DEFAULT, 32767, 4},
+		{unix.AF_INET6, unix.RT_TABLE_LOCAL, 0, 1},
+		{unix.AF_INET6, unix.RT_TABLE_MAIN, 32766, 2},
+	} {
+		rule := []byte{item.family, 0, 0, 0, item.table, 0, 0, 1, 0, 0, 0, 0}
+		rule = append(rule, genericAttribute(15, managementPathWord(uint32(item.table)))...)
+		rule = append(rule, genericAttribute(14, managementPathWord(^uint32(0)))...)
+		rule = append(rule, genericAttribute(21, []byte{unix.RTPROT_KERNEL})...)
+		if item.priority != 0 {
+			rule = append(rule, genericAttribute(6, managementPathWord(item.priority))...)
+		}
+		if got := managementDefaultRule(rule, item.family); got != item.bit {
+			t.Fatalf("default rule not recognized for family %d table %d", item.family, item.table)
+		}
+		for _, attr := range [][]byte{
+			genericAttribute(3, []byte("eth-test\x00")),
+			genericAttribute(10, managementPathWord(1)),
+			genericAttribute(13, managementPathWord(2)),
+			genericAttribute(15, managementPathWord(uint32(item.table))),
+		} {
+			if got := managementDefaultRule(append(bytes.Clone(rule), attr...), item.family); got != 0 {
+				t.Fatal("an augmented or duplicative rule was treated as stock policy")
+			}
+		}
+		rule[7] = 6 // FR_ACT_BLACKHOLE
+		if got := managementDefaultRule(rule, item.family); got != 0 {
+			t.Fatal("an altered routing action was treated as stock policy")
+		}
+	}
+}
+
 func TestNativeLinuxManagementPathRead(t *testing.T) {
 	if os.Getenv("OVS_LIFECYCLE_NETLINK_NATIVE_TEST") != "1" {
 		t.Skip("requires an explicitly enabled disposable Linux network namespace")
@@ -175,6 +239,44 @@ func TestNativeLinuxManagementPathRead(t *testing.T) {
 	if foreign.Availability != "unknown" || foreign.Snapshot.State != lifecycle.ProofUnknown ||
 		foreign.Snapshot.IPv4Complete || foreign.Snapshot.IPv6Complete {
 		t.Fatalf("another interface name was bound to the loopback index: %+v", foreign)
+	}
+
+	const source, peer = "l3-review-a", "l3-review-b"
+	ctx := t.Context()
+	nativeProbeIP(t, ctx, "link", "add", source, "type", "veth", "peer", "name", peer)
+	// Both devices and all addresses disappear with the disposable namespace.
+	nativeProbeIP(t, ctx, "link", "set", source, "up")
+	nativeProbeIP(t, ctx, "link", "set", peer, "up")
+	prefix := netip.MustParsePrefix("192.0.2.18/24")
+	nativeProbeIP(t, ctx, "-4", "address", "add", prefix.String(), "brd", "+", "dev", source)
+	device, err := net.InterfaceByName(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read = ReadManagementPath(ctx, source, int32(device.Index), nil)
+	if read.Availability != "available" || read.RoutingPolicy != "default-only" ||
+		read.Snapshot.Dependencies != lifecycle.DependenciesUnselected || read.Snapshot.State != lifecycle.ProofUnknown {
+		t.Fatalf("native preview did not recognize a stock policy or incorrectly granted write evidence: %+v", read)
+	}
+	var sourceAddress bool
+	for _, a := range read.Snapshot.Addresses {
+		if a.Prefix == prefix && !a.LocalStatic {
+			sourceAddress = true
+		}
+	}
+	covered := map[lifecycle.PathRouteKind]bool{}
+	for _, route := range read.Snapshot.Routes {
+		if route.Protocol == lifecycle.PathRouteKernel && route.GeneratedFrom == prefix {
+			covered[route.Kind] = true
+		}
+	}
+	if !sourceAddress || !covered[lifecycle.PathRouteLocal] || !covered[lifecycle.PathRouteUnicast] || !covered[lifecycle.PathRouteBroadcast] {
+		t.Fatalf("IPv4 static-shape preview lost address or local/connected/broadcast dependencies: %+v", read)
+	}
+	nativeProbeIP(t, ctx, "-4", "rule", "add", "priority", "123", "from", "192.0.2.18/32", "lookup", "100")
+	if custom := ReadManagementPath(ctx, source, int32(device.Index), nil); custom.Availability != "available" ||
+		custom.RoutingPolicy != "additional-or-altered-rules" || custom.Snapshot.Dependencies != lifecycle.DependenciesUnselected {
+		t.Fatalf("a source-selected policy rule was not recognized: %+v", custom)
 	}
 }
 

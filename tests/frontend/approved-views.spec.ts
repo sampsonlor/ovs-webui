@@ -1,0 +1,80 @@
+import { expect, test, type Page } from '@playwright/test';
+import { mkdirSync, readFileSync } from 'node:fs';
+
+const fixturePath = process.env.OVS_FRONTEND_FIXTURE;
+if (!fixturePath) throw new Error('Requires actual isolated Go/OVS services.');
+const fixture: { origin: string; accounts: Record<string, string> } =
+  JSON.parse(readFileSync(fixturePath, 'utf8'));
+const evidence = 'test-results/frontend-evidence';
+
+async function signIn(page: Page, account: string) {
+  await page.getByLabel('Username', { exact: true }).fill(account);
+  await page.getByLabel('Password', { exact: true }).fill(fixture.accounts[account]);
+  const login = page.waitForResponse((response) =>
+    response.request().method() === 'POST' && response.url().endsWith('/api/v1/sessions'));
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  expect((await login).status()).toBe(201);
+}
+
+test('approved administration views preserve account permissions, locale and depth across reload', async ({ page }) => {
+  const users = fixture.origin + '/admin/access/users';
+  expect((await page.goto(users))?.status()).toBe(200);
+  await signIn(page, 'browser-page-admin');
+  await expect(page.getByRole('heading', { name: 'Users & Roles', exact: true })).toBeVisible();
+  const response = page.waitForResponse((reply) => reply.url().includes('/api/v1/users?filter=browser-page-admin&'));
+  await page.getByLabel('Filter by name', { exact: true }).fill('browser-page-admin');
+  await page.getByRole('button', { name: 'Filter', exact: true }).click();
+  expect((await response).status()).toBe(200);
+  await expect(page.getByRole('rowheader', { name: 'browser-page-admin', exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'Roles', exact: true }).click();
+  await expect(page.getByRole('rowheader', { name: 'Administrator', exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'About & Support', exact: true }).click();
+  await expect(page.getByText('Contract endpoint version', { exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'System Settings', exact: true }).click();
+  await page.getByLabel('Color theme', { exact: true }).selectOption('dark');
+  await page.getByLabel('View depth', { exact: true }).selectOption('expert');
+  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await expect(page.getByRole('heading', { name: '系统设置', exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+  await expect(page.getByLabel('详情级别', { exact: true })).toHaveValue('expert');
+  mkdirSync(evidence, { recursive: true });
+  await page.screenshot({ path: evidence + '/approved-settings-zh-expert.png', fullPage: true });
+  await page.getByRole('button', { name: '退出登录', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
+  let attempted = false;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/v1/users') attempted = true;
+  });
+  expect((await page.goto(users))?.status()).toBe(200);
+  await signIn(page, 'browser-page-reader');
+  await expect(page.getByText('Permission denied', { exact: true })).toBeVisible();
+  await expect(page.getByRole('table')).toHaveCount(0);
+  expect(attempted).toBe(false);
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
+  await expect(page.getByRole('button', { name: 'Standard', exact: true })).toBeVisible();
+});
+
+test('global search links current Bridge results to a one-hop mobile view', async ({ page }) => {
+  expect((await page.goto(fixture.origin + '/overview'))?.status()).toBe(200);
+  await signIn(page, 'browser-page-search');
+  await page.getByRole('link', { name: 'Global search', exact: true }).click();
+  await page.getByLabel('Search management resources', { exact: true }).fill('br-iso-ui');
+  const reply = page.waitForResponse((response) => response.url().includes('/api/v1/search?q=br-iso-ui&'));
+  await page.getByRole('button', { name: 'Search', exact: true }).click();
+  expect((await reply).status()).toBe(200);
+  const bridges = page.getByRole('region', { name: 'Bridges', exact: true });
+  await expect(bridges.getByRole('link', { name: 'br-iso-ui', exact: true })).toBeVisible();
+  const local = bridges.getByRole('link', { name: 'Local topology', exact: true }).first();
+  const graph = page.waitForResponse((response) => response.url().includes('/api/v1/topology?kind=bridge&'));
+  await local.click();
+  expect((await graph).status()).toBe(200);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole('heading', { name: 'Local topology', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'br-iso-ui', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'iso-ui-data', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Interface observations', exact: true })).toHaveCount(0);
+  mkdirSync(evidence, { recursive: true });
+  await page.screenshot({ path: evidence + '/approved-local-topology-mobile.png', fullPage: true });
+});

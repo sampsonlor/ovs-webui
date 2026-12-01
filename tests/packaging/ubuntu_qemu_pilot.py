@@ -24,7 +24,7 @@ IMAGE_SHA256 = {
     "arm64": "1d6bffe64b848468ac97f821d369a4846d983de1800ccf6b5ec8853e85cefc55",
 }
 NATIVE_MACHINE = {"amd64": "x86_64", "arm64": "aarch64"}
-CLOUD_KEY = "D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81"
+CLOUD_KEY = "D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81"  # gitleaks:allow Public distribution OpenPGP fingerprint.
 SNAPSHOT = "20261126T000000Z"
 ARCHIVE = f"https://snapshot.ubuntu.com/ubuntu/{SNAPSHOT}"
 PACKAGE_VERSIONS = {
@@ -49,9 +49,9 @@ DEBIAN_RELEASE_SHA256 = {
     "trixie-security": "092d249a34e1f705cc3038efbe16f9ae27dd6b9efc84618d2b6ffb0f1c604575",
 }
 DEBIAN_KEYS = {
-    "archive-key-13.asc": "04B54C3CDCA79751B16BC6B5225629DF75B188BD",
+    "archive-key-13.asc": "04B54C3CDCA79751B16BC6B5225629DF75B188BD",  # gitleaks:allow Public distribution OpenPGP fingerprint.
     "release-13.asc": "41587F7DB8C774BCCF131416762F67A0B2C39DE4",
-    "archive-key-13-security.asc": "5E04A1E3223A19A20706E20F9904613D4CCE68C6",
+    "archive-key-13-security.asc": "5E04A1E3223A19A20706E20F9904613D4CCE68C6",  # gitleaks:allow Public distribution OpenPGP fingerprint.
 }
 DEBIAN_PACKAGE_VERSIONS = {
     "openvswitch-switch": "3.5.0-1+b1",

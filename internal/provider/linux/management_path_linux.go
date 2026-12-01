@@ -28,9 +28,10 @@ var managementPathReadSlot = make(chan struct{}, 1)
 type ManagementPathLinkWitness func(context.Context, string, int32) lifecycle.LinuxManagementInterface
 
 type ManagementPathRead struct {
-	Availability string
-	Reason       string
-	Snapshot     lifecycle.ManagementPathSnapshot
+	Availability  string                           `json:"availability"`
+	Reason        string                           `json:"reason"`
+	RoutingPolicy string                           `json:"routing_policy"`
+	Snapshot      lifecycle.ManagementPathSnapshot `json:"snapshot"`
 }
 
 // ReadManagementPath observes one exact interface in the current namespace.
@@ -69,7 +70,7 @@ func ReadManagementPath(ctx context.Context, name string, index int32, witness M
 
 func unknownManagementPath(reason string) ManagementPathRead {
 	return ManagementPathRead{
-		Availability: "unknown", Reason: reason,
+		Availability: "unknown", Reason: reason, RoutingPolicy: "unknown",
 		Snapshot: lifecycle.ManagementPathSnapshot{
 			Proof: lifecycle.Proof{State: lifecycle.ProofUnknown}, Dependencies: lifecycle.DependenciesUnselected,
 		},
@@ -103,10 +104,12 @@ func collectManagementPath(ctx context.Context, name string, index int32, witnes
 	if err != nil {
 		return unknownManagementPath("address-route-dump-unproven")
 	}
+	firstPolicy := readManagementPathPolicy(ctx, &socket)
 	second, err := readManagementPathRows(ctx, &socket, index)
 	if err != nil {
 		return unknownManagementPath("address-route-dump-unproven")
 	}
+	secondPolicy := readManagementPathPolicy(ctx, &socket)
 	s.sequence = socket.sequence
 	after, err := s.linkAttributes(ctx, device)
 	finalScope, sameScope := currentManagementNamespace(name, index)
@@ -115,6 +118,13 @@ func collectManagementPath(ctx context.Context, name string, index int32, witnes
 	}
 	if !first.equal(second) {
 		return unknownManagementPath("address-route-set-changed")
+	}
+	if firstPolicy.state != "unknown" && secondPolicy.state != "unknown" && firstPolicy != secondPolicy {
+		return unknownManagementPath("routing-policy-changed")
+	}
+	policy := "unknown"
+	if firstPolicy == secondPolicy {
+		policy = firstPolicy.state
 	}
 	var afterEpoch lifecycle.LinuxManagementInterface
 	if witness != nil {
@@ -133,7 +143,7 @@ func collectManagementPath(ctx context.Context, name string, index int32, witnes
 		return unknownManagementPath("observation-interrupted")
 	}
 	return ManagementPathRead{
-		Availability: "available", Reason: reason,
+		Availability: "available", Reason: reason, RoutingPolicy: policy,
 		Snapshot: lifecycle.ManagementPathSnapshot{
 			Proof: lifecycle.Proof{State: state, ObservedAt: now}, Link: link,
 			IPv4Complete: true, IPv6Complete: true, AddressesComplete: first.addressesComplete, RoutesComplete: first.routesComplete,
@@ -232,5 +242,18 @@ func readManagementPathRows(ctx context.Context, s *neighborRoute, index int32) 
 			return managementPathRows{}, err
 		}
 	}
+	rows := result.routes[:0]
+	for _, route := range result.routes {
+		if route.Protocol == lifecycle.PathRouteKernel {
+			associated, ok := lifecycle.AssociateKernelPathRoute(route, result.addresses)
+			if !ok {
+				result.routesComplete = false
+				continue
+			}
+			route = associated
+		}
+		rows = append(rows, route)
+	}
+	result.routes = rows
 	return result, nil
 }

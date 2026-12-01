@@ -53,3 +53,21 @@ Manager 启动后在请求处理之外校验两个 SQLite 镜像、角色清单�
 
 `management-backup-pair` 的核对涵盖封存双库及批准用途。目标及回退软件包、OVS 原生配置检查点、
 管理路径及实际恢复仍有各自的检查。直接恢复到运行目录仍遵循 [#48 恢复流程](MANAGEMENT_BACKUP_v0.1.md)。
+
+## Ubuntu 24.04 材料核对
+
+设置 `LIFECYCLE_PACKAGE_ROOT` 后，Manager 启动时在请求路径之外核对该目录。仅支持 Ubuntu
+24.04 的两组精确构件。amd64 的起始版本为 `3.3.0-1ubuntu3.2`，arm64 为 `3.3.0-1ubuntu1`，
+目标均为 `3.3.9-0ubuntu0.24.04.1`。字节摘要来自 `20261126T000000Z` 快照的签名索引与已核验的
+归档。两条实际运行守护进程、审阅构建和在线 OVSDB 实例仍由原有预检核对。
+[签名与转换验收](https://github.com/sampsonlor/ovs-webui/actions/runs/46395151316)
+
+在本机 root 所有的审阅目录中分别建立 `prior/` 和 `candidate/`。每个子目录保留该架构和版本的
+`openvswitch-common.deb`、`openvswitch-switch.deb`，以及从后者提取的 `vswitch.ovsschema`。
+所有父目录和文件须通过 root 所有权及写权限检查。配置使用绝对路径，文件须是常规文件，
+且不得通过软链接或硬链接提供。Manager 核对四个 `.deb` 与两份 schema 的大小和摘要，并把
+结构化 schema 摘要与转换声明绑定。部署方在准备材料时只需提取 schema，无需执行包脚本。
+
+`target-artifacts` 和旧包证据会从同一代次及审阅声明中读取。首次校验未完成、任一文件变更或
+代次不匹配时，证据会保持未知或撤回。更换材料后须按新审阅内容重新启动 Manager。
+此检查核对已留存包材料。升级执行、依赖闭包、配置恢复检查点、管理路径和系统重启仍有各自的门禁。

@@ -6,13 +6,17 @@
   import { controller, type Model } from './model';
   import { has } from './policy';
   import { canObserveDiagnostics, diagnosticsRoute } from './diagnostics';
+  import { label, type Locale } from './preferences';
   import {
     capabilitiesRoute,
     componentName,
+    managementPlaneRoute,
     observationReason,
   } from './management-observation';
 
-  let { model, expert, desktop }: { model: Model; expert: boolean; desktop: boolean } = $props();
+  let { model, expert, desktop, locale }: { model: Model; expert: boolean; desktop: boolean; locale: Locale } = $props();
+  const managementPlane = $derived(model.path === managementPlaneRoute);
+  const t = (en: string, zh: string) => label(locale, en, zh);
   let password = $state('');
   let duration = $state<300 | 600 | 900>(300);
   let service = $state<ManagementServiceRestartCommand['service']>('web');
@@ -58,11 +62,13 @@
 
 <header class="page-heading">
   <div>
-    <p class="eyebrow">Operations</p>
-    <h1>System Health</h1>
-    <p>Inspect the management services and their observation sources.</p>
+    <p class="eyebrow">{managementPlane ? t('Administration', '系统管理') : t('Operations', '运维')}</p>
+    <h1>{managementPlane ? t('Management Plane', '管理平面') : t('System Health', '系统健康')}</h1>
+    <p>{managementPlane
+      ? t('Review management services, temporary Debug and service restart policy.', '查看管理服务、临时调试和服务重启策略。')
+      : t('Inspect the management services and their observation sources.', '检查管理服务及其观测来源。')}</p>
   </div>
-  <button onclick={() => controller.refresh()}>Refresh health</button>
+  <button onclick={() => controller.refresh()}>{t('Refresh health', '刷新健康状态')}</button>
 </header>
 <LoadNotice load={model.resource} />
 

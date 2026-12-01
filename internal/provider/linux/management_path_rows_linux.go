@@ -131,7 +131,27 @@ func decodeManagementPathRoute(data []byte, family byte, index int32) (lifecycle
 	if int32(binary.NativeEndian.Uint32(oif.data)) != index {
 		return route, false, false, nil
 	}
-	if data[2] != 0 || data[3] != 0 || data[5] != unix.RTPROT_STATIC || data[7] != unix.RTN_UNICAST {
+	if data[2] != 0 || data[3] != 0 {
+		return route, true, false, nil
+	}
+	var protocol lifecycle.PathRouteProtocol
+	var kind lifecycle.PathRouteKind
+	switch {
+	case data[5] == unix.RTPROT_STATIC && data[7] == unix.RTN_UNICAST:
+		protocol, kind = lifecycle.PathRouteStatic, lifecycle.PathRouteUnicast
+	case data[5] == unix.RTPROT_KERNEL && data[1] != 0:
+		protocol = lifecycle.PathRouteKernel
+		switch data[7] {
+		case unix.RTN_UNICAST:
+			kind = lifecycle.PathRouteUnicast
+		case unix.RTN_LOCAL:
+			kind = lifecycle.PathRouteLocal
+		case unix.RTN_BROADCAST:
+			kind = lifecycle.PathRouteBroadcast
+		default:
+			return route, true, false, nil
+		}
+	default:
 		return route, true, false, nil
 	}
 	for key := range attrs {
@@ -151,7 +171,7 @@ func decodeManagementPathRoute(data []byte, family byte, index int32) (lifecycle
 		}
 		table = number.Value
 	}
-	if table != uint32(lifecycle.PathTableMain) {
+	if table != unix.RT_TABLE_MAIN && (protocol != lifecycle.PathRouteKernel || table != unix.RT_TABLE_LOCAL) {
 		return route, true, false, nil
 	}
 	if value, present := attrs[unix.RTA_PREF]; present && (!value.scalar(1) || value.data[0] != 0) {
@@ -186,14 +206,6 @@ func decodeManagementPathRoute(data []byte, family byte, index int32) (lifecycle
 		source.IsValid() && !source.IsGlobalUnicast() || flags & ^lifecycle.PathRouteOnLink != 0 {
 		return route, true, false, nil
 	}
-	scope := lifecycle.PathScopeGlobal
-	switch {
-	case gateway.IsValid() && data[6] == unix.RT_SCOPE_UNIVERSE:
-	case !gateway.IsValid() && data[6] == unix.RT_SCOPE_LINK && flags == 0:
-		scope = lifecycle.PathScopeLink
-	default:
-		return route, true, false, nil
-	}
 	var mtu, mss lifecycle.PathNumber
 	if value, present := attrs[unix.RTA_METRICS]; present {
 		if value.flags != 0 && value.flags != unix.NLA_F_NESTED {
@@ -215,12 +227,38 @@ func decodeManagementPathRoute(data []byte, family byte, index int32) (lifecycle
 			return route, true, false, errManagementPathWire
 		}
 	}
+	scope, valid := managementPathRouteScope(protocol, gateway, flags, data[6])
+	if !valid || protocol == lifecycle.PathRouteKernel && (mtu.Present || mss.Present) {
+		return route, true, false, nil
+	}
 	return lifecycle.PathRoute{
 		Family: managementPathFamily(family), IfIndex: index, Destination: prefix,
-		Gateway: gateway, PreferredSource: source, Table: lifecycle.PathTableMain,
-		Protocol: lifecycle.PathRouteStatic, Kind: lifecycle.PathRouteUnicast, Scope: scope, Flags: flags,
+		Gateway: gateway, PreferredSource: source, Table: lifecycle.PathRouteTable(table),
+		Protocol: protocol, Kind: kind, Scope: scope, Flags: flags,
 		Priority: priority, MTU: mtu, MSS: mss, NextHops: 1, AttributesComplete: true,
 	}, true, true, nil
+}
+
+func managementPathRouteScope(protocol lifecycle.PathRouteProtocol, gateway netip.Addr, flags lifecycle.PathRouteFlags, scope byte) (lifecycle.PathScope, bool) {
+	if protocol == lifecycle.PathRouteStatic {
+		if gateway.IsValid() && scope == unix.RT_SCOPE_UNIVERSE {
+			return lifecycle.PathScopeGlobal, true
+		}
+		return lifecycle.PathScopeLink, !gateway.IsValid() && scope == unix.RT_SCOPE_LINK && flags == 0
+	}
+	if gateway.IsValid() || flags != 0 {
+		return "", false
+	}
+	switch scope {
+	case unix.RT_SCOPE_UNIVERSE:
+		return lifecycle.PathScopeGlobal, true
+	case unix.RT_SCOPE_LINK:
+		return lifecycle.PathScopeLink, true
+	case unix.RT_SCOPE_HOST:
+		return lifecycle.PathScopeHost, true
+	default:
+		return "", false
+	}
 }
 
 func managementPathFamily(family byte) lifecycle.PathFamily {

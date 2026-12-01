@@ -210,6 +210,29 @@ func validGeneratedPathRoute(r PathRoute, address PathAddress) bool {
 	return false
 }
 
+// AssociateKernelPathRoute correlates a supported kernel-protocol route with
+// exactly one observed address. The result is evidence of the row's shape and
+// address dependency. It does not establish who created either row.
+func AssociateKernelPathRoute(route PathRoute, addresses []PathAddress) (PathRoute, bool) {
+	if route.Protocol != PathRouteKernel || route.GeneratedFrom.IsValid() {
+		return PathRoute{}, false
+	}
+	for _, address := range addresses {
+		if address.IfIndex != route.IfIndex || !address.AttributesComplete ||
+			!validGeneratedPathRoute(route, address) {
+			continue
+		}
+		if route.GeneratedFrom.IsValid() {
+			return PathRoute{}, false
+		}
+		route.GeneratedFrom = address.Prefix
+	}
+	if !validPathRoute(KernelInterface{IfIndex: route.IfIndex}, route) {
+		return PathRoute{}, false
+	}
+	return route, true
+}
+
 type addressRouteCoverage struct{ local, connected, broadcast bool }
 
 func (x *addressRouteCoverage) observe(route PathRoute, address PathAddress) {

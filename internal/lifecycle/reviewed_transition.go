@@ -15,6 +15,12 @@ type ReviewedTransition struct {
 	plan   Declaration
 }
 
+// Binding returns the independently pinned before and target declaration for
+// a provider's local evidence checks.
+func (r *ReviewedTransition) Binding() (Declaration, Intent) {
+	return r.plan, r.intent
+}
+
 type reviewedTransitionDocument struct {
 	Format             string              `json:"format"`
 	ExpectedGeneration string              `json:"expected_generation_id"`
