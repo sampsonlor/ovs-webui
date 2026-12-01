@@ -2,8 +2,10 @@ import type {
   Accepted,
   Problem,
   RequestReceipt,
+  Role,
   Session,
   Token,
+  User,
 } from '../../clients/typescript/public-v1.generated';
 import {
   receiptMatches,
@@ -31,6 +33,24 @@ import {
   type IssuedToken,
   type TokenIssue,
 } from './token-actions.ts';
+import {
+  userChangeID,
+  userChangePath,
+  userCreatePath,
+  validCreateUser,
+  validUserStatus,
+  type LocalUserInput,
+} from './user-actions.ts';
+import {
+  canOperateRoles,
+  checkedRole,
+  roleAuthority,
+  roleCapabilityChange,
+  roleCommandPath,
+  roleMutation,
+  roleResultID,
+  type RoleDraft,
+} from './role-actions.ts';
 
 export class APIError extends Error {
   status: number;
@@ -93,6 +113,8 @@ export class API {
       !/^[0-9a-f-]{36}$/.test(p.request_epoch) ||
       !['workspace', 'management'].includes(p.request_domain) ||
       ((p.path === tokenIssuePath || tokenRevocationID(p.path)) && p.request_domain !== 'management') ||
+      ((p.path === userCreatePath || userChangeID(p.path)) && p.request_domain !== 'management') ||
+      (roleCommandPath(p.path) && p.request_domain !== 'management') ||
       (p.path === checkpointRestorePath &&
         (p.request_domain !== 'workspace' || !isManagementID(p.expected_candidate_id))) ||
       (p.path === interfaceCounterPath &&
@@ -144,6 +166,7 @@ export class API {
     review?: CandidateReview,
   ): Promise<T> {
     return this.withRequestLock(() => {
+      if (roleCommandPath(path)) throw new Error('ROLE_REVIEW_CHANGED');
       if (path !== checkpointRestorePath) return this.dispatch<T>(path, method, domain, body, revision);
       if (domain !== 'workspace' || !review || !isManagementID(review.id) ||
           !isManagementID(revision) || !review.stillCurrent())
@@ -182,6 +205,48 @@ export class API {
       if (!path || !stillCurrent() || !canRevokeToken(this.session, token) || tokenElevationRemaining(this.session) <= 0)
         throw new Error('TOKEN_REVIEW_CHANGED');
       return this.dispatch<Accepted>(path, 'POST', 'management', {});
+    });
+  }
+  createLocalUser(input: LocalUserInput, stillCurrent: () => boolean): Promise<Accepted> {
+    return this.withRequestLock(() => {
+      if (!stillCurrent() || !validCreateUser(input, this.session) || tokenElevationRemaining(this.session) <= 0)
+        throw new Error('USER_REVIEW_CHANGED');
+      return this.dispatch<Accepted>(userCreatePath, 'POST', 'management', input);
+    });
+  }
+  setUserDisabled(reviewed: User, disabled: boolean, stillCurrent: () => boolean): Promise<Accepted> {
+    return this.withRequestLock(() => {
+      const path = userChangePath(reviewed.id);
+      if (!path || !stillCurrent() || !validUserStatus(reviewed, disabled, this.session) ||
+          tokenElevationRemaining(this.session) <= 0) throw new Error('USER_REVIEW_CHANGED');
+      return this.dispatch<Accepted>(path, 'PATCH', 'management', {
+        disabled, role_ids: [...reviewed.role_ids],
+      }, reviewed.revision);
+    });
+  }
+  createManagedRole(input: RoleDraft, stillCurrent: () => boolean): Promise<Accepted> {
+    return this.submitRole(input, stillCurrent);
+  }
+  changeManagedRole(role: Role, input: RoleDraft, stillCurrent: () => boolean): Promise<Accepted> {
+    return this.submitRole(input, stillCurrent, role);
+  }
+  private submitRole(input: RoleDraft, stillCurrent: () => boolean, reviewed?: Role): Promise<Accepted> {
+    return this.withRequestLock(async () => {
+      const authority = roleAuthority(this.session);
+      const approved = () => !!authority && stillCurrent() && roleAuthority(this.session) === authority &&
+        tokenElevationRemaining(this.session) > 0;
+      const target = reviewed ? checkedRole(reviewed, reviewed.id) : null;
+      const plan = roleMutation(this.session, input, target ?? undefined);
+      if (!approved() || (reviewed && !target) || !plan) throw new Error('ROLE_REVIEW_CHANGED');
+      if (this.pending()) throw new Error('REQUEST_RECOVERY_REQUIRED');
+      if (target) {
+        const current = checkedRole(await this.read(plan.path), target.id);
+        if (!current || current.revision !== target.revision || current.name !== target.name)
+          throw new Error('ROLE_REVIEW_CHANGED');
+        const change = roleCapabilityChange(target, current);
+        if (change.added.length || change.removed.length || !approved()) throw new Error('ROLE_REVIEW_CHANGED');
+      }
+      return this.dispatch<Accepted>(plan.path, plan.method, 'management', plan.body, plan.revision);
     });
   }
   private forget(pending: Pending) {
@@ -272,6 +337,7 @@ export class API {
           data.request_domain !== domain ||
           data.request_epoch !== pending.request_epoch ||
           !uuid(data.job_id) ||
+          (roleCommandPath(path) && !isManagementID(data.job_id)) ||
           !this.resourceMatches(path, data.resource_ref, data.job_id) ||
           ((path === linkLACPPath || path === interfaceCounterPath) &&
             (accepted?.kind !== submitted?.kind ||
@@ -290,6 +356,16 @@ export class API {
   }
   async recover(): Promise<RequestReceipt> {
     return this.withRequestLock(() => this.recoverOriginal());
+  }
+  recoverManagedRole(reviewed: Pending, stillCurrent: () => boolean): Promise<RequestReceipt> {
+    return this.withRequestLock(() => {
+      const pending = this.pending();
+      if (!stillCurrent() || !canOperateRoles(this.session) || !pending || !roleCommandPath(pending.path) ||
+          pending.path !== reviewed.path || pending.principal_id !== reviewed.principal_id ||
+          pending.request_id !== reviewed.request_id || pending.request_domain !== reviewed.request_domain ||
+          pending.request_epoch !== reviewed.request_epoch) throw new Error('ROLE_REVIEW_CHANGED');
+      return this.recoverOriginal();
+    });
   }
   private async recoverOriginal(): Promise<RequestReceipt> {
     const pending = this.pending();
@@ -312,11 +388,16 @@ export class API {
           receipt.resource_ref,
           receipt.job_ref?.id,
         ) ||
+        (roleCommandPath(pending.path) && (
+          receipt.job_ref?.kind !== 'job' || !isManagementID(receipt.job_ref.id)
+        )) ||
         ((pending.path === linkLACPPath ||
           pending.path === interfaceCounterPath ||
           pending.path === capturePath ||
           pending.path === debugPath ||
           pending.path === restartPath ||
+          pending.path === userCreatePath ||
+          userChangeID(pending.path) ||
           tokenRevocationID(pending.path)) &&
           !this.referenceMatches('job', receipt.job_ref)) ||
         (pending.path === checkpointRestorePath && receipt.resource_ref?.id !== pending.expected_candidate_id) ||
@@ -358,6 +439,10 @@ export class API {
     if (path === capturePath) return this.referenceMatches('interface', value);
     const token = tokenRevocationID(path);
     if (token) return this.referenceMatches('token', value) && (value as { id: string }).id === token;
+    if (path === userCreatePath) return this.referenceMatches('user', value);
+    const user = userChangeID(path);
+    if (user) return this.referenceMatches('user', value) && (value as { id: string }).id === user;
+    if (roleCommandPath(path)) return !!roleResultID(path, value);
     const cancelled = captureCancellationID(path);
     if (cancelled)
       return (

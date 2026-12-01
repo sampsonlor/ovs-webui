@@ -208,10 +208,10 @@ G1 = Domain/unit/lint/static/fuzz；G2 = 公共 API/兼容与客户端契约；G
 | AD-03 | OVS Lifecycle `/admin/ovs-lifecycle` | 局部 | OVS-only package/service lifecycle provider | [#49](https://github.com/sampsonlor/ovs-webui/issues/49)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G3 G4 G5 G6 UX |
 | AD-04 | Backup & Restore `/admin/backup-restore` | 未实现 | dual-DB management backup and generation reconciliation | [#48](https://github.com/sampsonlor/ovs-webui/issues/48)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G4 G5 G6 UX |
 | AD-05 | Configuration Export / Import `/admin/configuration` | 未实现 | deterministic OVS export, Merge and Exact Restore | [#48](https://github.com/sampsonlor/ovs-webui/issues/48)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G3 G5 G6 UX |
-| AD-06 | Users & Roles `/admin/access/users` | 未实现 | mgrd principal/role/capability authority | [#20](https://github.com/sampsonlor/ovs-webui/issues/20)、[#34](https://github.com/sampsonlor/ovs-webui/issues/34)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G2 G6 UX |
+| AD-06 | Users & Roles `/admin/access/users` | 局部 | mgrd principal/role/capability authority | [#20](https://github.com/sampsonlor/ovs-webui/issues/20)、[#34](https://github.com/sampsonlor/ovs-webui/issues/34)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G2 G6 UX |
 | AD-07 | AAA `/admin/access/aaa` | 未实现 | Local/TACACS+ chain, test/confirm and SecretStore | [#27](https://github.com/sampsonlor/ovs-webui/issues/27)、[#34](https://github.com/sampsonlor/ovs-webui/issues/34)、[#35](https://github.com/sampsonlor/ovs-webui/issues/35)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G3 G5 G6 UX |
-| AD-08 | API Tokens `/admin/access/api-tokens` | 未实现 | scoped token create/revoke/expiry and one-time secret | [#28](https://github.com/sampsonlor/ovs-webui/issues/28)、[#34](https://github.com/sampsonlor/ovs-webui/issues/34)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G2 G6 UX |
-| AD-09 | TLS & Certificates `/admin/access/tls` | 未实现 | TLS candidate validate/activate and key partition | [#35](https://github.com/sampsonlor/ovs-webui/issues/35)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G4 G5 G6 UX |
+| AD-08 | API Tokens `/admin/access/api-tokens` | 正式桌面签发与撤销 | scoped token create/revoke/expiry and one-time secret | [#28](https://github.com/sampsonlor/ovs-webui/issues/28)、[#34](https://github.com/sampsonlor/ovs-webui/issues/34)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G2 G6 UX |
+| AD-09 | TLS & Certificates `/admin/access/tls` | 元数据清单 | TLS candidate validate/activate and key partition | [#35](https://github.com/sampsonlor/ovs-webui/issues/35)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G4 G5 G6 UX |
 | AD-10 | System Settings `/admin/settings` | 未实现 | web preferences vs mgrd retention/risk/resource policy | [#31](https://github.com/sampsonlor/ovs-webui/issues/31)、[#32](https://github.com/sampsonlor/ovs-webui/issues/32)、[#34](https://github.com/sampsonlor/ovs-webui/issues/34)、[#45](https://github.com/sampsonlor/ovs-webui/issues/45)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G2 G6 UX |
 | AD-11 | Management Plane `/admin/management-plane` | 局部 | self-health, audited expiring Debug and own-service actions | [#31](https://github.com/sampsonlor/ovs-webui/issues/31)、[#45](https://github.com/sampsonlor/ovs-webui/issues/45)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G4 G5 G6 UX |
 | AD-12 | About & Support `/admin/about` | 未实现 | build/platform/schema/license and versioned help metadata | [#50](https://github.com/sampsonlor/ovs-webui/issues/50)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54)、[#55](https://github.com/sampsonlor/ovs-webui/issues/55) | G2 G4 UX |
@@ -240,10 +240,13 @@ G1 = Domain/unit/lint/static/fuzz；G2 = 公共 API/兼容与客户端契约；G
 | OV-02、VI-01 | 搜索使用正式 `/api/v1/search`，展示授权分组、匹配资源、分页与来源缺口。一跳路径使用带资源类型和管理 ID 的 `/api/v1/topology`，显示原生 Bridge、Port、Interface 直接关联和当前 Interface 的来源观测。跨设备推断无产品入口。收藏和固定入口仍待交付。 |
 | SW-09–19、VI-02–08、OP-01–07、CH-05、AD-01、AD-03 | 已有正式组件分别覆盖原生交换功能、观测、运维证据、Checkpoint 和能力状态，依赖各功能单的实机验收。Bonds & LACP 清单使用正式分页 API，关联现有 Bond Port、Bridge 和成员 Interface。Flows 与 Groups & Meters 的独立入口复用有界只读快照，后者显式请求和显示配置元数据。Controllers 依赖独立证据，条件型本地 Flow 写入依赖 #53。AD-03 已展示 OVS 生命周期证据，执行入口依赖 #49。 |
 | AD-02、AD-04–05、AD-07 | 管理网络、管理数据库备份恢复和 AAA 缺正式交互页面。VLAN 配置传输已连接共享 Candidate，全量配置传输缺相应页面与正式接口闭环。 |
-| AD-06、AD-08–09 | 用户、角色、当前权限范围内的令牌、证书元数据可分页查看。直接地址同样依据当前会话权限，撤销授权后清除记录。令牌桌面操作使用重新认证和原请求回执核对，签发密钥仅在对应回执确认后单次显示。创建/编辑用户与角色及 TLS 验证、启动和确认继续验收。 |
+| AD-06 | 用户与角色列表按当前会话权限读取。桌面管理员重新认证后可创建本地账户，并在自身授权范围内分配现有角色。启用或停用其他账户须重新读取具体记录、核对原有角色并确认。角色定义可在当前授权范围内创建和编辑。更新使用已复核修订的 ETag，冲突时重新审阅。管理服务负责最后可用管理员保护和停用后的会话及令牌失效。连接中断后依当前凭证和原请求回执判断结果。已有账户的角色编辑和密码重置继续跟踪。 |
+| AD-08–09 | 当前权限范围内的令牌和证书元数据可分页查看。直接地址同样依据当前会话权限，撤销授权后清除记录。令牌桌面操作使用重新认证和原请求回执核对，签发密钥仅在对应回执确认后单次显示。TLS 验证、启动和确认继续验收。 |
 | AD-10–12 | Settings 按浏览器和账号保存语言、主题、详情级别，登录页和新增页面提供英中显示。管理服务级配置和全站本地化仍待补齐。Management Plane 复用 System Health 的授权、Debug 和服务重启门禁。About 从实际契约和运行接口读取版本、模式版本与就绪状态，构建、平台、许可证及版本化文档链接仍需对应的发布元数据。 |
 
 新增的客户端回归覆盖账号偏好隔离、列表授权撤销、搜索分组、拓扑实例与直接关系、批准路径与旧链接兼容。隔离 Go/OVS 浏览器用例 `approved-views.spec.ts` 覆盖管理员和 Reader、偏好重载、标准/专家、中文显示及移动端一跳视图。浏览器截图和对应的原生 CI 运行记录仍是 UX 验收证据。
+
+AD-06 对应 P1-SEC-01、P1-SEC-03 和 P1-SEC-04。客户端测试核对用户和角色的权限上限、精确身份、修订和原回执恢复。正式浏览器用例在隔离环境创建本地用户和角色，核对用户状态变更保留原角色、角色更新按审阅版本提交，以及移动端保持只读。凭证相关用例禁用截图、视频和网络追踪，验收以 amd64 和 arm64 的运行记录为准。
 
 Diff 保留可聚焦的横向滚动区域，窄屏上保持表头完整并允许较长对象名换行。Standard 使用可读字段名，
 Expert 保留原生名称和现有字段值。动态内容与异常场景仍按逐页验收记录。

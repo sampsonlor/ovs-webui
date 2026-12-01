@@ -5,7 +5,9 @@
     canReadSecurity, securityKind, securityQuery, securityTitle, securityURL, userAccessRoute,
   } from './administration';
   import { formatTime, label, type Locale } from './preferences';
+  import RoleActions from './RoleActions.svelte';
   import TokenActions from './TokenActions.svelte';
+  import UserActions from './UserActions.svelte';
 
   let { model, locale, expert }: { model: Model; locale: Locale; expert: boolean } = $props();
   const kind = $derived(securityKind(model.path, model.query));
@@ -59,6 +61,16 @@
   {#if kind === 'tokens' && model.sessionReady && canReadSecurity(model.session, 'tokens')}
     {#key (model.session?.principal_id ?? '') + model.query}
       <TokenActions {model} {locale} tokens={selected?.kind === 'tokens' ? selected.data.items : []} />
+    {/key}
+  {/if}
+  {#if kind === 'users' && model.sessionReady && canReadSecurity(model.session, 'users')}
+    {#key (model.session?.principal_id ?? '') + model.query}
+      <UserActions {model} {locale} users={selected?.kind === 'users' ? selected.data.items : []} />
+    {/key}
+  {/if}
+  {#if kind === 'roles' && model.sessionReady && canReadSecurity(model.session, 'roles')}
+    {#key (model.session?.principal_id ?? '') + model.query}
+      <RoleActions {model} {locale} roles={selected?.kind === 'roles' ? selected.data.items : []} />
     {/key}
   {/if}
 
