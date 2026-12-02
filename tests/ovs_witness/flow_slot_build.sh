@@ -19,7 +19,7 @@ archive="$out/upstream.tar.gz"
 proto_patch="$extension/flow-slot.patch"
 upstream='1a3fefbcd0b0f70ced621b92e286fef3dffaac09'
 archive_digest='64e2d425eb34cafc405b641ca6ecacf2453ee37b9aa50b4b17dfb88aa9e7a52e'
-patch_digest='f9f01e71faace7eb26c39630e8e35f4a6f23cd904bd9c2e2df068fbceab6c93c'
+patch_digest='08f8519d006752f1f30de25fe1a9d87e0f81844922fa6c02b668bbae170e2451'
 
 printf '%s  %s\n' "$patch_digest" "$proto_patch" | sha256sum --check --status
 curl --fail --location --retry 0 --max-time 90 \

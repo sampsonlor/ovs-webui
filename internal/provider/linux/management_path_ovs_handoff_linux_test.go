@@ -89,7 +89,7 @@ func TestNativeLinuxOVSManagementIPv4Handoff(t *testing.T) {
 	startHandoffDaemon(t, ctx, dir, "ovs-vswitchd", switchSocket, "unix:"+socket, "--unixctl="+switchSocket)
 	vsctl("add-br", handoffBridge, "--", "set", "Bridge", handoffBridge, "datapath_type=system", "fail_mode=standalone",
 		"--", "add-port", handoffBridge, handoffTarget, "--", "set", "Interface", handoffTarget, "type=internal",
-		"mac=02:51:04:09:00:01", "--", "set", "Port", handoffBridge, "external_ids:handoff-sentinel=preserve")
+		`mac="02:51:04:09:00:01"`, "--", "set", "Port", handoffBridge, "external_ids:handoff-sentinel=preserve")
 	// Keep routing proofs limited to the fixture's exact IPv4 path.
 	for _, name := range []string{handoffBridge, handoffTarget, handoffSource} {
 		bringUpHandoffLink(t, ctx, name)

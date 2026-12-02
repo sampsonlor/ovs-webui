@@ -48,7 +48,7 @@ diff --git a/lib/ovs-webui-witness.h b/lib/ovs-webui-witness.h
 diff --git a/ofproto/ofproto.c b/ofproto/ofproto.c
 --- a/ofproto/ofproto.c
 +++ b/ofproto/ofproto.c
-@@ -9539,3 +9539,67 @@
+@@ -9539,3 +9539,69 @@
          ? ofproto->ofproto_class->webui_snapshot(ofproto, s) : EOPNOTSUPP;
  }
  #endif
@@ -67,6 +67,8 @@ diff --git a/ofproto/ofproto.c b/ofproto/ofproto.c
 +    match_init_catchall(&target);
 +    match_set_dl_type(&target, htons(ETH_TYPE_IP));
 +    match_set_nw_dst(&target, htonl(WEBUI_FLOW_IPV4));
++    /* OpenFlow OXM decoding adds the Ethernet packet type prerequisite. */
++    match_set_default_packet_type(&target);
 +
 +    int error = EOPNOTSUPP;
 +    if (ovs_mutex_trylock(&ofproto_mutex)) {

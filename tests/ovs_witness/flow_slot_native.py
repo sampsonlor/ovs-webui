@@ -212,11 +212,13 @@ class Fixture:
         dump = self.ofctl("dump-flows")
         return sorted(line.strip() for line in dump.splitlines() if "actions=" in line)
 
-    def seed(self, ip, cookie, action):
+    def seed(self, ip, cookie, action, extra_field=""):
         # Test setup only. The switch, DB and target are confined to the fixture.
-        self.ofctl("add-flow",
-                   f"table=231,priority=400,ip,nw_dst={ip},cookie={cookie},actions={action}")
-        assert any(cookie in line and ip in line and "actions=" + action in line
+        match = f"table=231,priority=400,ip,nw_dst={ip}"
+        if extra_field:
+            match += "," + extra_field
+        self.ofctl("add-flow", f"{match},cookie={cookie},actions={action}")
+        assert any(cookie in line and ip in line and extra_field in line and "actions=" + action in line
                    for line in self.flows()), "Independent OpenFlow read does not see fixture rule"
 
     def unchanged(self, check, cases, name):
@@ -252,7 +254,9 @@ def qualification(f, mode, cases):
         assert [value[k] for k in ("bridge_uuid", "daemon_instance_id", "bridge_runtime_id",
                                   "ovsdb_root_uuid", "datapath_id")] == use
         assert value["nonce"] == nonce
-        assert value["selector"] == SELECTOR and value["state"] == state and value["rule"] == expected
+        assert value["selector"] == SELECTOR, f'Unexpected selector: {value["selector"]!r}'
+        assert value["state"] == state, f'Expected slot {state}, observed {value["state"]}'
+        assert value["rule"] == expected, f'Unexpected fixed rule projection: {value["rule"]!r}'
         assert re_ascii_integer(value["tables_version"])
         return int(value["tables_version"])
 
@@ -262,6 +266,8 @@ def qualification(f, mode, cases):
 
     f.seed("198.51.100.43", COOKIE, "drop")
     f.unchanged(lambda: observed("empty", None), cases, "exact_empty_with_nearby_drop")
+    f.seed("198.51.100.42", COOKIE, "drop", "nw_src=192.0.2.16")
+    f.unchanged(lambda: observed("empty", None), cases, "exact_empty_with_more_specific_drop")
     f.seed("198.51.100.42", COOKIE, "drop")
 
     def present_twice():
