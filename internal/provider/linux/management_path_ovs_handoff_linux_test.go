@@ -28,14 +28,15 @@ import (
 )
 
 const (
-	handoffEnabled = "OVS_CI_IPV4_HANDOFF"
-	handoffPeer    = "OVS_CI_IPV4_HANDOFF_PEER"
-	handoffSource  = "l3-src"
-	handoffTarget  = "l3-int"
-	handoffBridge  = "l3-br"
-	handoffRemote  = "l3-peer"
-	handoffIP      = "192.0.2.118"
-	handoffPeerIP  = "192.0.2.120"
+	handoffEnabled    = "OVS_CI_IPV4_HANDOFF"
+	handoffPeer       = "OVS_CI_IPV4_HANDOFF_PEER"
+	handoffSource     = "l3-src"
+	handoffTarget     = "l3-int"
+	handoffBridge     = "l3-br"
+	handoffRemote     = "l3-peer"
+	handoffIP         = "192.0.2.118"
+	handoffPeerIP     = "192.0.2.120"
+	handoffProbeCount = 5
 )
 
 type handoffL3 struct {
@@ -269,7 +270,7 @@ func TestNativeLinuxOVSManagementIPv4Handoff(t *testing.T) {
 		t.Fatal("interrupted worker recovery did not restore the exact baseline")
 	}
 	reachable(source)
-	peer.verify(t, 5)
+	peer.verify(t, handoffProbeCount)
 	t.Log("private kernel OVS IPv4 /32 cutover, exact restoration, foreign route hold, and post-attach recovery verified")
 }
 
@@ -500,10 +501,10 @@ func TestNativeLinuxOVSManagementIPv4HandoffPeer(t *testing.T) {
 	defer listener.Close()
 	address := listener.Addr().(*net.TCPAddr).AddrPort()
 	fmt.Println(netip.AddrPortFrom(address.Addr().Unmap(), address.Port()))
-	if !control.Scan() || control.Text() != "verify 4" {
-		t.Fatal("peer must verify the four exact phase probes")
+	if !control.Scan() || control.Text() != fmt.Sprintf("verify %d", handoffProbeCount) {
+		t.Fatal("peer must verify the exact phase probes")
 	}
-	for range 4 {
+	for range handoffProbeCount {
 		rehearsalMust(t, listener.SetDeadline(time.Now().Add(2*time.Second)))
 		connection, err := listener.AcceptTCP()
 		rehearsalMust(t, err)

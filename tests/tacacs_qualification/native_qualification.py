@@ -95,6 +95,25 @@ def quiet(argv, *, timeout, stage, cwd=None, env=None, capture=False):
     return result.stdout
 
 
+def build_pinned_daemon(source):
+    # Upstream's own test runner uses serial Make. Generated headers and
+    # directories have undeclared ordering dependencies in this source tree.
+    with tempfile.TemporaryFile() as transcript:
+        result = subprocess.run(["make", "-j1"], cwd=source, timeout=360, stdin=subprocess.DEVNULL,
+                                stdout=transcript, stderr=subprocess.STDOUT)
+        if result.returncode != 0:
+            # Capture bounded compiler/build diagnostics before creating any
+            # credentials, test configuration, or native authentication input.
+            length = transcript.tell()
+            transcript.seek(max(0, length - (16 << 10)))
+            tail = transcript.read().decode("utf-8", errors="replace").replace(str(source), "<source>")
+            diagnostics = [line.strip()[:220] for line in tail.splitlines()
+                           if any(marker in line for marker in ("error:", "Error ", "No rule to make target", "No such file"))]
+            for line in diagnostics[-8:]:
+                print("TACACS build: " + re.sub(r"[^ -~]", "?", line), file=sys.stderr)
+            raise RuntimeError("pinned upstream serial compilation failed")
+
+
 def build(work, archive):
     source = extract_reviewed_source(small_file(archive, 8 << 20), work)
     for tool in ("perl", "make", "cc", "pkg-config", "go"):
@@ -106,7 +125,7 @@ def build(work, archive):
     configs = list((source / "build").glob("Makefile.inc.*"))
     require(len(configs) == 1 and b"WITH_SSL=1\n" in small_file(configs[0], 64 << 10),
             "pinned upstream compilation lacks verified TLS support")
-    quiet(["make", "-j2"], cwd=source, timeout=360, stage="pinned upstream compilation failed")
+    build_pinned_daemon(source)
     executables = list((source / "build").glob("*/tac_plus-ng/tac_plus-ng"))
     require(len(executables) == 1 and executables[0].is_file() and not executables[0].is_symlink(), "unexpected upstream binary layout")
     daemon = executables[0]

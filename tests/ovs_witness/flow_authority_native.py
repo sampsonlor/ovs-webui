@@ -52,6 +52,28 @@ def management_read_peer(f):
         yield
 
 
+@contextmanager
+def configured_controller(f):
+    # The listener is in the already verified private namespace. The native
+    # daemon must connect to it after acknowledging the exact DB configuration.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.settimeout(5)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        target = "tcp:127.0.0.1:" + str(listener.getsockname()[1])
+        f.vsctl("set-controller", BRIDGE, target)
+        try:
+            assert f.vsctl("--no-wait", "get-controller", BRIDGE) == target
+            connection, address = listener.accept()
+            with connection:
+                assert address[0] == "127.0.0.1"
+                assert connection.getsockname() == listener.getsockname()
+                yield
+        finally:
+            f.vsctl("del-controller", BRIDGE)
+            assert f.vsctl("--no-wait", "get-controller", BRIDGE) == ""
+
+
 def context_sample(f, identities):
     nonce = secrets.token_hex(32)
     frame = f.control(CONTEXT, [*identities, nonce])
@@ -125,22 +147,15 @@ def exact_test(f, cases):
     identity = f.witness_identity()
     settled = sample_when(f, identity, **idle)
     assert settled["state"] == "empty"
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(1)
-        try:
-            target = "tcp:127.0.0.1:" + str(listener.getsockname()[1])
-            f.vsctl("set-controller", BRIDGE, target)
-            configured = sample_when(f, identity, controller_rows_present=True, services="2")
-            assert configured["state"] == "empty"
-            assert connection_epoch(configured) > connection_epoch(settled)
-            cases.append("controller_configuration_advances_connection_epoch")
-        finally:
-            f.vsctl("del-controller", BRIDGE)
+    with configured_controller(f):
+        # The shared native witness withholds the entire Bridge scope while
+        # an explicit controller is configured, even if that service is live.
+        assert context_sample(f, identity) is None
+        cases.append("native_controller_connected_context_unavailable")
     removed = sample_when(f, identity, **idle)
     assert removed["state"] == "empty"
-    assert connection_epoch(removed) > connection_epoch(configured)
-    cases.append("controller_removal_advances_epoch_after_equal_idle_state")
+    assert connection_epoch(removed) > connection_epoch(settled)
+    cases.append("controller_removed_same_idle_image_new_connection_epoch")
 
     f.restart_switch(f.bridge_uuid)
     assert context_sample(f, identity) is None, "Old daemon/runtime identities were accepted"

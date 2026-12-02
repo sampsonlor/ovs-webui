@@ -12,7 +12,8 @@ import socket
 import subprocess
 import tempfile
 
-from flow_authority_native import EXACT_IDENTITIES, context_sample, management_read_peer, sample_when
+from flow_authority_native import EXACT_IDENTITIES, configured_controller, connection_epoch, context_sample
+from flow_authority_native import management_read_peer, sample_when
 from flow_slot_native import BRIDGE, COOKIE, RULE, SELECTOR, TOOLS, WRONG_COOKIE, WRONG_UUID, Fixture
 from flow_slot_native import require_fixture, sha
 
@@ -170,19 +171,16 @@ def exercise(f, cases, mode):
     f.restart_switch(f.bridge_uuid)
     identity = f.witness_identity()
     empty = snapshot(f, identity)
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen(1)
-        try:
-            f.vsctl("set-controller", BRIDGE, "tcp:127.0.0.1:" + str(listener.getsockname()[1]))
-            controlled = sample_when(f, identity, controller_rows_present=True, services="2")
-            refuse(f, params_for(controlled))
-        finally:
-            f.vsctl("del-controller", BRIDGE)
+    assert empty["state"] == "empty"
+    with configured_controller(f):
+        assert context_sample(f, identity) is None
+        refuse(f, params_for(empty), expected="FLOW_SOURCE_UNAVAILABLE")
     detached = snapshot(f, identity)
+    assert detached["state"] == "empty"
+    assert connection_epoch(detached) > connection_epoch(empty)
     refuse(f, params_for(empty))
     assert observed_result(empty, detached) == "recovery-required"
-    cases.append("configured_controller_and_controller_aba_refuse_cas")
+    cases.append("native_controller_withholds_cas_and_retired_scope_refuses_old_epoch")
 
     f.vsctl("--", "--id=@cap", "create", "Flow_Table", "flow_limit=1",
             "overflow_policy=evict", "--", "set", "Bridge", BRIDGE, "flow_tables:231=@cap")
