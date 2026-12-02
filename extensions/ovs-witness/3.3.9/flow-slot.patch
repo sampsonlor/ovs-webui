@@ -1,0 +1,286 @@
+diff --git a/configure.ac b/configure.ac
+--- a/configure.ac
++++ b/configure.ac
+@@ -106,6 +106,18 @@
+         [AC_MSG_ERROR([OVS WebUI witness requires OpenSSL SHA-256])])
+   AC_DEFINE([ENABLE_OVS_WEBUI_WITNESS], [1],
+             [Build the optional read-only OVS WebUI witness])
++])
++AC_ARG_ENABLE([ovs-webui-flow-witness],
++  [AS_HELP_STRING([--enable-ovs-webui-flow-witness],
++                  [build lab read-only OpenFlow slot witness (default: no)])],
++  [], [enable_ovs_webui_flow_witness=no])
++AS_CASE([$enable_ovs_webui_flow_witness], [yes|no], [],
++        [AC_MSG_ERROR([invalid ovs-webui-flow-witness option])])
++AS_IF([test "$enable_ovs_webui_flow_witness" = yes], [
++  AS_IF([test "$enable_ovs_webui_witness" != yes],
++        [AC_MSG_ERROR([OpenFlow slot witness requires ovs-webui-witness])])
++  AC_DEFINE([ENABLE_OVS_WEBUI_FLOW_WITNESS], [1],
++            [Build the optional lab OpenFlow slot witness])
+ ])
+ OVS_CHECK_LIBCAPNG
+ OVS_CHECK_LOGDIR
+diff --git a/lib/ovs-webui-witness.h b/lib/ovs-webui-witness.h
+--- a/lib/ovs-webui-witness.h
++++ b/lib/ovs-webui-witness.h
+@@ -32,6 +32,21 @@
+ void rstp_webui_snapshot(const struct rstp *, struct webui_local *);
+ int ofproto_webui_snapshot(struct ofproto *, struct webui_native *);
+
++#ifdef ENABLE_OVS_WEBUI_FLOW_WITNESS
++/* Exactly one synthetic slot. None of these values come from the caller. */
++#define WEBUI_FLOW_TABLE 231
++#define WEBUI_FLOW_PRIORITY 400
++#define WEBUI_FLOW_IPV4 UINT32_C(0xc633642a)
++#define WEBUI_FLOW_COOKIE UINT64_C(0x4f56535745420035)
++
++struct webui_flow_slot {
++    uint64_t tables_version;
++    bool drop_present;
++};
++int ofproto_webui_flow_slot(struct ofproto *, const struct uuid *,
++                           uint64_t datapath_id, struct webui_flow_slot *);
++#endif
++
+ struct webui_bridge {
+     bool valid, setter_error;
+     const char *failure;
+diff --git a/ofproto/ofproto.c b/ofproto/ofproto.c
+--- a/ofproto/ofproto.c
++++ b/ofproto/ofproto.c
+@@ -9539,3 +9539,67 @@
+         ? ofproto->ofproto_class->webui_snapshot(ofproto, s) : EOPNOTSUPP;
+ }
+ #endif
++
++#ifdef ENABLE_OVS_WEBUI_FLOW_WITNESS
++/* The synchronous main-loop caller owns the live bridge reference and is in
++ * an RCU active interval. The exact lookup, visibility and rule value are a
++ * single point-in-time observation with respect to flow table updates. */
++int
++ofproto_webui_flow_slot(struct ofproto *ofproto,
++                       const struct uuid *expected_instance,
++                       uint64_t expected_dpid, struct webui_flow_slot *out)
++    OVS_EXCLUDED(ofproto_mutex)
++{
++    struct match target;
++    match_init_catchall(&target);
++    match_set_dl_type(&target, htons(ETH_TYPE_IP));
++    match_set_nw_dst(&target, htonl(WEBUI_FLOW_IPV4));
++
++    int error = EOPNOTSUPP;
++    if (ovs_mutex_trylock(&ofproto_mutex)) {
++        return EBUSY;
++    }
++    if (!ofproto->connmgr || !ofproto->tables ||
++        !uuid_equals(expected_instance, &ofproto->webui_instance) ||
++        !expected_dpid || expected_dpid != ofproto->datapath_id ||
++        WEBUI_FLOW_TABLE >= ofproto->n_tables) {
++        goto out;
++    }
++    const struct oftable *table = &ofproto->tables[WEBUI_FLOW_TABLE];
++    if (table->flags & (OFTABLE_HIDDEN | OFTABLE_READONLY)) {
++        goto out;
++    }
++    ovs_version_t version = ofproto->tables_version;
++    if (version >= OVS_VERSION_MAX) {
++        goto out;
++    }
++    struct rule *rule = rule_from_cls_rule(classifier_find_match_exactly(
++        &table->cls, &target, WEBUI_FLOW_PRIORITY, version));
++    if (rule) {
++        if (rule->state != RULE_INSERTED || rule->table_id != WEBUI_FLOW_TABLE ||
++            ntohll(rule->flow_cookie) != WEBUI_FLOW_COOKIE) {
++            goto out;
++        }
++        if (ovs_mutex_trylock(&rule->mutex)) {
++            error = EBUSY;
++            goto out;
++        }
++        bool typed_drop = !rule->hard_timeout && !rule->idle_timeout &&
++                          !rule->importance && !rule->flags &&
++                          !rule_get_actions(rule)->ofpacts_len;
++        ovs_mutex_unlock(&rule->mutex);
++        if (!typed_drop) {
++            goto out;
++        }
++    }
++    *out = (struct webui_flow_slot) {
++        .tables_version = version,
++        .drop_present = rule != NULL,
++    };
++    error = 0;
++
++out:
++    ovs_mutex_unlock(&ofproto_mutex);
++    return error;
++}
++#endif
+diff --git a/vswitchd/bridge.c b/vswitchd/bridge.c
+--- a/vswitchd/bridge.c
++++ b/vswitchd/bridge.c
+@@ -301,6 +301,9 @@
+ static void webui_show(struct unixctl_conn *, int, const char *[], void *);
+ static void webui_fdb_sample(struct unixctl_conn *, int, const char *[], void *);
+ static struct uuid webui_daemon_instance;
++#ifdef ENABLE_OVS_WEBUI_FLOW_WITNESS
++static void webui_flow_register(void);
++#endif
+ static int
+ webui_check(struct bridge *br, int error)
+ {
+@@ -541,6 +544,9 @@
+     uuid_generate(&webui_daemon_instance);
+     unixctl_command_register("ovs-webui/stp-witness-v1", "bridge-uuid nonce", 2, 2,
+                              webui_show, NULL);
++#ifdef ENABLE_OVS_WEBUI_FLOW_WITNESS
++    webui_flow_register();
++#endif
+     unixctl_command_register("ovs-webui/fdb-sample-v1", "bridge-uuid bridge-name",
+                              2, 2, webui_fdb_sample, NULL);
+ #endif
+@@ -5360,4 +5366,7 @@
+ #ifdef ENABLE_OVS_WEBUI_WITNESS
+ #include "vswitchd/ovs-webui-witness.inc"
+ #include "vswitchd/ovs-webui-fdb-sample.inc"
++#ifdef ENABLE_OVS_WEBUI_FLOW_WITNESS
++#include "vswitchd/ovs-webui-flow-slot.inc"
+ #endif
++#endif
+diff --git a/vswitchd/ovs-webui-flow-slot.inc b/vswitchd/ovs-webui-flow-slot.inc
+new file mode 100644
+--- /dev/null
++++ b/vswitchd/ovs-webui-flow-slot.inc
+@@ -0,0 +1,132 @@
++/* SPDX-License-Identifier: Apache-2.0
++ * Included from bridge.c, after the existing main-loop IDL witness.
++ * Lab-only point-in-time evidence. No OpenFlow or OVSDB configuration writes.
++ */
++
++static struct uuid webui_flow_bridge_uuid;
++
++static bool
++webui_flow_uuid(const char *text, struct uuid *out)
++{
++    char canonical[UUID_LEN + 1];
++    if (!text || strlen(text) != UUID_LEN ||
++        !uuid_from_string(out, text) || uuid_is_zero(out)) {
++        return false;
++    }
++    snprintf(canonical, sizeof canonical, UUID_FMT, UUID_ARGS(out));
++    return !strcmp(text, canonical);
++}
++
++static void
++webui_flow_show(struct unixctl_conn *conn, int argc OVS_UNUSED,
++                const char *argv[], void *aux OVS_UNUSED)
++{
++    struct uuid bridge_uuid, daemon_uuid, runtime_uuid, root_uuid;
++    if (!webui_flow_uuid(argv[1], &bridge_uuid) ||
++        !webui_flow_uuid(argv[2], &daemon_uuid) ||
++        !webui_flow_uuid(argv[3], &runtime_uuid) ||
++        !webui_flow_uuid(argv[4], &root_uuid) ||
++        strlen(argv[5]) != 16 || strspn(argv[5], "0123456789abcdef") != 16 ||
++        strlen(argv[6]) != 64 || strspn(argv[6], "0123456789abcdef") != 64) {
++        unixctl_command_reply_error(conn, "INVALID_FLOW_WITNESS_ARGUMENT");
++        return;
++    }
++    if (!uuid_equals(&bridge_uuid, &webui_flow_bridge_uuid) ||
++        !uuid_equals(&daemon_uuid, &webui_daemon_instance) ||
++        hmap_count(&all_bridges) > 128) {
++        unixctl_command_reply_error(conn, "FLOW_SOURCE_UNAVAILABLE");
++        return;
++    }
++
++    struct bridge *br = NULL, *candidate;
++    HMAP_FOR_EACH (candidate, node, &all_bridges) {
++        if (candidate->cfg &&
++            uuid_equals(&candidate->cfg->header_.uuid, &bridge_uuid)) {
++            if (br) {
++                unixctl_command_reply_error(conn, "FLOW_SOURCE_UNAVAILABLE");
++                return;
++            }
++            br = candidate;
++        }
++    }
++    const struct ovsrec_open_vswitch *root = ovsrec_open_vswitch_first(idl);
++    uint64_t authority = ovsdb_idl_webui_epoch(idl);
++    char digest[65];
++    if (!br || !br->ofproto || strcmp(br->type, "system") || !root ||
++        !ovsdb_idl_is_connected(idl) || ovsdb_idl_is_lock_contended(idl) ||
++        !ovsdb_idl_has_lock(idl) || authority == UINT64_MAX ||
++        webui_configuration_epoch == UINT64_MAX ||
++        webui_binding_epoch == UINT64_MAX || !br->webui.valid ||
++        br->webui.setter_error || br->webui.failure ||
++        !uuid_equals(&bridge_uuid, &br->webui.configured_uuid) ||
++        !uuid_equals(&runtime_uuid, &br->webui.runtime_instance) ||
++        !uuid_equals(&root_uuid, &root->header_.uuid) ||
++        !uuid_equals(&root_uuid, &br->webui.root) ||
++        br->webui.authority_epoch != authority ||
++        br->webui.seqno != ovsdb_idl_get_seqno(idl) ||
++        br->webui.next_cfg != root->next_cfg || root->cur_cfg != root->next_cfg ||
++        !webui_digest(br, root, digest) || strcmp(digest, br->webui.digest)) {
++        unixctl_command_reply_error(conn, "FLOW_SOURCE_UNAVAILABLE");
++        return;
++    }
++
++    /* Datapath ID configuration also runs on this main thread. The slot
++     * helper compares it again under ofproto_mutex along with runtime ID. */
++    uint64_t datapath_id = ofproto_get_datapath_id(br->ofproto);
++    char canonical_dpid[17];
++    snprintf(canonical_dpid, sizeof canonical_dpid, "%016"PRIx64, datapath_id);
++    struct webui_flow_slot sample;
++    if (!datapath_id || strcmp(argv[5], canonical_dpid) ||
++        ofproto_webui_flow_slot(br->ofproto, &runtime_uuid,
++                               datapath_id, &sample)) {
++        unixctl_command_reply_error(conn, "FLOW_SOURCE_UNAVAILABLE");
++        return;
++    }
++
++    struct json *reply = json_object_create();
++    struct json *selector = json_object_create();
++    json_object_put_string(reply, "schema_version", "ovs-webui.flow-slot.v1");
++    json_object_put_string(reply, "nonce", argv[6]);
++    webui_uuid(reply, "daemon_instance_id", &webui_daemon_instance);
++    webui_uuid(reply, "ovsdb_root_uuid", &br->webui.root);
++    webui_uuid(reply, "bridge_uuid", &br->webui.configured_uuid);
++    webui_uuid(reply, "bridge_runtime_id", &br->webui.runtime_instance);
++    json_object_put_string(reply, "datapath_id", canonical_dpid);
++    webui_number(reply, "binding_epoch", br->webui.binding_epoch);
++    webui_number(reply, "configuration_epoch", br->webui.configuration_epoch);
++    webui_number(reply, "idl_authority_epoch", authority);
++    webui_number(reply, "tables_version", sample.tables_version);
++    json_object_put_string(reply, "state", sample.drop_present ? "present" : "empty");
++    json_object_put(reply, "selector", selector);
++    json_object_put(selector, "table", json_integer_create(WEBUI_FLOW_TABLE));
++    json_object_put(selector, "priority",
++                    json_integer_create(WEBUI_FLOW_PRIORITY));
++    json_object_put_string(selector, "ipv4_destination", "198.51.100.42/32");
++    struct json *rule = sample.drop_present
++        ? json_object_create() : json_null_create();
++    json_object_put(reply, "rule", rule);
++    if (sample.drop_present) {
++        json_object_put_format(rule, "cookie", "0x%016"PRIx64, WEBUI_FLOW_COOKIE);
++        json_object_put_string(rule, "action", "drop");
++        json_object_put(rule, "hard_timeout", json_integer_create(0));
++        json_object_put(rule, "idle_timeout", json_integer_create(0));
++        json_object_put(rule, "flags", json_integer_create(0));
++        json_object_put(rule, "importance", json_integer_create(0));
++    }
++    char *text = json_to_string(reply, JSSF_SORT);
++    unixctl_command_reply(conn, text);
++    free(text);
++    json_destroy(reply);
++}
++
++static void
++webui_flow_register(void)
++{
++    const char *allowed = getenv("OVS_WEBUI_FLOW_WITNESS_BRIDGE_UUID");
++    if (webui_flow_uuid(allowed, &webui_flow_bridge_uuid)) {
++        unixctl_command_register(
++            "ovs-webui/flow-slot-v1",
++            "bridge-uuid daemon-uuid runtime-uuid ovsdb-root-uuid datapath-id nonce",
++            6, 6, webui_flow_show, NULL);
++    }
++}
