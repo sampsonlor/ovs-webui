@@ -1,0 +1,59 @@
+diff --git a/vswitchd/bridge.c b/vswitchd/bridge.c
+--- a/vswitchd/bridge.c
++++ b/vswitchd/bridge.c
+@@ -21,6 +21,10 @@
+ #include <errno.h>
+ #include <inttypes.h>
+ #include <stdlib.h>
++#if defined(ENABLE_OVS_WEBUI_LAB_FLOW_CAS) && defined(__linux__)
++#include <sys/stat.h>
++#include <unistd.h>
++#endif
+
+ #include "async-append.h"
+ #include "bfd.h"
+diff --git a/vswitchd/ovs-webui-flow-slot.inc b/vswitchd/ovs-webui-flow-slot.inc
+--- a/vswitchd/ovs-webui-flow-slot.inc
++++ b/vswitchd/ovs-webui-flow-slot.inc
+@@ -20,6 +20,21 @@
+
+ #ifdef ENABLE_OVS_WEBUI_LAB_FLOW_CAS
+ static bool webui_flow_cas_probe;
++
++static bool
++webui_flow_cas_private_namespace(void)
++{
++#ifdef __linux__
++    struct stat self;
++    struct stat init;
++    return !geteuid() &&
++           !stat("/proc/self/ns/net", &self) &&
++           !stat("/proc/1/ns/net", &init) &&
++           (self.st_dev != init.st_dev || self.st_ino != init.st_ino);
++#else
++    return false;
++#endif
++}
+
+ static bool
+ webui_flow_uint64(const char *text, uint64_t *out)
+@@ -50,7 +65,8 @@
+         unixctl_command_reply_error(conn, "INVALID_LAB_FLOW_CAS_ARGUMENT");
+         return;
+     }
+-    if (br->cfg->n_controller || binding != br->webui.binding_epoch ||
++    if (hmap_count(&all_bridges) != 1 || strcmp(br->name, "br-flow-slot") ||
++        br->cfg->n_controller || binding != br->webui.binding_epoch ||
+         configuration != br->webui.configuration_epoch || idl_epoch != authority) {
+         unixctl_command_reply_error(conn, "LAB_FLOW_CAS_REFUSED");
+         return;
+@@ -221,7 +237,8 @@
+                 6, 6, webui_flow_show, &webui_flow_context_probe);
+ #ifdef ENABLE_OVS_WEBUI_LAB_FLOW_CAS
+             const char *cas = getenv("OVS_WEBUI_LAB_FLOW_CAS");
+-            if (cas && !strcmp(cas, "1")) {
++            if (cas && !strcmp(cas, "1") &&
++                webui_flow_cas_private_namespace()) {
+                 unixctl_command_register(
+                     "ovs-webui/lab-flow-cas-v1",
+                     "bridge-uuid daemon-uuid runtime-uuid ovsdb-root-uuid "

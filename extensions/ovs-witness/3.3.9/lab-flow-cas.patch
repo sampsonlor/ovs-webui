@@ -1,0 +1,327 @@
+diff --git a/lib/ovs-webui-witness.h b/lib/ovs-webui-witness.h
+--- a/lib/ovs-webui-witness.h
++++ b/lib/ovs-webui-witness.h
+@@ -48,6 +48,17 @@
+ };
+ int ofproto_webui_flow_slot(struct ofproto *, const struct uuid *,
+                            uint64_t datapath_id, struct webui_flow_slot *);
++
++#ifdef ENABLE_OVS_WEBUI_LAB_FLOW_CAS
++enum webui_lab_flow_result {
++    WEBUI_LAB_FLOW_REFUSED,
++    WEBUI_LAB_FLOW_COMMIT_ACK,
++    WEBUI_LAB_FLOW_OUTCOME_UNKNOWN
++};
++enum webui_lab_flow_result ofproto_webui_lab_flow_cas(
++    struct ofproto *, const struct uuid *, uint64_t datapath_id,
++    uint64_t tables_version, uint64_t connection_epoch, bool expected_present);
++#endif
+ #endif
+
+ struct webui_bridge {
+diff --git a/ofproto/ofproto.c b/ofproto/ofproto.c
+--- a/ofproto/ofproto.c
++++ b/ofproto/ofproto.c
+@@ -9541,57 +9541,55 @@
+ #endif
+
+ #ifdef ENABLE_OVS_WEBUI_FLOW_WITNESS
++static void
++webui_flow_match(struct match *target)
++{
++    match_init_catchall(target);
++    match_set_dl_type(target, htons(ETH_TYPE_IP));
++    match_set_nw_dst(target, htonl(WEBUI_FLOW_IPV4));
++    /* OpenFlow OXM decoding adds the Ethernet packet type prerequisite. */
++    match_set_default_packet_type(target);
++}
++
+ /* The synchronous main-loop caller owns the live bridge reference and is in
+- * an RCU active interval. The exact lookup, visibility and rule value are a
+- * single point-in-time observation with respect to flow table updates. */
+-int
+-ofproto_webui_flow_slot(struct ofproto *ofproto,
++ * an RCU active interval. */
++static int
++webui_flow_slot_locked(struct ofproto *ofproto,
+                        const struct uuid *expected_instance,
+-                       uint64_t expected_dpid, struct webui_flow_slot *out)
+-    OVS_EXCLUDED(ofproto_mutex)
+-{
+-    struct match target;
+-    match_init_catchall(&target);
+-    match_set_dl_type(&target, htons(ETH_TYPE_IP));
+-    match_set_nw_dst(&target, htonl(WEBUI_FLOW_IPV4));
+-    /* OpenFlow OXM decoding adds the Ethernet packet type prerequisite. */
+-    match_set_default_packet_type(&target);
+-
+-    int error = EOPNOTSUPP;
+-    if (ovs_mutex_trylock(&ofproto_mutex)) {
+-        return EBUSY;
+-    }
++                       uint64_t expected_dpid, const struct match *target,
++                       struct webui_flow_slot *out)
++    OVS_REQUIRES(ofproto_mutex)
++{
+     if (!ofproto->connmgr || !ofproto->tables ||
+         !uuid_equals(expected_instance, &ofproto->webui_instance) ||
+         !expected_dpid || expected_dpid != ofproto->datapath_id ||
+         WEBUI_FLOW_TABLE >= ofproto->n_tables) {
+-        goto out;
++        return EOPNOTSUPP;
+     }
+     const struct oftable *table = &ofproto->tables[WEBUI_FLOW_TABLE];
+     if (table->flags & (OFTABLE_HIDDEN | OFTABLE_READONLY)) {
+-        goto out;
++        return EOPNOTSUPP;
+     }
+     ovs_version_t version = ofproto->tables_version;
+     if (version >= OVS_VERSION_MAX) {
+-        goto out;
++        return EOPNOTSUPP;
+     }
+     struct rule *rule = rule_from_cls_rule(classifier_find_match_exactly(
+-        &table->cls, &target, WEBUI_FLOW_PRIORITY, version));
++        &table->cls, target, WEBUI_FLOW_PRIORITY, version));
+     if (rule) {
+         if (rule->state != RULE_INSERTED || rule->table_id != WEBUI_FLOW_TABLE ||
+             ntohll(rule->flow_cookie) != WEBUI_FLOW_COOKIE) {
+-            goto out;
++            return EOPNOTSUPP;
+         }
+         if (ovs_mutex_trylock(&rule->mutex)) {
+-            error = EBUSY;
+-            goto out;
++            return EBUSY;
+         }
+         bool typed_drop = !rule->hard_timeout && !rule->idle_timeout &&
+                           !rule->importance && !rule->flags &&
+                           !rule_get_actions(rule)->ofpacts_len;
+         ovs_mutex_unlock(&rule->mutex);
+         if (!typed_drop) {
+-            goto out;
++            return EOPNOTSUPP;
+         }
+     }
+     *out = (struct webui_flow_slot) {
+@@ -9600,10 +9598,102 @@
+     };
+     connmgr_webui_flow_context(ofproto->connmgr, &out->connection_epoch,
+                              &out->connections_present, &out->service_count);
+-    error = 0;
+-
+-out:
++    return 0;
++}
++
++int
++ofproto_webui_flow_slot(struct ofproto *ofproto,
++                       const struct uuid *expected_instance,
++                       uint64_t expected_dpid, struct webui_flow_slot *out)
++    OVS_EXCLUDED(ofproto_mutex)
++{
++    struct match target;
++    webui_flow_match(&target);
++    if (ovs_mutex_trylock(&ofproto_mutex)) {
++        return EBUSY;
++    }
++    int error = webui_flow_slot_locked(ofproto, expected_instance, expected_dpid,
++                                      &target, out);
+     ovs_mutex_unlock(&ofproto_mutex);
+     return error;
+ }
++
++#ifdef ENABLE_OVS_WEBUI_LAB_FLOW_CAS
++/* Fixed lab transition. The fixture provides startup authority and the
++ * live main-loop caller binds the database and bridge epochs. */
++enum webui_lab_flow_result
++ofproto_webui_lab_flow_cas(struct ofproto *ofproto,
++                          const struct uuid *expected_instance,
++                          uint64_t expected_dpid, uint64_t expected_tables,
++                          uint64_t expected_connection, bool expected_present)
++    OVS_EXCLUDED(ofproto_mutex)
++{
++    struct match target;
++    struct ofputil_flow_mod fm;
++    struct ofproto_flow_mod ofm;
++    enum webui_lab_flow_result result = WEBUI_LAB_FLOW_REFUSED;
++
++    webui_flow_match(&target);
++    flow_mod_init(&fm, &target, WEBUI_FLOW_PRIORITY, NULL, 0,
++                  expected_present ? OFPFC_DELETE_STRICT : OFPFC_ADD);
++    fm.table_id = WEBUI_FLOW_TABLE;
++    if (expected_present) {
++        fm.cookie = htonll(WEBUI_FLOW_COOKIE);
++        fm.cookie_mask = htonll(UINT64_MAX);
++    } else {
++        fm.new_cookie = htonll(WEBUI_FLOW_COOKIE);
++    }
++
++    if (ofproto_flow_mod_init(ofproto, &ofm, &fm, NULL)) {
++        goto out_match;
++    }
++    if (ovs_mutex_trylock(&ofproto_mutex)) {
++        goto out_prepared;
++    }
++
++    struct webui_flow_slot sample;
++    if (webui_flow_slot_locked(ofproto, expected_instance, expected_dpid,
++                               &target, &sample) ||
++        sample.tables_version != expected_tables ||
++        sample.tables_version >= OVS_VERSION_MAX - 1 ||
++        sample.connection_epoch != expected_connection ||
++        sample.connection_epoch == UINT64_MAX || sample.connections_present ||
++        sample.service_count != 1 || sample.drop_present != expected_present) {
++        goto out_refused;
++    }
++
++    const struct oftable *table = &ofproto->tables[WEBUI_FLOW_TABLE];
++    const struct cls_rule *current = classifier_find_match_exactly(
++        &table->cls, &target, WEBUI_FLOW_PRIORITY, sample.tables_version);
++    ofm.version = sample.tables_version + 1;
++    if ((!expected_present && table->n_flows >= table->max_flows) ||
++        current != classifier_find_match_exactly(
++            &table->cls, &target, WEBUI_FLOW_PRIORITY, ofm.version) ||
++        current != classifier_find_match_exactly(
++            &table->cls, &target, WEBUI_FLOW_PRIORITY, OVS_VERSION_MAX)) {
++        goto out_refused;
++    }
++
++    /* Follow handle_flow_mod__ under the same lock. start consumes ofm's
++     * preparation. A failure from here on requires an independent read. */
++    result = WEBUI_LAB_FLOW_OUTCOME_UNKNOWN;
++    if (!ofproto_flow_mod_start(ofproto, &ofm)) {
++        ofproto_bump_tables_version(ofproto);
++        if (!ofproto_flow_mod_finish(ofproto, &ofm, NULL)) {
++            result = WEBUI_LAB_FLOW_COMMIT_ACK;
++        }
++        ofmonitor_flush(ofproto->connmgr);
++    }
++    ovs_mutex_unlock(&ofproto_mutex);
++    goto out_match;
++
++out_refused:
++    ovs_mutex_unlock(&ofproto_mutex);
++out_prepared:
++    ofproto_flow_mod_uninit(&ofm);
++out_match:
++    minimatch_destroy(&fm.match);
++    return result;
++}
+ #endif
++#endif
+diff --git a/vswitchd/ovs-webui-flow-slot.inc b/vswitchd/ovs-webui-flow-slot.inc
+--- a/vswitchd/ovs-webui-flow-slot.inc
++++ b/vswitchd/ovs-webui-flow-slot.inc
+@@ -1,6 +1,6 @@
+ /* SPDX-License-Identifier: Apache-2.0
+  * Included from bridge.c, after the existing main-loop IDL witness.
+- * Lab-only point-in-time evidence. No OpenFlow or OVSDB configuration writes.
++ * Lab-only point-in-time evidence and an optional isolated CAS fixture.
+  */
+
+ static struct uuid webui_flow_bridge_uuid;
+@@ -17,6 +17,64 @@
+     snprintf(canonical, sizeof canonical, UUID_FMT, UUID_ARGS(out));
+     return !strcmp(text, canonical);
+ }
++
++#ifdef ENABLE_OVS_WEBUI_LAB_FLOW_CAS
++static bool webui_flow_cas_probe;
++
++static bool
++webui_flow_uint64(const char *text, uint64_t *out)
++{
++    unsigned long long value;
++    if (!*text || (*text == '0' && text[1]) ||
++        strlen(text) > 20 || text[strspn(text, "0123456789")] ||
++        !str_to_ullong(text, 10, &value)) {
++        return false;
++    }
++    *out = value;
++    return true;
++}
++
++static void
++webui_flow_cas(struct unixctl_conn *conn, const char *argv[],
++               const struct bridge *br, const struct uuid *runtime_uuid,
++               uint64_t datapath_id, uint64_t authority)
++{
++    bool expected_present = !strcmp(argv[7], "drop-to-empty");
++    uint64_t binding, configuration, idl_epoch, connection, tables;
++    if ((!expected_present && strcmp(argv[7], "empty-to-drop")) ||
++        !webui_flow_uint64(argv[8], &binding) ||
++        !webui_flow_uint64(argv[9], &configuration) ||
++        !webui_flow_uint64(argv[10], &idl_epoch) ||
++        !webui_flow_uint64(argv[11], &connection) ||
++        !webui_flow_uint64(argv[12], &tables)) {
++        unixctl_command_reply_error(conn, "INVALID_LAB_FLOW_CAS_ARGUMENT");
++        return;
++    }
++    if (br->cfg->n_controller || binding != br->webui.binding_epoch ||
++        configuration != br->webui.configuration_epoch || idl_epoch != authority) {
++        unixctl_command_reply_error(conn, "LAB_FLOW_CAS_REFUSED");
++        return;
++    }
++    enum webui_lab_flow_result result = ofproto_webui_lab_flow_cas(
++        br->ofproto, runtime_uuid, datapath_id, tables, connection,
++        expected_present);
++    if (result != WEBUI_LAB_FLOW_COMMIT_ACK) {
++        unixctl_command_reply_error(conn, result == WEBUI_LAB_FLOW_OUTCOME_UNKNOWN
++                                    ? "LAB_FLOW_CAS_OUTCOME_UNKNOWN"
++                                    : "LAB_FLOW_CAS_REFUSED");
++        return;
++    }
++    struct json *reply = json_object_create();
++    json_object_put_string(reply, "schema_version", "ovs-webui.lab-flow-cas.v1");
++    json_object_put_string(reply, "nonce", argv[6]);
++    json_object_put_string(reply, "status", "commit-ack");
++    webui_number(reply, "tables_version", tables + 1);
++    char *text = json_to_string(reply, JSSF_SORT);
++    unixctl_command_reply(conn, text);
++    free(text);
++    json_destroy(reply);
++}
++#endif
+
+ static void
+ webui_flow_show(struct unixctl_conn *conn, int argc OVS_UNUSED,
+@@ -77,9 +135,18 @@
+     uint64_t datapath_id = ofproto_get_datapath_id(br->ofproto);
+     char canonical_dpid[17];
+     snprintf(canonical_dpid, sizeof canonical_dpid, "%016"PRIx64, datapath_id);
++    if (!datapath_id || strcmp(argv[5], canonical_dpid)) {
++        unixctl_command_reply_error(conn, "FLOW_SOURCE_UNAVAILABLE");
++        return;
++    }
++#ifdef ENABLE_OVS_WEBUI_LAB_FLOW_CAS
++    if (aux == &webui_flow_cas_probe) {
++        webui_flow_cas(conn, argv, br, &runtime_uuid, datapath_id, authority);
++        return;
++    }
++#endif
+     struct webui_flow_slot sample;
+-    if (!datapath_id || strcmp(argv[5], canonical_dpid) ||
+-        ofproto_webui_flow_slot(br->ofproto, &runtime_uuid,
++    if (ofproto_webui_flow_slot(br->ofproto, &runtime_uuid,
+                                datapath_id, &sample) ||
+         (context_requested && sample.connection_epoch == UINT64_MAX)) {
+         unixctl_command_reply_error(conn, "FLOW_SOURCE_UNAVAILABLE");
+@@ -152,6 +219,17 @@
+                 "ovs-webui/flow-context-v1",
+                 "bridge-uuid daemon-uuid runtime-uuid ovsdb-root-uuid datapath-id nonce",
+                 6, 6, webui_flow_show, &webui_flow_context_probe);
++#ifdef ENABLE_OVS_WEBUI_LAB_FLOW_CAS
++            const char *cas = getenv("OVS_WEBUI_LAB_FLOW_CAS");
++            if (cas && !strcmp(cas, "1")) {
++                unixctl_command_register(
++                    "ovs-webui/lab-flow-cas-v1",
++                    "bridge-uuid daemon-uuid runtime-uuid ovsdb-root-uuid "
++                    "datapath-id nonce transition binding configuration idl "
++                    "connection tables-version",
++                    12, 12, webui_flow_show, &webui_flow_cas_probe);
++            }
++#endif
+         }
+     }
+ }

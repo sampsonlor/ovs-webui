@@ -10,6 +10,17 @@ on:
       - tests/packaging/noble_stock_candidate_install.py
       - tests/packaging/test_noble_stock_candidate_install.py
       - tests/packaging/NOBLE_STOCK_CANDIDATE_INSTALL.md
+      - tests/packaging/NOBLE_STOCK_FORWARD_TRANSITION.md
+      - tests/packaging/noble_stock_transition.py
+      - tests/packaging/noble_stock_reverse.py
+      - tests/packaging/test_noble_stock_reverse.py
+      - tests/packaging/noble_stock_writer_fence.py
+      - tests/packaging/test_noble_stock_writer_fence.py
+      - tests/packaging/NOBLE_PRIVATE_EXT4_WRITER_FENCE.md
+      - tests/packaging/NOBLE_STOCK_REVERSE_RECOVERY.md
+      - tests/packaging/noble_stock_transition_admission.py
+      - tests/packaging/noble_stock_transition_planner.py
+      - tests/packaging/test_noble_stock_transition.py
       - tests/packaging/noble_ovs_boot_rehearsal.py
       - tests/packaging/noble_ovs_conversion_rehearsal.py
       - tests/packaging/noble_ovs_daemon_rehearsal.py
@@ -31,6 +42,18 @@ on:
         required: false
         default: false
         type: boolean
+      validate_stock_forward_transition:
+        description: Run the installed candidate check and the separate stock forward transition rehearsal
+        type: boolean
+        default: false
+      validate_stock_reverse_recovery:
+        description: Run stock candidate, forward and exact prior-package downgrades with private recovery
+        type: boolean
+        default: false
+      validate_private_writer_fence:
+        description: After isolated reverse recovery exercise a separate private ext4 test volume
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -40,7 +63,7 @@ jobs:
     name: Native Noble OVSDB file, daemon and reboot rehearsal (${{ matrix.arch }})
     if: github.repository == 'sampsonlor/ovs-webui'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.validate_private_writer_fence && 85 || inputs.validate_stock_reverse_recovery && 80 || inputs.validate_stock_forward_transition && 70 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -71,7 +94,8 @@ jobs:
           PYTHONPATH=tests/packaging python3 -B -m unittest \
             test_noble_ovs_transition_inputs test_noble_ovs_conversion_rehearsal \
             test_noble_ovs_daemon_rehearsal test_noble_ovs_boot_rehearsal test_noble_apt_candidate \
-            test_noble_stock_candidate_install
+            test_noble_stock_candidate_install test_noble_stock_transition test_noble_stock_reverse \
+            test_noble_stock_writer_fence
       - name: Prepare QEMU tools on the disposable runner
         shell: bash
         env:
@@ -203,7 +227,8 @@ jobs:
       - name: Validate stock candidate in a separate disposable Noble guest
         if: >-
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-          (github.event_name == 'workflow_dispatch' && inputs.validate_stock_candidate_install)
+          (github.event_name == 'workflow_dispatch' && (inputs.validate_stock_candidate_install ||
+          inputs.validate_stock_forward_transition || inputs.validate_stock_reverse_recovery || inputs.validate_private_writer_fence))
         timeout-minutes: 22
         shell: bash
         env:
@@ -254,10 +279,183 @@ jobs:
       - name: Retain isolated native stock candidate installation evidence
         if: >-
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-          (github.event_name == 'workflow_dispatch' && inputs.validate_stock_candidate_install)
+          (github.event_name == 'workflow_dispatch' && (inputs.validate_stock_candidate_install ||
+          inputs.validate_stock_forward_transition || inputs.validate_stock_reverse_recovery || inputs.validate_private_writer_fence))
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: noble-${{ matrix.arch }}-stock-candidate-install
           path: ${{ runner.temp }}/noble-stock-candidate-install-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Validate installed prior-to-candidate transition in a separate Noble overlay
+        id: stock-forward-witness
+        if: github.event_name == 'workflow_dispatch' && (inputs.validate_stock_forward_transition || inputs.validate_stock_reverse_recovery || inputs.validate_private_writer_fence)
+        timeout-minutes: ${{ inputs.validate_private_writer_fence && 34 || inputs.validate_stock_reverse_recovery && 31 || 25 }}
+        shell: bash
+        env:
+          NOBLE_SIGNED_WORK: ${{ steps.noble-evidence.outputs.signed_work }}
+          OVS_WEBUI_CI_NOBLE_STOCK_TRANSITION: '1'
+          NOBLE_REVERSE_RECOVERY: ${{ inputs.validate_stock_reverse_recovery || inputs.validate_private_writer_fence }}
+          NOBLE_PRIVATE_WRITER_FENCE: ${{ inputs.validate_private_writer_fence }}
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = "$FIXTURE_MACHINE"
+          test "$(git rev-parse HEAD)" = "$FIXTURE_REVISION"
+          work="$NOBLE_SIGNED_WORK"
+          installed="$RUNNER_TEMP/noble-stock-candidate-install-evidence"
+          report="$RUNNER_TEMP/noble-stock-forward-evidence"
+          mkdir -m 0700 "$report"
+          cmp -s "$installed/signed-inputs.json" "$work/signed/manifest.json"
+          cmp -s "$installed/stock-apt-inputs.json" "$work/signed/stock-apt-inputs.json"
+          input_sha=$(sha256sum "$work/signed/manifest.json" | cut -d ' ' -f 1)
+          stock_sha=$(sha256sum "$work/signed/stock-apt-inputs.json" | cut -d ' ' -f 1)
+          flags=()
+          budget=24m
+          reversed="$RUNNER_TEMP/noble-stock-reverse-evidence"
+          if [ "$NOBLE_REVERSE_RECOVERY" = true ]; then
+            mkdir -m 0700 "$reversed"
+            flags+=(--reverse-recovery)
+            budget=29m
+          fi
+          writer="$RUNNER_TEMP/noble-private-ext4-writer-fence-evidence"
+          if [ "$NOBLE_PRIVATE_WRITER_FENCE" = true ]; then
+            mkdir -m 0700 "$writer"
+            flags+=(--writer-fence)
+            budget=32m
+          fi
+          result=0
+          timeout --kill-after=10s "$budget" python3 -B tests/packaging/noble_stock_transition.py run \
+            --arch "$FIXTURE_ARCH" --inputs "$work/signed" --libraries "$work/libraries" \
+            --manifest-sha256 "$input_sha" "${flags[@]}" > "$report/stock-forward-transition.json" || result=$?
+          if [ "$NOBLE_PRIVATE_WRITER_FENCE" = true ]; then
+            if test -s "$report/stock-forward-transition.json" &&
+              jq -e '(.writer_fence | type) == "object"' "$report/stock-forward-transition.json" >/dev/null; then
+              jq -e --arg commit "$FIXTURE_REVISION" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
+                . as $r | .writer_fence + {
+                  commit: $commit, run: $run, attempt: $attempt, architecture: $r.architecture,
+                  input_media_sha256: $r.input_media_sha256, boot_ids: $r.boot_ids
+                }
+              ' "$report/stock-forward-transition.json" > "$writer/private-ext4-writer-fence.json"
+            else
+              jq -n --arg commit "$FIXTURE_REVISION" --arg arch "$FIXTURE_ARCH" --arg exit "$result" \
+                --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
+                {scope: "isolated-noble-private-ext4-writer-fence", status: "evidence-incomplete",
+                 commit: $commit, architecture: $arch, runner_exit: $exit, run: $run, attempt: $attempt}
+              ' > "$writer/private-ext4-writer-fence.json"
+            fi
+            echo 'writer_fence_report_ready=true' >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$NOBLE_REVERSE_RECOVERY" = true ]; then
+            if test -s "$report/stock-forward-transition.json" &&
+              jq -e '(.reverse | type) == "object"' "$report/stock-forward-transition.json" >/dev/null; then
+              jq -e --arg commit "$FIXTURE_REVISION" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
+                . as $r | .reverse + {
+                  commit: $commit, run: $run, attempt: $attempt, architecture: $r.architecture,
+                  overlay_sha256: $r.overlay_sha256, input_media_sha256: $r.input_media_sha256,
+                  stock_receipt_sha256: $r.stock_receipt_sha256, boot_ids: $r.boot_ids
+                }
+              ' "$report/stock-forward-transition.json" > "$reversed/stock-reverse-recovery.json"
+            else
+              jq -n --arg commit "$FIXTURE_REVISION" --arg arch "$FIXTURE_ARCH" --arg exit "$result" \
+                --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
+                {scope: "isolated-native-noble-stock-reverse-recovery", status: "evidence-incomplete",
+                 dispatch_state: "unknown", commit: $commit, architecture: $arch, runner_exit: $exit,
+                 run: $run, attempt: $attempt}
+              ' > "$reversed/stock-reverse-recovery.json"
+            fi
+            echo 'reverse_report_ready=true' >> "$GITHUB_OUTPUT"
+          elif [ "$result" -ne 0 ]; then
+            exit "$result"
+          fi
+          jq -e --arg arch "$FIXTURE_ARCH" --arg daemon_sha "$input_sha" --arg stock_sha "$stock_sha" \
+            --slurpfile installed "$installed/stock-candidate-install.json" '
+            . as $r | $installed[0] as $i
+              | $r.scope == "isolated-native-noble-stock-forward-transition"
+              and $i.scope == "native-isolated-noble-stock-candidate-install"
+              and $r.architecture == $arch and $i.architecture == $arch
+              and $r.daemon_manifest_sha256 == $daemon_sha and $i.daemon_manifest_sha256 == $daemon_sha
+              and $r.stock_receipt_sha256 == $stock_sha and $i.stock_receipt_sha256 == $stock_sha
+              and $r.overlay_sha256 != $i.overlay_sha256
+              and $r.boot_ids.before != $i.boot_id and $r.boot_ids.before != $r.boot_ids.after
+              and $r.prior.runtime.schema == "8.5.0" and $r.candidate.candidate_runtime.schema == "8.5.1"
+              and $r.prior.runtime.base_rows_sha256 == $r.candidate.candidate_runtime.base_rows_sha256
+              and $r.prior.runtime.flow_table_id_sha256 == $r.candidate.candidate_runtime.flow_table_id_sha256
+              and ($r.prior_plan.input_sha256 | keys | length) == 7 and ($r.prior_plan.actions | length) == 14
+              and ($r.upgrade_plan.input_sha256 | keys | length) == 3 and ($r.upgrade_plan.actions | length) == 6
+              and $r.upgrade_plan.dpkg_status_sha256 == $r.prior.dpkg_status_sha256
+              and $r.candidate.transaction.before_status_sha256 == $r.prior.dpkg_status_sha256
+              and $r.candidate.transaction.after_status_sha256 == $r.post_reboot.candidate_status_sha256
+              and $r.prior.prior_database_sha256 == $r.post_reboot.fresh_prior_copy_sha256
+              and $r.candidate.candidate_database_sha256 == $r.post_reboot.candidate_database_sha256
+              and $r.candidate.candidate_database_sha256 != $r.prior.prior_database_sha256
+              and $r.post_reboot.prior_schema == "8.5.0" and $r.post_reboot.installed_tuple == "candidate"
+              and $r.post_reboot.canonical_published == false
+              and ($r.post_reboot.masked_inactive | length) == 8
+          ' "$report/stock-forward-transition.json" >/dev/null
+          cp "$installed/stock-apt-inputs.json" "$installed/signed-inputs.json" "$report/"
+          jq -n --arg commit "$FIXTURE_REVISION" --arg arch "$FIXTURE_ARCH" \
+            --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            '{commit: $commit, architecture: $arch, run: $run, attempt: $attempt}' > "$report/source.json"
+          echo 'forward_report_ready=true' >> "$GITHUB_OUTPUT"
+          if [ "$result" -ne 0 ]; then
+            exit "$result"
+          fi
+          if [ "$NOBLE_REVERSE_RECOVERY" = true ]; then
+            jq -e '
+              . as $r
+              | $r.reverse.scope == "isolated-native-noble-stock-reverse-recovery"
+              and $r.reverse.status == "verified" and $r.reverse.boot_id == $r.boot_ids.after
+              and $r.reverse.forward_intent_sha256 == $r.candidate.intent_sha256
+              and $r.reverse.canonical_published == false
+              and $r.reverse.candidate_database_sha256 == $r.candidate.candidate_database_sha256
+              and $r.reverse.transaction.before_status_sha256 == $r.post_reboot.candidate_status_sha256
+              and $r.reverse.transaction.after_status_sha256 != $r.reverse.transaction.before_status_sha256
+              and $r.reverse.restored.fresh_file_sha256 == $r.prior.prior_database_sha256
+              and $r.reverse.restored.isolated_runtime.rows_sha256 == $r.prior.runtime.rows_sha256
+              and $r.reverse.restored.isolated_runtime.schema == "8.5.0"
+              and $r.reverse.admitted_plan.direction == "rollback"
+              and ($r.reverse.admitted_plan.actions | length) == 6
+              and ($r.reverse.transaction.archive_sha256s | keys) == ["openvswitch-common", "openvswitch-switch", "python3-openvswitch"]
+            ' "$report/stock-forward-transition.json" >/dev/null
+          fi
+          if [ "$NOBLE_PRIVATE_WRITER_FENCE" = true ]; then
+            jq -e '
+              . as $r | .writer_fence as $w
+              | $w.scope == "isolated-noble-private-ext4-writer-fence"
+              and $w.status == "verified-private-fixture" and $w.boot_id == $r.boot_ids.after
+              and $w.overlay_sha256 == $r.overlay_sha256
+              and $w.verified_reverse_recovery_sha256 == $r.reverse.recovery_sha256
+              and $w.filesystem.filesystem == "ext4" and $w.filesystem.outer_pid1_mount_visible == false
+              and $w.lease_conflicts.lease_break_observed and $w.privileged_rename.write_lease_remained
+              and $w.privileged_rename.name_identity_refused
+              and $w.fixture_publication.no_replace_with_occupied_destination == "EEXIST"
+              and $w.fixture_publication.published_fixture_sha256 == $r.reverse.prior_database_sha256
+              and $w.canonical_published == false and $w.production_writer_fence_proven == false
+            ' "$report/stock-forward-transition.json" >/dev/null
+          fi
+      - name: Retain native stock forward transition evidence
+        if: always() && steps.stock-forward-witness.outputs.forward_report_ready == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: noble-${{ matrix.arch }}-stock-forward-transition
+          path: ${{ runner.temp }}/noble-stock-forward-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Retain native stock reverse/recovery evidence or refusal
+        if: always() && steps.stock-forward-witness.outputs.reverse_report_ready == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: noble-${{ matrix.arch }}-stock-reverse-recovery
+          path: ${{ runner.temp }}/noble-stock-reverse-evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain private ext4 writer-fence evidence or refusal
+        if: always() && steps.stock-forward-witness.outputs.writer_fence_report_ready == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: noble-${{ matrix.arch }}-private-ext4-writer-fence
+          path: ${{ runner.temp }}/noble-private-ext4-writer-fence-evidence/
           if-no-files-found: error
           retention-days: 7

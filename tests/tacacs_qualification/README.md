@@ -1,0 +1,9 @@
+# Native TACACS+ TLS qualification
+
+The qualification uses a pinned tac_plus-ng source archive in disposable Ubuntu 24.04 amd64 and arm64 jobs. The loopback-only namespace has no interfaces other than `lo`. It starts the server and client without elevated privileges inside that namespace. Certificates, synthetic credentials, configuration and captured process output remain in an ephemeral private directory. The artifact records build identities and approved test outcomes.
+
+The client uses TLS 1.3, checks the configured exact peer SAN and independently pinned CA and direct CRL, and sends PAP credentials only once the server certificate has passed those checks. The range includes correct and incorrect credentials, untrusted and revoked server certificates, missing and untrusted client certificates, timeout and refusal, TLS 1.2 rejection and destinations outside the lab allowlist.
+
+The server validates the client certificate chain. The marker case first authenticates using a distinct CA-signed client certificate. It adds a marker for that exact certificate's issuer AKI and serial under the fixture's `tls crldir`, then checks rejection without sending PAP. This tests the server's marker lookup. Signed client revocation checks still need qualification covering signature, freshness, issuer coverage and missing data. Production readiness also requires validation of Manager principal binding, Local emergency access and durable authentication policy recovery.
+
+[Applicable certificate requirements](https://www.rfc-editor.org/rfc/rfc9887.html#section-3.4) · [Pinned marker handling](https://github.com/tacplus-ng/event-driven-servers/blob/27afb13b003d2cf198124a81968f97481d846809/tac_plus-ng/main.c#L1050-L1170) · [Pinned TLS configuration](https://github.com/tacplus-ng/event-driven-servers/blob/27afb13b003d2cf198124a81968f97481d846809/tac_plus-ng/config.c#L2260-L2264)

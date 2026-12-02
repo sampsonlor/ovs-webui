@@ -308,5 +308,27 @@ validation, Safe Apply and rollback, token recovery, TLS trial, diagnostic and
 Support Bundle, then the approved paired restore and package lifecycle cases.
 Capture the exact test scope and failed or deferred steps so the release review
 can distinguish a documented recovery procedure from evidence that it ran.
-The accepted VM runs above executed their dedicated fixture procedures.
-Independent operator execution of this new guide remains pending.
+Ubuntu 24.04 amd64 DEB has an archived guide-driven first installation and
+retained-OVSDB recovery using static TLS and Local authentication. The clean
+guest executed five initialization commands. The recovery guest executed ten
+reviewed restore commands, then checked current inventory and real forwarding.
+The original browser session and Bearer token were rejected after the restore.
+The artifact retains the two exact guides and the candidate package identity.
+[Guide-driven installation and recovery archive](https://github.com/sampsonlor/ovs-webui/actions/runs/46804739135/artifacts/15569569481)
+
+The real browser suite has exercised managed certificate enrollment, trial
+activation and confirmation on a fresh HTTPS connection using a trusted
+fixture CA on amd64 and arm64.
+[Managed TLS trial evidence](https://github.com/sampsonlor/ovs-webui/actions/runs/46826205181#artifacts)
+
+A separate Ubuntu 24.04 amd64 DEB guest restored the retained OVSDB path with
+the managed bootstrap certificate. Across four boots, the restored server
+presented the same reported public fingerprint. The reviewed key files
+kept their owner, access mode and digest. Old browser sessions and API tokens
+were rejected. A new Local administrator session recovered current inventory
+and real OVS forwarding after the paired restore.
+[Managed TLS recovery archive](https://github.com/sampsonlor/ovs-webui/actions/runs/46862766799/artifacts/15596744959)
+
+Keep the required procedures that have not been exercised together in the
+release review. An independent operator still needs to record the integrated
+workflow, including the approved authentication and recovery variants.

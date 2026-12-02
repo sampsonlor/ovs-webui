@@ -80,7 +80,7 @@ func TestNativeLinuxOVSManagementIPv4Handoff(t *testing.T) {
 		return strings.TrimSpace(string(output))
 	}
 	ovsRun("ovsdb-tool", "create", db, schema)
-	startHandoffDaemon(t, ctx, dir, "ovsdb-server", socket, db, "--remote=punix:"+socket, "--unixctl="+filepath.Join(dir, "db.ctl"))
+	dbPID := startHandoffDaemon(t, ctx, dir, "ovsdb-server", socket, db, "--remote=punix:"+socket, "--unixctl="+filepath.Join(dir, "db.ctl"))
 	vsctl := func(args ...string) string {
 		return ovsRun("ovs-vsctl", append([]string{"--timeout=5", "--db=unix:" + socket}, args...)...)
 	}
@@ -191,7 +191,7 @@ func TestNativeLinuxOVSManagementIPv4Handoff(t *testing.T) {
 	}
 	reachable(source)
 
-	attach := func() handoffOVSBinding {
+	withdraw := func() {
 		if !portAbsent() || !targetUnchanged() || !routesOnly(source.Name, 2) ||
 			!reflect.DeepEqual(observe(source), before) || !reflect.DeepEqual(observe(destination), empty) {
 			t.Fatal("pre-attach image has changed")
@@ -202,6 +202,9 @@ func TestNativeLinuxOVSManagementIPv4Handoff(t *testing.T) {
 		if !reflect.DeepEqual(observe(source), empty) || !targetUnchanged() || !routesOnly("", 0) {
 			t.Fatal("source withdrawal did not preserve the scoped target")
 		}
+	}
+	attach := func() handoffOVSBinding {
+		withdraw()
 		vsctl("add-port", handoffBridge, source.Name)
 		binding := checkedHandoffOVS(t, vsctl, source, false)
 		if binding.Port == targetBinding.Port || binding.Interface == targetBinding.Interface || !targetUnchanged() {
@@ -261,7 +264,12 @@ func TestNativeLinuxOVSManagementIPv4Handoff(t *testing.T) {
 		t.Fatal("post-attach compensation did not restore the complete original scope")
 	}
 	reachable(source)
-	peer.verify(t, 4)
+	crashed := recoverInterruptedHandoffAttachment(t, ctx, dir, dbPID, vsctl, targetBinding, source, destination, before, withdraw)
+	if !restore(crashed, empty, false) {
+		t.Fatal("interrupted worker recovery did not restore the exact baseline")
+	}
+	reachable(source)
+	peer.verify(t, 5)
 	t.Log("private kernel OVS IPv4 /32 cutover, exact restoration, foreign route hold, and post-attach recovery verified")
 }
 
@@ -368,7 +376,7 @@ func waitHandoff(t *testing.T, ctx context.Context, check func() bool) {
 	t.Fatal("fixture observation deadline elapsed")
 }
 
-func startHandoffDaemon(t *testing.T, ctx context.Context, dir, binary, socket string, args ...string) {
+func startHandoffDaemon(t *testing.T, ctx context.Context, dir, binary, socket string, args ...string) int {
 	t.Helper()
 	log, err := os.OpenFile(filepath.Join(dir, binary+".log"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 	rehearsalMust(t, err)
@@ -425,6 +433,7 @@ func startHandoffDaemon(t *testing.T, ctx context.Context, dir, binary, socket s
 		}
 		return true
 	})
+	return cmd.Process.Pid
 }
 
 func startHandoffPeer(t *testing.T, ctx context.Context) *rehearsalPeer {

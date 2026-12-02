@@ -339,7 +339,7 @@ def read_status():
     return first, raw
 
 
-def simulate(work, arch, rows, status):
+def simulate(work, arch, rows, status, *, parser=parse_plan, allow_downgrade=False):
     import resource
 
     for directory in ("config", "sources", "preferences", "cache", "cache/archives", "lists", "log", "packages"):
@@ -367,6 +367,8 @@ def simulate(work, arch, rows, status):
     }
     args = [APT, "--simulate", "--assume-no", "--no-download", "--no-remove",
             "--no-install-recommends", "--no-install-suggests"]
+    if allow_downgrade:
+        args.append("--allow-downgrades")
     for name, value in options.items():
         args.extend(("-o", f"{name}={value}"))
     args.extend(("install", *files.values()))
@@ -387,7 +389,7 @@ def simulate(work, arch, rows, status):
         stderr.seek(0)
         raw = stdout.read(MAX_OUTPUT + 1)
         require(result.returncode == 0 and not stderr.read(1), "native APT refused the isolated setup plan")
-    actions = parse_plan(raw, arch, rows, files)
+    actions = parser(raw, arch, rows, files)
     require(read_bounded(shadow, MAX_STATUS) == status, "APT simulation changed the copied dpkg status")
     return apt, digest(raw), actions
 
