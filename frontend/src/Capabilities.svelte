@@ -5,16 +5,20 @@
   import Status from './Status.svelte';
   import { controller, type Model } from './model';
   import { has } from './policy';
+  import { label, type Locale } from './preferences';
   import {
     capabilitiesRoute,
+    capabilityName,
     capabilityPath,
     componentName,
     healthRoute,
     observationLabel,
     observationReason,
+    observationStatus,
   } from './management-observation';
 
-  let { model, expert }: { model: Model; expert: boolean } = $props();
+  let { model, expert, locale }: { model: Model; expert: boolean; locale: Locale } = $props();
+  const t = (en: string, zh: string) => label(locale, en, zh);
   const detail = $derived(model.path !== capabilitiesRoute);
   const item = $derived(
     detail && model.resource.status === 'ready'
@@ -39,41 +43,47 @@
   }
 </script>
 
+{#snippet status(value: string)}
+  <Status {value} text={expert ? undefined : observationStatus(value, locale)} />
+{/snippet}
+
 {#if detail}
-  <nav class="breadcrumbs" aria-label="Capability navigation">
-    <Link href={capabilitiesRoute + model.query}>Capabilities</Link>
+  <nav class="breadcrumbs" aria-label={t('Capability navigation', '能力导航')}>
+    <Link href={capabilitiesRoute + model.query}>{t('Capabilities', '能力')}</Link>
   </nav>
 {/if}
 <header class="page-heading">
   <div>
-    <p class="eyebrow">Administration</p>
-    <h1>{detail ? capability?.label ?? 'Capability details' : 'Capabilities'}</h1>
-    <p>Review readiness, current grants, and recovery requirements.</p>
+    <p class="eyebrow">{t('Administration', '系统管理')}</p>
+    <h1>{capability
+      ? capabilityName(capability.key, capability.label, locale)
+      : detail ? t('Capability details', '能力详情') : t('Capabilities', '能力')}</h1>
+    <p>{t('Review readiness, current grants, and recovery requirements.', '查看就绪情况、当前授权和恢复要求。')}</p>
   </div>
-  <button onclick={() => controller.refresh()}>Refresh capabilities</button>
+  <button onclick={() => controller.refresh()}>{t('Refresh capabilities', '刷新能力')}</button>
 </header>
-<LoadNotice load={model.resource} />
+<LoadNotice load={model.resource} {locale} />
 {#if !detail && model.resource.error === 'CURSOR_EXPIRED'}
-  <Link href={registryPath(null)}>First capability page</Link>
+  <Link href={registryPath(null)}>{t('First capability page', '能力列表首页')}</Link>
 {/if}
 
 {#if detail && item && capability}
   <section class="panel" aria-labelledby="capability-readiness">
-    <h2 id="capability-readiness">Readiness</h2>
+    <h2 id="capability-readiness">{t('Readiness', '就绪情况')}</h2>
     <dl>
-      <dt>Availability</dt><dd><Status value={capability.availability} /></dd>
+      <dt>{t('Availability', '可用性')}</dt><dd>{@render status(capability.availability)}</dd>
       {#if capability.reason}
-        <dt>Reason</dt><dd>{observationReason(capability.reason)}</dd>
+        <dt>{t('Reason', '原因')}</dt><dd>{observationReason(capability.reason, locale)}</dd>
       {/if}
-      <dt>Current grant</dt><dd><Status value={capability.grant_state} /></dd>
-      <dt>Authority</dt><dd>{observationLabel(capability.authority)}</dd>
-      <dt>Recovery</dt><dd><Status value={capability.recovery} /></dd>
+      <dt>{t('Current grant', '当前授权')}</dt><dd>{@render status(capability.grant_state)}</dd>
+      <dt>{t('Authority', '证据依据')}</dt><dd>{observationLabel(capability.authority, locale)}</dd>
+      <dt>{t('Recovery', '恢复')}</dt><dd>{@render status(capability.recovery)}</dd>
     </dl>
     {#if capability.prerequisites.length}
-      <h3>Prerequisites</h3>
+      <h3>{t('Prerequisites', '先决条件')}</h3>
       <ul>
         {#each capability.prerequisites as prerequisite}
-          <li>{componentName(prerequisite)}</li>
+          <li>{componentName(prerequisite, locale)}</li>
         {/each}
       </ul>
     {/if}
@@ -81,25 +91,25 @@
 
   {#if expert}
     <section class="panel" aria-labelledby="capability-evidence">
-      <h2 id="capability-evidence">Capability evidence</h2>
+      <h2 id="capability-evidence">{t('Capability evidence', '能力证据')}</h2>
       <dl>
-        <dt>Capability key</dt><dd class="mono">{capability.key}</dd>
-        <dt>Provider</dt><dd>{item.source.provider_id}</dd>
-        <dt>Source authority</dt><dd>{item.source.authority}</dd>
-        <dt>Freshness</dt><dd><Status value={item.source.freshness} /></dd>
-        <dt>Confidence</dt><dd>{item.source.confidence}</dd>
-        <dt>Observed</dt>
+        <dt>{t('Capability key', '能力键')}</dt><dd class="mono">{capability.key}</dd>
+        <dt>{t('Provider', '提供方')}</dt><dd>{item.source.provider_id}</dd>
+        <dt>{t('Source authority', '来源依据')}</dt><dd>{item.source.authority}</dd>
+        <dt>{t('Freshness', '时效')}</dt><dd><Status value={item.source.freshness} /></dd>
+        <dt>{t('Confidence', '置信度')}</dt><dd>{item.source.confidence}</dd>
+        <dt>{t('Observed', '观测时间')}</dt>
         <dd>
           {#if item.source.observed_at}
             <time datetime={item.source.observed_at}>{item.source.observed_at}</time>
-          {:else}Not sampled{/if}
+          {:else}{t('Not sampled', '尚未采样')}{/if}
         </dd>
         {#if capability.reason}
-          <dt>Reason code</dt><dd class="mono">{capability.reason}</dd>
+          <dt>{t('Reason code', '原因代码')}</dt><dd class="mono">{capability.reason}</dd>
         {/if}
       </dl>
       {#if capability.required_capabilities.length}
-        <h3>Required permissions</h3>
+        <h3>{t('Required permissions', '所需权限')}</h3>
         <ul>
           {#each capability.required_capabilities as permission}
             <li class="mono">{permission}</li>
@@ -109,33 +119,39 @@
     </section>
   {/if}
 {:else if detail && item}
-  <p class="notice">Current capability evidence is unavailable.</p>
+  <p class="notice">{t('Current capability evidence is unavailable.', '当前能力证据不可用。')}</p>
 {:else if !detail && page}
   <section class="panel">
-    <h2 id="capability-list-heading">Capability registry</h2>
+    <h2 id="capability-list-heading">{t('Capability registry', '能力注册表')}</h2>
     {#if !entries.length}
-      <p>No capability evidence is available.</p>
+      <p>{t('No capability evidence is available.', '暂无可用的能力证据。')}</p>
     {:else}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users must be able to scroll the registry.) -->
       <div class="table-scroll" role="region" aria-labelledby="capability-list-heading" tabindex="0">
         <table>
-          <thead><tr><th>Capability</th><th>Availability</th><th>Current grant</th><th>Recovery</th></tr></thead>
+          <thead><tr>
+            <th scope="col">{t('Capability', '能力')}</th>
+            <th scope="col">{t('Availability', '可用性')}</th>
+            <th scope="col">{t('Current grant', '当前授权')}</th>
+            <th scope="col">{t('Recovery', '恢复')}</th>
+          </tr></thead>
           <tbody>
             {#each entries as entry (entry.id)}
               {@const declared = entry.capability_evidence}
               {@const href = capabilityPath(entry.id)}
               {#if declared}
+                {@const name = capabilityName(declared.key, declared.label, locale)}
                 <tr>
                   <th scope="row">
-                    {#if href}<Link href={href + model.query}>{declared.label}</Link>{:else}{declared.label}{/if}
+                    {#if href}<Link href={href + model.query}>{name}</Link>{:else}{name}{/if}
                     {#if expert}<small>{declared.key}</small>{/if}
                   </th>
                   <td>
-                    <Status value={declared.availability} />
-                    {#if declared.reason}<small>{observationReason(declared.reason)}</small>{/if}
+                    {@render status(declared.availability)}
+                    {#if declared.reason}<small>{observationReason(declared.reason, locale)}</small>{/if}
                   </td>
-                  <td><Status value={declared.grant_state} /></td>
-                  <td><Status value={declared.recovery} /></td>
+                  <td>{@render status(declared.grant_state)}</td>
+                  <td>{@render status(declared.recovery)}</td>
                 </tr>
               {/if}
             {/each}
@@ -144,20 +160,20 @@
       </div>
     {/if}
     {#if hasCursor || page.next_cursor}
-      <nav class="actions registry-pages" aria-label="Capability pages">
-        {#if hasCursor}<Link href={registryPath(null)}>First capability page</Link>{/if}
-        {#if page.next_cursor}<Link href={registryPath(page.next_cursor)}>Next capability page</Link>{/if}
+      <nav class="actions registry-pages" aria-label={t('Capability pages', '能力分页')}>
+        {#if hasCursor}<Link href={registryPath(null)}>{t('First capability page', '能力列表首页')}</Link>{/if}
+        {#if page.next_cursor}<Link href={registryPath(page.next_cursor)}>{t('Next capability page', '能力列表下一页')}</Link>{/if}
       </nav>
     {/if}
-    {#if page.truncated}<p class="notice warning">The registry returned partial results.</p>{/if}
+    {#if page.truncated}<p class="notice warning">{t('The registry returned partial results.', '注册表仅返回了部分结果。')}</p>{/if}
   </section>
 {/if}
 
 {#if model.sessionReady && has(model.session, 'state.read')}
   <div class="actions">
-    <Link href={healthRoute}>Review System Health</Link>
+    <Link href={healthRoute}>{t('Review System Health', '查看系统健康')}</Link>
     {#if detail && capability && capability.recovery !== 'not-required' && has(model.session, 'configuration.read')}
-      <Link href="/changes/transactions">Review transactions</Link>
+      <Link href="/changes/transactions">{t('Review transactions', '查看事务')}</Link>
     {/if}
   </div>
 {/if}

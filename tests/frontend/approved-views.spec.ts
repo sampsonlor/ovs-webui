@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Route } from '@playwright/test';
 import { mkdirSync, readFileSync } from 'node:fs';
 import type { Port, PortsPage } from '../../clients/typescript/public-v1.generated';
 
@@ -68,6 +68,41 @@ test('approved administration views preserve account permissions, locale and dep
   expect(attempted).toBe(false);
   await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
   await expect(page.getByRole('button', { name: 'Standard', exact: true })).toBeVisible();
+
+  const accountEntry = page.getByRole('link', { name: 'Account & Help', exact: true });
+  await expect(accountEntry).toHaveAttribute('href', '/administration');
+  await accountEntry.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Account & access', exact: true })).toBeVisible();
+  const current = page.getByRole('region', { name: 'Current session', exact: true });
+  await expect(current.getByRole('heading', { name: 'browser-page-reader', exact: true })).toBeVisible();
+  await expect(current.getByText('Verified', { exact: true })).toBeVisible();
+  await expect(current.getByRole('list', { name: 'Assigned roles', exact: true })).toHaveText('Reader');
+  await expect(current.getByRole('list', { name: 'Effective capabilities', exact: true })).toContainText('inventory.read');
+  await expect(current.getByText('access.users.manage', { exact: true })).toHaveCount(0);
+  await expect(current.locator('time')).toHaveAttribute('datetime', /T/);
+  const help = page.getByRole('navigation', { name: 'Account help', exact: true });
+  await expect(help.getByRole('link', { name: 'About & Support', exact: true })).toHaveAttribute('href', '/admin/about');
+  const sessionPattern = '**/api/v1/session';
+  const unavailable = (route: Route) => route.fulfill({
+    status: 503, json: { code: 'AUTH_UNAVAILABLE' },
+  });
+  await page.route(sessionPattern, unavailable);
+  try {
+    await expect(page.getByText('The current session could not be verified.', { exact: true })).toBeVisible();
+    await expect(current).toHaveCount(0);
+    await expect(help).toBeVisible();
+  } finally {
+    await page.unroute(sessionPattern, unavailable);
+  }
+  await page.reload();
+  await expect(current.getByRole('list', { name: 'Assigned roles', exact: true })).toHaveText('Reader');
+  const signedOut = page.waitForResponse(reply => reply.request().method() === 'DELETE' &&
+    new URL(reply.url()).pathname === '/api/v1/session');
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  expect((await signedOut).status()).toBe(204);
+  await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
+  expect((await page.request.get(fixture.origin + '/api/v1/session')).status()).toBe(401);
 });
 
 test('global search links current Bridge results to a one-hop mobile view', async ({ page }) => {

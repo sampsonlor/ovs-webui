@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -189,8 +190,24 @@ func TestCurrentPermissionsGrantCeilingAndRoleTemplates(t *testing.T) {
 	if _, err := r.CheckAuth(testContext, reader.Grant, authn.Check{Capability: "user.manage"}); err == nil {
 		t.Fatal("Reader became security admin")
 	}
+	var session authn.SessionClaims
+	readSession := func() {
+		reply, err := r.ReadAuth(testContext, reader.Grant, authn.Query{Method: "GET", URI: "/api/v1/session"})
+		if err != nil || reply.Status != http.StatusOK || json.Unmarshal(reply.Body, &session) != nil {
+			t.Fatal("could not read current session", err)
+		}
+	}
+	readSession()
+	if session.PrincipalID != reader.Claims.PrincipalID || !slices.Equal(session.AssignedRoleNames, []string{"Reader"}) ||
+		!slices.Contains(session.Capabilities, "state.read") {
+		t.Fatal("session did not project the assigned role and effective capabilities")
+	}
 	role := read(t, r, admin, "/roles/"+readerRole)
-	execute(t, r, admin, "PATCH", "/roles/"+readerRole, map[string]any{"name": "Reader", "capabilities": []string{"configuration.apply"}}, `"`+role["revision"].(string)+`"`)
+	execute(t, r, admin, "PATCH", "/roles/"+readerRole, map[string]any{"name": "Scoped Writer", "capabilities": []string{"configuration.apply"}}, `"`+role["revision"].(string)+`"`)
+	readSession()
+	if !slices.Equal(session.AssignedRoleNames, []string{"Scoped Writer"}) || len(session.Capabilities) != 0 {
+		t.Fatal("role projection is stale or enlarged the existing grant ceiling")
+	}
 	_, err := r.CheckAuth(testContext, reader.Grant, authn.Check{Capability: "state.read"})
 	wantCode(t, err, "CAPABILITY_DENIED")
 	_, err = r.CheckAuth(testContext, reader.Grant, authn.Check{Capability: "configuration.apply"})
@@ -228,6 +245,8 @@ func TestTokenScopeOneTimeSecretAndReceiptRecovery(t *testing.T) {
 	_, err = r.CheckAuth(testContext, secret, authn.Check{Capability: "token.read"})
 	wantCode(t, err, "CAPABILITY_DENIED")
 	_, err = r.Reauthenticate(testContext, secret, authn.Reauthentication{Password: testPassword})
+	wantCode(t, err, "BROWSER_SESSION_REQUIRED")
+	_, err = r.ReadAuth(testContext, secret, authn.Query{Method: "GET", URI: "/api/v1/session"})
 	wantCode(t, err, "BROWSER_SESSION_REQUIRED")
 	execute(t, r, admin, "POST", "/tokens/"+created["id"].(string)+"/revocations", map[string]any{}, "")
 	_, err = r.InspectAuth(testContext, secret)
@@ -438,10 +457,11 @@ func TestLocalAAAReadHasManagerAuthorityAndKeepsWritesPending(t *testing.T) {
 	}
 	chain, _ := view["active_chain"].([]any)
 	actions, _ := view["allowed_actions"].([]any)
-	if reply.Status != 200 || reply.ETag != "" || len(view) != 12 || len(chain) != 1 || chain[0] != "local" ||
+	if reply.Status != 200 || reply.ETag != "" || len(view) != 13 || len(chain) != 1 || chain[0] != "local" ||
 		actions == nil || len(actions) != 0 || view["state"] != "local-only" || view["local_administrator"] != "present" ||
 		view["tacacs_status"] != "unavailable" || view["tacacs_reason"] != "AUTH_PROVIDER_UNAVAILABLE" ||
-		view["fallback_mode"] != "manual-local-sign-in" || view["provider_test"] != "not-supported" {
+		view["fallback_mode"] != "manual-local-sign-in" || view["provider_test"] != "not-supported" ||
+		view["local_admin_sign_in_at"] != admin.Claims.IssuedAt.Format(time.RFC3339) {
 		t.Fatal("unexpected Local AAA admission evidence")
 	}
 	createUser(t, r, admin, "network-aaa-reader", roleID(t, r, admin, "NetworkAdmin"))
@@ -452,6 +472,80 @@ func TestLocalAAAReadHasManagerAuthorityAndKeepsWritesPending(t *testing.T) {
 		map[string]any{"servers": []any{}, "local_fallback": true}, "reviewed-revision"))
 	wantCode(t, err, "DOMAIN_SERVICE_UNAVAILABLE")
 }
+
+func TestLocalAAAProofRequiresCurrentExactLocalAdministratorGrant(t *testing.T) {
+	r, _ := fixture(t)
+	admin := login(t, r, "admin", true)
+	const proof = "local_admin_sign_in_at"
+	const localAAA = "/aaa"
+	assertProof := func(c authn.LoginResult) {
+		t.Helper()
+		if read(t, r, c, localAAA)[proof] != c.Claims.IssuedAt.Format(time.RFC3339) {
+			t.Fatal("verified Local grant did not project its issuance time")
+		}
+	}
+	assertWithheld := func(c authn.LoginResult) {
+		t.Helper()
+		if _, ok := read(t, r, c, localAAA)[proof]; ok {
+			t.Fatal("Local sign-in evidence was incorrectly projected")
+		}
+	}
+	assertProof(admin)
+	legacy := login(t, r, "admin", false)
+	otherID := createUser(t, r, admin, "emergency-test", roleID(t, r, admin, "Administrator"))
+	other := login(t, r, "emergency-test", false)
+	assertProof(other)
+
+	// Simulate an older or differently sourced grant with the same successful
+	// historical audit shape, then try a marker sourced from another session.
+	adminKey := localSignInEvidenceKey(admin.Claims.CredentialID)
+	legacyKey := localSignInEvidenceKey(legacy.Claims.CredentialID)
+	otherKey := localSignInEvidenceKey(other.Claims.CredentialID)
+	if err := r.store.Write(testContext, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE evidence_records SET dedup_key=NULL WHERE dedup_key IN (?,?)", legacyKey, otherKey)
+		return err
+	}); err != nil {
+		t.Fatal("could not simulate unmarked sign-in evidence")
+	}
+	assertWithheld(legacy)
+	assertWithheld(other)
+	assertProof(admin)
+	if err := r.store.Write(testContext, func(ctx context.Context, tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, "UPDATE evidence_records SET dedup_key=? WHERE dedup_key=?", otherKey, adminKey)
+		return err
+	}); err != nil {
+		t.Fatal("could not simulate unrelated sign-in evidence")
+	}
+	assertWithheld(other)
+	assertWithheld(admin)
+
+	roleChanged := login(t, r, "emergency-test", false)
+	assertProof(roleChanged)
+	user := read(t, r, admin, "/users/"+otherID)
+	execute(t, r, admin, "PATCH", "/users/"+otherID, map[string]any{
+		"disabled": false, "role_ids": []string{roleID(t, r, admin, "SecurityAdmin")},
+	}, `"`+user["revision"].(string)+`"`)
+	assertWithheld(roleChanged)
+
+	revoked := login(t, r, "admin", false)
+	assertProof(revoked)
+	if err := r.RevokeAuth(testContext, revoked.Grant); err != nil {
+		t.Fatal("could not revoke test grant")
+	}
+	query := authn.Query{Method: "GET", URI: "/api/v1/aaa"}
+	_, err := r.ReadAuth(testContext, revoked.Grant, query)
+	wantCode(t, err, "CREDENTIAL_EXPIRED_OR_REVOKED")
+
+	restored := login(t, r, "admin", false)
+	assertProof(restored)
+	if err := r.PrepareRestore(testContext); err != nil {
+		t.Fatal("could not prepare restored authority")
+	}
+	_, err = r.ReadAuth(testContext, restored.Grant, query)
+	wantCode(t, err, "CREDENTIAL_EXPIRED_OR_REVOKED")
+	assertProof(login(t, r, "admin", false))
+}
+
 func TestCursorIsBoundToPrincipalPolicyAndScope(t *testing.T) {
 	r, _ := fixture(t)
 	admin := login(t, r, "admin", true)

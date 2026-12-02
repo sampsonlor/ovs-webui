@@ -147,13 +147,17 @@ func (r *Repository) audit(ctx context.Context, tx *sql.Tx, c authn.Claims, op, 
 	if record.Object == nil && apitypes.ManagementID(target) {
 		record.Object = &apitypes.Ref{Kind: "security-resource", ID: target}
 	}
+	return r.appendAudit(ctx, tx, record, target)
+}
+
+func (r *Repository) appendAudit(ctx context.Context, tx *sql.Tx, record evidence.Record, target string) error {
 	id, err := evidence.Append(ctx, tx, record)
 	if err != nil {
 		return err
 	}
 	// Compatibility projection for accepted recovery tools; the shared record
 	// above is the authority and owns capacity, retention and public redaction.
-	_, err = tx.ExecContext(ctx, "INSERT INTO auth_audit VALUES(?,?,?,?,?,?,?,?)", id, c.PrincipalID, c.CredentialID, op, target, result, requestID, r.now().Unix())
+	_, err = tx.ExecContext(ctx, "INSERT INTO auth_audit VALUES(?,?,?,?,?,?,?,?)", id, record.Actor, record.Credential, record.Operation, target, record.Result, record.RequestID, r.now().Unix())
 	return err
 }
 func (r *Repository) clock(ctx context.Context, q querier) (string, string, error) {
@@ -379,7 +383,7 @@ func (r *Repository) Authenticate(ctx context.Context, login authn.Login) (authn
 		if err != nil {
 			return err
 		}
-		if err = r.audit(ctx, tx, out.Claims, "authenticate", id, "success", ""); err != nil {
+		if err = r.auditLocalSignIn(ctx, tx, out.Claims); err != nil {
 			return err
 		}
 		return r.watermark(ctx, tx)

@@ -25,6 +25,10 @@ type OVSDBObserver interface {
 	ReadLifecycleOVSDB() OVSDBObservation
 }
 
+// InstalledPackageObserver samples the installed package database against the
+// current reviewed build. The digest stays private to Manager.
+type InstalledPackageObserver func(context.Context, Platform, Build) BoundObservation
+
 // DurablePairIdentity describes the verified #48 archive identity. The digest
 // covers the exact canonical pair manifest, including both component digests.
 type DurablePairIdentity struct {
@@ -72,6 +76,7 @@ type PreflightReport struct {
 	observedAt   time.Time
 	DurablePair  DurablePairIdentity
 	native       runtimehost.OVSLifecycleEvidence
+	monitor      OVSDBObservation
 }
 
 type PreflightObserver struct {
@@ -79,6 +84,7 @@ type PreflightObserver struct {
 	native     NativeOVSObserver
 	ovsdb      OVSDBObserver
 	recovery   RecoveryEvidenceReader
+	installed  InstalledPackageObserver
 	loadReview func(context.Context) *ReviewedTransition
 	now        func() time.Time
 }
@@ -90,6 +96,13 @@ func NewPreflightObserver(policy *Policy, native NativeOVSObserver, ovsdb OVSDBO
 // WithReviewedTransition configures a trusted loader before the observer is shared.
 func (o *PreflightObserver) WithReviewedTransition(load func(context.Context) *ReviewedTransition) *PreflightObserver {
 	o.loadReview = load
+	return o
+}
+
+// WithInstalledPackageObserver configures the optional installed-state check
+// before sharing the observer.
+func (o *PreflightObserver) WithInstalledPackageObserver(observe InstalledPackageObserver) *PreflightObserver {
+	o.installed = observe
 	return o
 }
 
@@ -120,13 +133,24 @@ func (o *PreflightObserver) check(ctx context.Context, policy *Policy, intent In
 	probeAt := o.now()
 	_, reviewed := policy.find(actual.Installed.Platform, actual.Installed.Build, intent.TargetManifestSHA256)
 	var recovery RecoveryEvidence
-	if o.recovery != nil && reviewed && actual.Installed.Proof.at(probeAt) == ProofVerified &&
+	var installedState BoundObservation
+	if o.installed != nil {
+		installedState.State = ProofUnknown
+	}
+	if reviewed && actual.Installed.Proof.at(probeAt) == ProofVerified &&
 		before.GenerationID == intent.ExpectedGenerationID && budget.Err() == nil &&
 		bindLiveOVSDB(probeAt, before, before, native.Database) == "monitor-binding-current" {
-		recovery = o.recovery(budget, RecoveryEvidenceScope{
-			GenerationID: before.GenerationID, SchemaSHA256: before.SchemaSHA256,
-			RootUUID: before.RootUUID, TargetManifestSHA256: intent.TargetManifestSHA256,
-		})
+		if o.recovery != nil {
+			recovery = o.recovery(budget, RecoveryEvidenceScope{
+				GenerationID: before.GenerationID, SchemaSHA256: before.SchemaSHA256,
+				RootUUID: before.RootUUID, TargetManifestSHA256: intent.TargetManifestSHA256,
+			})
+		}
+		if o.installed != nil && before.SchemaSHA256 == actual.Installed.Build.SchemaSHA256 && budget.Err() == nil {
+			if observed := o.installed(budget, actual.Installed.Platform, actual.Installed.Build); observed.State != "" {
+				installedState = observed
+			}
+		}
 	}
 	after := o.readOVSDB()
 	now := o.now()
@@ -138,6 +162,7 @@ func (o *PreflightObserver) check(ctx context.Context, policy *Policy, intent In
 	if reason == "monitor-binding-current" {
 		actual.Schema = BoundObservation{Proof: after.Proof, Value: after.SchemaSHA256}
 		actual.Generation = BoundObservation{Proof: after.Proof, Value: after.GenerationID}
+		actual.InstalledPackageState = installedState
 		actual.TargetArtifacts = recovery.TargetArtifacts
 		actual.PreviousPackages = recovery.PreviousPackages
 		actual.LiveManagementPath = recovery.LiveManagementPath
@@ -152,6 +177,9 @@ func (o *PreflightObserver) check(ctx context.Context, policy *Policy, intent In
 	}
 	report := preflightReport(policy, now, intent, actual, reason, pair)
 	report.native = native
+	if reason == "monitor-binding-current" {
+		report.monitor = after
+	}
 	return report
 }
 

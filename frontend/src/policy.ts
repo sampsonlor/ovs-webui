@@ -7,6 +7,7 @@ import type {
   Transaction,
   Validation,
 } from '../../clients/typescript/public-v1.generated';
+import { label, type Locale } from './preferences.ts';
 
 export const standardModes = [
   'access',
@@ -70,11 +71,19 @@ export function mtuEditReason(
     return 'MTU editing requires an explicitly authorized standalone internal Interface with a valid request or proven automatic MTU. Local interfaces, Bond members, other types and unproven defaults are read-only.';
   return '';
 }
-export function vlanText(v: NativeVlan | null): string {
-  if (!v) return 'Unknown / withheld';
-  if (v.vlan_mode === 'dot1q-tunnel')
-    return `QinQ · service VLAN ${v.tag ?? '—'} · customer VLANs ${v.cvlans.length ? v.cvlans.join(', ') : 'all customer VLANs (empty set)'}`;
-  return `${v.vlan_mode ?? 'Native default'} · tag ${v.tag ?? '—'} · trunks ${v.trunks.length ? v.trunks.join(', ') : 'all VLANs (empty set)'}${v.cvlans.length ? ` · CVLANs ${v.cvlans.join(', ')}` : ''}`;
+export function vlanText(v: NativeVlan | null, locale: Locale = 'en-US'): string {
+  const t = (en: string, zh: string) => label(locale, en, zh);
+  if (!v) return t('Unknown / withheld', '未知或已隐藏');
+  if (v.vlan_mode === 'dot1q-tunnel') {
+    const customers = v.cvlans.length ? v.cvlans.join(', ') : t('all customer VLANs (empty set)', '全部客户 VLAN（空集合）');
+    return t(`QinQ · service VLAN ${v.tag ?? '—'} · customer VLANs ${customers}`,
+      `QinQ · 服务 VLAN ${v.tag ?? '—'} · 客户 VLAN ${customers}`);
+  }
+  const mode = v.vlan_mode ?? t('Native default', '原生默认值');
+  const trunks = v.trunks.length ? v.trunks.join(', ') : t('all VLANs (empty set)', '全部 VLAN（空集合）');
+  const summary = t(`${mode} · tag ${v.tag ?? '—'} · trunks ${trunks}`,
+    `${mode} · VLAN 标签 ${v.tag ?? '—'} · Trunk ${trunks}`);
+  return v.cvlans.length ? `${summary} · CVLANs ${v.cvlans.join(', ')}` : summary;
 }
 export function policingNumber(value: unknown): number | null {
   if (typeof value !== 'string' || !/^(0|[1-9][0-9]*)$/.test(value))
@@ -129,21 +138,25 @@ export function editReason(
   p: Port,
   session: Session | null,
   desktop: boolean,
+  locale: Locale = 'en-US',
 ): string {
-  if (!desktop) return 'Use a desktop to prepare a configuration change.';
+  const t = (en: string, zh: string) => label(locale, en, zh);
+  if (!desktop) return t('Use a desktop to prepare a configuration change.', '请使用桌面端准备配置变更。');
   if (!has(session, 'workspace.write') || !has(session, 'ovs.port.vlan.write'))
-    return 'Current permissions do not allow VLAN changes.';
+    return t('Current permissions do not allow VLAN changes.', '当前权限不允许更改 VLAN。');
   if (p.vlan.source.freshness !== 'fresh' || p.vlan.availability !== 'known')
-    return 'VLAN observation is stale, unavailable or withheld.';
-  if (!p.allowed_operations.includes('port.vlan.set'))
-    return `VLAN authority: ${typeof p.vlan_ownership === 'string' ? p.vlan_ownership : 'unknown'}. This field group is read-only.`;
+    return t('VLAN observation is stale, unavailable or withheld.', 'VLAN 观测已过期、不可用或已隐藏。');
+  if (!p.allowed_operations.includes('port.vlan.set')) {
+    const authority = typeof p.vlan_ownership === 'string' ? p.vlan_ownership : t('unknown', '未知');
+    return t(`VLAN authority: ${authority}. This field group is read-only.`, `VLAN 管理权为 ${authority}，这些字段仅供查看。`);
+  }
   const fields = p.fields as Record<string, { editable?: boolean }> | undefined;
   if (
     !['vlan_mode', 'tag', 'trunks', 'cvlans'].every(
       (f) => fields?.[f]?.editable === true,
     )
   )
-    return 'The server has not made every VLAN field editable.';
+    return t('The server has not made every VLAN field editable.', '服务端尚未开放全部 VLAN 字段的编辑权限。');
   const native = p.vlan.native;
   if (
     !native ||
@@ -157,7 +170,7 @@ export function editReason(
     (native.tag !== null && (native.tag < 1 || native.tag > 4094)) ||
     native.trunks.some((v) => v < 1 || v > 4094)
   ) {
-    return 'This native configuration or QinQ context has not passed the supported editing gates.';
+    return t('This native configuration or QinQ context has not passed the supported editing gates.', '当前原生配置或 QinQ 环境尚未满足编辑条件。');
   }
   return '';
 }

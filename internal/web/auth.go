@@ -137,14 +137,18 @@ func (a *Authentication) Allow(ctx context.Context, s publicapi.Subject, capabil
 	}
 	return nil
 }
-func (a *Authentication) representation(ctx context.Context, c authn.Claims, csrf string) (json.RawMessage, error) {
+func (a *Authentication) representation(ctx context.Context, c authn.Claims, csrf string, assignedRoleNames []string) (json.RawMessage, error) {
 	epoch, err := a.sessions.Epoch(ctx)
 	if err != nil {
 		return nil, err
 	}
 	// Auth and request epochs are deliberately separate. Fetch the management
 	// request epoch from mgrd's session response extension, not web.db metadata.
-	return json.Marshal(map[string]any{"principal_id": c.PrincipalID, "display_name": c.DisplayName, "effective_capabilities": c.Capabilities, "expires_at": c.ExpiresAt, "csrf_token": csrf, "request_epochs": map[string]string{"workspace": epoch, "management": c.RequestEpoch}, "server_time": time.Now().UTC(), "elevated_until": c.ElevatedUntil})
+	result := map[string]any{"principal_id": c.PrincipalID, "display_name": c.DisplayName, "effective_capabilities": c.Capabilities, "expires_at": c.ExpiresAt, "csrf_token": csrf, "request_epochs": map[string]string{"workspace": epoch, "management": c.RequestEpoch}, "server_time": time.Now().UTC(), "elevated_until": c.ElevatedUntil}
+	if assignedRoleNames != nil {
+		result["assigned_role_names"] = assignedRoleNames
+	}
+	return json.Marshal(result)
 }
 func (a *Authentication) Session(ctx context.Context, s publicapi.Subject, q publicapi.Query, body json.RawMessage) (publicapi.Response, error) {
 	var out publicapi.Response
@@ -165,7 +169,7 @@ func (a *Authentication) Session(ctx context.Context, s publicapi.Subject, q pub
 			_ = a.manager.RevokeAuth(ctx, result.Grant)
 			return out, authError(err)
 		}
-		out.Body, err = a.representation(ctx, result.Claims, csrf)
+		out.Body, err = a.representation(ctx, result.Claims, csrf, nil)
 		if err != nil {
 			_ = a.manager.RevokeAuth(ctx, result.Grant)
 			_ = a.sessions.Delete(ctx, cookie)
@@ -186,7 +190,7 @@ func (a *Authentication) Session(ctx context.Context, s publicapi.Subject, q pub
 			return out, authError(err)
 		}
 		out.Status = 200
-		out.Body, err = a.representation(ctx, c, s.CSRFToken)
+		out.Body, err = a.representation(ctx, c, s.CSRFToken, nil)
 		if err != nil {
 			return out, authError(err)
 		}
@@ -211,6 +215,12 @@ func (a *Authentication) Read(ctx context.Context, s publicapi.Subject, q public
 	switch q.Operation.ID {
 	case "readHealth", "listCapabilities", "readCapability":
 		return a.readRuntimeHealth(ctx, s, q)
+	case "readUserPortLabel":
+		if a.workspace == nil {
+			return publicapi.Response{}, apitypes.Fail(503, "WORKSPACE_UNAVAILABLE")
+		}
+		out, err := a.workspace.readUserPortLabel(ctx, s, q.Path["port_id"])
+		return out, authError(err)
 	}
 	if q.Operation.ID == "readCandidate" || q.Operation.ID == "readWorkspace" || q.Operation.ID == "readValidation" || q.Operation.ID == "readRequestReceipt" && q.Values.Get("domain") == "workspace" {
 		if a.workspace == nil {
@@ -251,11 +261,11 @@ func (a *Authentication) Read(ctx context.Context, s publicapi.Subject, q public
 		}
 	}
 	if q.Operation.ID == "readSession" {
-		var c authn.Claims
-		if json.Unmarshal(result.Body, &c) != nil || c.PrincipalID != s.ID {
+		var session authn.SessionClaims
+		if json.Unmarshal(result.Body, &session) != nil || session.PrincipalID != s.ID {
 			return publicapi.Response{}, apitypes.Fail(503, "AUTH_RESPONSE_INVALID")
 		}
-		result.Body, err = a.representation(ctx, c, s.CSRFToken)
+		result.Body, err = a.representation(ctx, session.Claims, s.CSRFToken, session.AssignedRoleNames)
 		if err != nil {
 			return publicapi.Response{}, authError(err)
 		}
@@ -264,6 +274,20 @@ func (a *Authentication) Read(ctx context.Context, s publicapi.Subject, q public
 }
 func (a *Authentication) Execute(ctx context.Context, s publicapi.Subject, q publicapi.Query, c requests.Command) (apitypes.Result, error) {
 	switch q.Operation.ID {
+	case "saveUserPortLabel":
+		if a.workspace == nil {
+			return apitypes.Result{}, apitypes.Fail(503, "WORKSPACE_UNAVAILABLE")
+		}
+		out, err := a.workspace.saveUserPortLabel(ctx, s, q.Path["port_id"], c)
+		err = authError(err)
+		var problem *apitypes.Problem
+		if errors.As(err, &problem) {
+			switch problem.Code {
+			case "INVALID_PORT_LABEL", "ETAG_MISMATCH", "PORT_LABEL_CAPACITY_REACHED":
+				problem.CommandEffect = "not-started"
+			}
+		}
+		return out, err
 	case "changeCandidate", "createValidation", "createTransaction", "importVLANConfiguration", "restoreVLANCheckpointToCandidate":
 		if a.workspace == nil {
 			return apitypes.Result{}, apitypes.Fail(503, "WORKSPACE_UNAVAILABLE")

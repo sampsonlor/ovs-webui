@@ -22,6 +22,10 @@ const bool = { type: 'boolean' };
 const id = ref('Id');
 const object = ref('ObjectBinding');
 const revision = ref('Revision');
+s.Session.properties.assigned_role_names = {
+ ...array(string(), 64),
+ description: 'Names of roles currently assigned to the authenticated browser account, if reported by the session read. Effective capabilities remain subject to the session grant ceiling.',
+};
 // Additive Candidate/Validation read models; frozen v1 requests stay compatible.
 Object.assign(s.Candidate.properties, {
  safe_apply_available: bool,
@@ -380,6 +384,11 @@ s.Intent = { oneOf: [ref('VlanIntent'), ...Object.keys(intentSchemas).map(ref)] 
 s.CandidateCommand.oneOf[0].properties.intents.items = ref('Intent');
 s.ProfileCommand = command({ name: string(), description: { type: 'string', maxLength: 4096 }, intents: array(ref('Intent'), 32) });
 s.LabelCommand = command({ name: string(), description: { type: 'string', maxLength: 4096 } });
+s.UserPortLabel = closed({
+ port_id: id, instance_generation: id, label: {type:'string', maxLength:48},
+ revision: {type:'string', pattern:'^[0-9a-f]{64}$'},
+});
+s.UserPortLabelCommand = command({ expected_generation: id, label: {type:'string', maxLength:48} });
 s.UserCreateCommand = command({ username: string(), role_ids: array(id, 64), password: { ...string(1024), writeOnly: true, 'x-sensitive': true } });
 s.UserUpdateCommand = command({ disabled: bool, role_ids: array(id, 64) });
 s.PasswordCommand = command({ password: { ...string(1024), writeOnly: true, 'x-sensitive': true } });
@@ -401,6 +410,10 @@ s.LocalAAAStatus = open({ ...Object.fromEntries(s.Resource.required.map(key => [
  active_chain: array(choices('local'), 1, 1), local_administrator: choices('present', 'missing'),
  fallback_mode: choices('manual-local-sign-in'), tacacs_status: choices('unavailable'),
  tacacs_reason: choices('AUTH_PROVIDER_UNAVAILABLE'), provider_test: choices('not-supported') });
+s.LocalAAAStatus.properties.local_admin_sign_in_at = {
+ ...ref('DateTime'),
+ description: 'Present only when retained Manager evidence attests the current valid session was signed in as a protected Local administrator. The timestamp is the issuance time of that grant.',
+};
 s.CertificateCommand = command({ certificate_pem: string(65536), private_key_pem: { ...string(65536), writeOnly: true, 'x-sensitive': true } });
 s.SettingsCommand = command({ locale: choices('zh-CN', 'en-US'), theme: choices('light', 'dark', 'system'), view_mode: choices('standard', 'expert') });
 s.DiagnosticCommand = command({ template_id: string(64), target_ref: ref('ResourceRef'), duration_seconds: integer(1, 300), options: closed({ count: integer(1, 10), timeout_ms: integer(100, 5000) }) });
@@ -450,6 +463,7 @@ for (const methods of Object.values(api.paths)) for (const op of Object.values(m
 api.paths['/sessions'].post['x-sensitive-request'] = true;
 api.paths['/session'].delete.parameters.find(p => p.name === 'X-OVS-CSRF-Token').required = false;
 s.RequestReceipt.properties.state['x-known-values'].push('completed');
+s.RequestReceipt.properties.command_effect['x-known-values'].push('historical-resource');
 api.paths['/requests/{request_id}'].get.parameters.find(p => p.name === 'epoch').required = true;
 api.paths['/requests/{request_id}'].get.parameters.find(p => p.name === 'epoch').description = 'Original epoch, required for exact read-only recovery even after restore.';
 api.paths['/stream'].get['x-service-state'] = 'transport';
@@ -675,14 +689,16 @@ s.OVSLifecycleRollbackEvidence = closed({
 });
 s.OVSLifecyclePreflightCheck = closed({
  key:choices('ovsdb-server','ovs-vswitchd','native-schema','instance-generation','target-artifacts','live-management-path',
-  'management-backup-pair','package-recovery','native-configuration-recovery','management-path-recovery'),
+  'management-backup-pair','package-recovery','native-configuration-recovery','management-path-recovery',
+  'installed-package-state'),
  state:lifecycleProof,
 });
 s.OVSLifecyclePreflightEvidence = optionalFields(closed({
  state:choices('unknown','evidence-current','missing-prerequisites','unsupported'),reason:string(96),
  source_version:string(32),target_version:string(32),target_package_release:string(96),expected_generation_id:id,
- observed_at:ref('DateTime'),checks:array(ref('OVSLifecyclePreflightCheck'),10),rollback:ref('OVSLifecycleRollbackEvidence'),
+ observed_at:ref('DateTime'),checks:array(ref('OVSLifecyclePreflightCheck'),11),rollback:ref('OVSLifecycleRollbackEvidence'),
 }),['source_version','target_version','target_package_release','expected_generation_id','observed_at','checks','rollback']);
+s.Resource.properties.lifecycle_preflight=ref('OVSLifecyclePreflightEvidence');
 s.OVSLifecycleEvidence = optionalFields(closed({
  database:ref('OVSLifecycleDaemonEvidence'),switch_daemon:ref('OVSLifecycleDaemonEvidence'),
  binding:ref('OVSLifecycleBindingEvidence'),package:ref('OVSLifecyclePackageEvidence'),preflight:ref('OVSLifecyclePreflightEvidence'),
@@ -808,6 +824,13 @@ api.paths['/statistics'].get.description += ' The optional limit defaults to 100
 s.Port.properties.spanning_tree = ref('SpanningTreePortObservation');
 s.Bond.properties.spanning_tree = ref('SpanningTreePortObservation');
 api.paths['/ports'].get.parameters.push(param('filter', 'query', string(1024)));
+add('/ports/{port_id}/user-label', 'get', 'readUserPortLabel', 'UserPortLabel', 'workspace.read', 54);
+add('/ports/{port_id}/user-label', 'patch', 'saveUserPortLabel', 'UserPortLabel', 'workspace.write', 54,
+ {body:'UserPortLabelCommand', domain:'workspace', status:200, etag:true});
+api.paths['/ports/{port_id}/user-label'].get['x-service-state'] = 'implemented';
+api.paths['/ports/{port_id}/user-label'].patch['x-service-state'] = 'implemented';
+api.paths['/ports/{port_id}/user-label'].get.description = 'Read the current principal’s private label for a fresh confirmed Port identity. Empty text means no label. Changes are scoped to Web metadata.';
+api.paths['/ports/{port_id}/user-label'].patch.description = 'Replace or clear the current principal’s private label for the reviewed Port and instance generation. Empty text clears the label. Requires the current strong ETag and workspace receipt identity.';
 add('/inventory/spanning-tree', 'get', 'listSpanningTreeObservations', 'SpanningTreeObservationPage', 'state.read', 43, {page:true, kind:'bridge'});
 add('/bridges/{bridge_id}/spanning-tree', 'get', 'readSpanningTreeObservation', 'SpanningTree', 'state.read', 43, {kind:'bridge'});
 api.paths['/inventory/spanning-tree'].get['x-service-state'] = 'implemented';
@@ -833,12 +856,15 @@ api.paths['/interfaces'].get.parameters.push(
 api.paths['/interfaces'].get.description = 'Filters apply to the entire confirmed snapshot before pagination. bridge_id is an active immutable Bridge management identity; a retired or absent identity returns BRIDGE_SCOPE_NOT_FOUND. native_type is exact and requires configuration.read, including when empty (native system default); unknown is never inferred as a default. link_state is the OVS observation, with unknown covering empty, missing or unrecognized samples of a monitored column; no Linux carrier inference. Names use case-insensitive ASCII digit-run natural order, then exact name and management identity. Cursors bind every selection, order, principal, permission revision, generation and snapshot; changing selection requires the first page.';
 
 api.paths['/jobs'].get.parameters.push(...structuredClone(evidenceFilters));
+for (const path of ['/jobs', '/jobs/{job_id}', '/events', '/events/{event_id}', '/audit', '/audit/{audit_id}']) {
+ api.paths[path].get['x-service-state'] = 'implemented';
+}
 for (const [path, op, issue, cap] of [['health','readHealth',45,'state.read'],['management-network','readManagementNetwork',49,'state.read'],['ovs-lifecycle','readOVSLifecycle',49,'state.read'],['aaa','readAAA',34,'access.read'],['settings','readSettings',54,'workspace.read'],['about','readAbout',55,'state.read'],['topology','readTopology',52,'state.read']]) add(`/${path}`, 'get', op, 'Resource', cap, issue);
 api.paths['/health'].get['x-service-state'] = 'implemented';
 api.paths['/management-network'].get['x-service-state'] = 'implemented';
 api.paths['/management-network'].get.description = 'Requires state.read and inventory.read. The Resource includes the ManagementNetworkObservation projection for one host-approved, current OVS Interface and a separately timestamped Linux device-cache sample. Unscoped observations omit interface_ref. The valid_for_ms budget is bounded by the oldest applicable evidence. Management path lifetime, address and route ownership, and reachability remain unbound. Provides no management network write action.';
 api.paths['/aaa'].get['x-service-state'] = 'implemented';
-api.paths['/aaa'].get.description = 'Authenticated, read-only Manager authority for the active Local-only chain and whether a protected Local administrator record exists. The Resource representation includes the LocalAAAStatus projection. TACACS+ and chain testing remain unavailable. Local sign-in is selected explicitly. This read omits credentials and server endpoints.';
+api.paths['/aaa'].get.description = 'Authenticated, read-only Manager authority for the active Local-only chain and whether a protected Local administrator record exists. The Resource representation includes the LocalAAAStatus projection, with optional retained sign-in evidence for the current protected Local administrator session. TACACS+ and chain testing remain unavailable. Local sign-in is selected explicitly. This read omits credentials and server endpoints.';
 api.paths['/health'].get.description = 'Current authenticated management-plane evidence from both services, their storage and the manager-owned provider caches. Each component carries its own authority and time. Cache ages and watchdog cycle state remain independent from dataplane forwarding or recovery authority.';
 add('/runtime/acceleration','get','readRuntimeAcceleration','RuntimeAccelerationEvidence','state.read',47);
 add('/ovs-lifecycle/evidence','get','readOVSLifecycleEvidence','OVSLifecycleEvidence','state.read',49);
@@ -966,6 +992,9 @@ for (const [path, op, body, cap, issue, options] of [
  ['/openflow/commands','executeOpenFlow','OpenFlowCommand','openflow.manage',53,{conditions:['expert','locally-managed','current-authority','validated-plan']}],
 ]) add(path, options.method ?? 'post', op, options.response ?? (options.secretResponse ? 'TokenCreated' : (options.status === 200 ? 'Metadata' : 'Accepted')), cap, issue, { domain: 'management', body, ...options });
 
+api.paths['/ovs-lifecycle/preflights'].post['x-service-state'] = 'implemented';
+api.paths['/ovs-lifecycle/preflights'].post.description = 'Records one bounded read-only assessment of the deployment-approved OVS transition in a completed Manager Job. Requires elevation, lifecycle.manage, state.read and inventory.read. The current authorized owner can retrieve the original lifecycle_preflight assessment through Job detail.';
+
 add('/support-bundles/{job_id}','get','readSupportBundle','SupportBundleMetadata','artifacts.read',46,{kind:'job'});
 add('/support-bundles/{job_id}/parts','get','readSupportBundlePart','SupportBundlePart','artifacts.read',46,{kind:'job',query:[param('part','query',integer(0,21),true)]});
 api.paths['/support-bundles'].post['x-service-state'] = 'implemented';
@@ -999,7 +1028,7 @@ for (const path of ['/transactions', '/transactions/{transaction_id}', '/transac
 
 export const pagePaths = {
  'OV-01':['/health','/ports','/workspace'], 'OV-02':['/search','/topology'], 'SW-01':['/bridges','/ports','/interfaces'], 'SW-02':['/bridges','/candidate'], 'SW-03':['/bridges/{bridge_id}','/ports'],
- 'SW-04':['/ports','/candidate'], 'SW-05':['/ports/{port_id}','/candidate'], 'SW-06':['/interfaces'], 'SW-07':['/interfaces/{interface_id}'], 'SW-08':['/vlans','/candidate'],
+ 'SW-04':['/ports','/candidate'], 'SW-05':['/ports/{port_id}','/ports/{port_id}/user-label','/candidate'], 'SW-06':['/interfaces'], 'SW-07':['/interfaces/{interface_id}'], 'SW-08':['/vlans','/candidate'],
  'SW-09':['/bonds','/candidate'], 'SW-10':['/spanning-tree','/candidate'], 'SW-11':['/multicast','/candidate'], 'SW-12':['/tunnels','/candidate'], 'SW-13':['/mirrors','/candidate'],
  'SW-14':['/qos','/candidate'], 'SW-15':['/isolation','/candidate'], 'SW-16':['/openflow/flows','/openflow/bridges/{bridge_id}/snapshots','/openflow/snapshots/{snapshot_id}','/capabilities'], 'SW-17':['/openflow/flows','/openflow/preflights','/openflow/commands'],
  'SW-18':['/openflow/groups','/openflow/meters','/openflow/snapshots/{snapshot_id}'], 'SW-19':['/openflow/controllers','/candidate'], 'VI-01':['/endpoints'], 'VI-02':['/fdb'], 'VI-03':['/neighbors'], 'VI-04':['/lldp'],

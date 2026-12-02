@@ -88,9 +88,14 @@ func TestLifecyclePreflightKeepsManifestAndLiveSchemaIndependent(t *testing.T) {
 	o, intent, _, monitor, _ := preflightObserverFixture(t)
 	monitor.SchemaSHA256 = episodeDigest(98)
 	o.ovsdb = &lifecycleMonitorFixture{observations: [2]OVSDBObservation{monitor, monitor}}
+	o.WithInstalledPackageObserver(func(context.Context, Platform, Build) BoundObservation {
+		t.Fatal("a contradictory live schema triggered the installed package check")
+		return BoundObservation{}
+	})
 	report := o.Check(context.Background(), intent)
 	if report.Observations.Schema.Value != monitor.SchemaSHA256 || report.Observations.Installed.Build.SchemaSHA256 == monitor.SchemaSHA256 ||
-		report.Assessment.State != Missing || checkState(report.Assessment, "native-schema") != ProofContradicted {
+		report.Assessment.State != Missing || checkState(report.Assessment, "native-schema") != ProofContradicted ||
+		checkState(report.Assessment, "installed-package-state") != ProofUnknown {
 		t.Fatalf("declaration replaced the live schema proof: %+v", report)
 	}
 }
@@ -179,5 +184,59 @@ func TestLifecyclePreflightCancellationDropsInFlightEvidence(t *testing.T) {
 	if report.Assessment.State != Unknown || report.OVSDBReason != "observation-interrupted" ||
 		report.Observations != (Observations{}) || report.DurablePair != (DurablePairIdentity{}) {
 		t.Fatalf("interrupted preflight retained evidence: %+v", report)
+	}
+}
+
+func TestLifecyclePreflightUsesInstalledStateOnlyForTheBoundReview(t *testing.T) {
+	for _, test := range []struct {
+		name                string
+		observation         BoundObservation
+		changed, unreviewed bool
+		expected            ProofState
+	}{
+		{"verified", BoundObservation{Proof{ProofVerified, reviewedAt}, episodeDigest(66)}, false, false, ProofVerified},
+		{"absent package", BoundObservation{Proof{ProofMissing, reviewedAt}, episodeDigest(66)}, false, false, ProofMissing},
+		{"mismatched package", BoundObservation{Proof{ProofContradicted, reviewedAt}, episodeDigest(66)}, false, false, ProofContradicted},
+		{"unavailable source", BoundObservation{}, false, false, ProofUnknown},
+		{"invalid digest", BoundObservation{Proof{ProofVerified, reviewedAt}, "invalid"}, false, false, ProofUnknown},
+		{"stale snapshot", BoundObservation{Proof{ProofVerified, reviewedAt.Add(-ObservationTTL)}, episodeDigest(66)}, false, false, ProofUnknown},
+		{"monitor loss", BoundObservation{Proof{ProofVerified, reviewedAt}, episodeDigest(66)}, true, false, ""},
+		{"unreviewed target", BoundObservation{}, false, true, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			o, intent, _, monitor, _ := preflightObserverFixture(t)
+			if test.changed {
+				after := monitor
+				after.MonitorLossEpoch++
+				o.ovsdb = &lifecycleMonitorFixture{observations: [2]OVSDBObservation{monitor, after}}
+			}
+			if test.unreviewed {
+				intent.TargetManifestSHA256 = episodeDigest(90)
+			}
+			called := false
+			o.WithInstalledPackageObserver(func(_ context.Context, platform Platform, build Build) BoundObservation {
+				row, _, _ := reviewedFixture()
+				if platform != row.Platform || build != row.From {
+					t.Fatalf("unreviewed installed tuple reached the provider: %+v %+v", platform, build)
+				}
+				called = true
+				return test.observation
+			})
+			report := o.Check(t.Context(), intent)
+			var observed ProofState
+			for _, check := range report.Assessment.Checks {
+				if check.Key == "installed-package-state" {
+					observed = check.State
+				}
+			}
+			shouldRead := !test.unreviewed
+			if called != shouldRead || observed != test.expected {
+				t.Fatalf("unexpected installed package check %q: %+v", observed, report.Assessment)
+			}
+			if report.Assessment.Rollback != RollbackUnknown || report.Observations.PreviousPackages.Value != "" ||
+				report.Assessment.State == EvidenceCurrent || test.changed && report.Observations.InstalledPackageState.Value != "" {
+				t.Fatalf("installed snapshot incorrectly established recovery or survived a reconnect: %+v", report)
+			}
+		})
 	}
 }

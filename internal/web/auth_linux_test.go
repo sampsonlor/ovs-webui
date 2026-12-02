@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -111,6 +112,14 @@ func TestBrowserLoginOriginCookieAndReauthentication(t *testing.T) {
 	out := browserCall(h, "GET", "/session", nil, cookie, "", "")
 	if out.Code != 200 || strings.Contains(out.Body.String(), "ovsg_") || strings.Contains(out.Body.String(), browserPassword) {
 		t.Fatal("invalid session response", out.Code, out.Body.String())
+	}
+	var current struct {
+		AssignedRoleNames []string `json:"assigned_role_names"`
+		PrincipalID       string   `json:"principal_id"`
+	}
+	if err := json.Unmarshal(out.Body.Bytes(), &current); err != nil || current.PrincipalID != session["principal_id"] ||
+		!slices.Equal(current.AssignedRoleNames, []string{"Administrator"}) {
+		t.Fatal("browser session omitted its current account role", err)
 	}
 	for _, token := range []string{"", "invalid"} {
 		out = browserCall(h, "POST", "/session/reauthentication", map[string]string{"password": browserPassword}, cookie, token, "https://console.example")

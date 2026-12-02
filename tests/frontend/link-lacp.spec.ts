@@ -129,4 +129,40 @@ test('Link and LACP observes an exact native Port through one durable Job', asyn
     panel.getByText('Configured LACP', { exact: false }),
   ).toBeVisible();
   expect(posts).toHaveLength(1);
+
+  await page.goto(fixture.origin + '/admin/settings');
+  await page.getByLabel('View depth', { exact: true }).selectOption('expert');
+  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  const apiResult = fixture.origin + `${diagnostic}/${accepted.job_id}`;
+  let release = () => {};
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(apiResult, async route => {
+    await hold;
+    await route.fulfill({ json: {
+      ...result, state: 'truncated', partial: true, truncated: true, reason_code: 'FIXTURE_OUTPUT_LIMIT',
+    } });
+  });
+  try {
+    await page.goto(fixture.origin + `/operations/diagnostics?job_id=${accepted.job_id}`);
+    const localized = page.getByRole('region', { name: '链路与 LACP 结果', exact: true });
+    await expect(localized.getByText('正在加载权威状态…', { exact: true })).toBeVisible();
+    release();
+    await expect(localized.getByText('结果已达到输出上限，可能还有其他端口或接口。', { exact: true })).toBeVisible();
+    await expect(localized.getByText('FIXTURE_OUTPUT_LIMIT', { exact: true })).toBeVisible();
+    await expect(localized.getByRole('columnheader', { name: '当前 LACP 状态', exact: true })).toBeVisible();
+    await expect(localized.getByRole('link', { name: `端口 · ${target.management_id}`, exact: true }).first())
+      .toHaveAttribute('href', `/ports/${target.management_id}`);
+    expect(posts).toHaveLength(1);
+  } finally {
+    release();
+    await page.unroute(apiResult);
+  }
+  await page.route(apiResult, route => route.fulfill({ status: 403, json: { code: 'CAPABILITY_DENIED' } }));
+  try {
+    await page.reload();
+    await expect(page.getByRole('status').filter({ hasText: '当前权限或连接状态不允许执行此诊断。' })).toBeVisible();
+    await expect(page.getByRole('region', { name: '链路与 LACP 结果', exact: true })).toHaveCount(0);
+  } finally {
+    await page.unroute(apiResult);
+  }
 });

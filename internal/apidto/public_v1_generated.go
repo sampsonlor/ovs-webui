@@ -249,6 +249,7 @@ type Session struct {
 	CsrfToken             string                     `json:"csrf_token"`
 	RequestEpochs         map[string]json.RawMessage `json:"request_epochs"`
 	ServerTime            DateTime                   `json:"server_time"`
+	AssignedRoleNames     []string                   `json:"assigned_role_names,omitempty"`
 	ExtraFields           map[string]json.RawMessage `json:"-"`
 }
 
@@ -554,46 +555,47 @@ func (v Problem) MarshalJSON() ([]byte, error) {
 }
 
 type Resource struct {
-	Id                  Id                         `json:"id"`
-	State               string                     `json:"state"`
-	Sequence            Sequence                   `json:"sequence"`
-	ResourceKind        string                     `json:"resource_kind"`
-	Source              Source                     `json:"source"`
-	AllowedActions      []string                   `json:"allowed_actions"`
-	NativeTunnel        StaticTunnelObservation    `json:"native_tunnel,omitempty"`
-	NativeMirror        MirrorObservation          `json:"native_mirror,omitempty"`
-	NativeQos           QoSObservation             `json:"native_qos,omitempty"`
-	LinuxQos            LinuxQoSObservation        `json:"linux_qos,omitempty"`
-	QosRateEdit         QoSRateEdit                `json:"qos_rate_edit,omitempty"`
-	QosDetach           QoSRateEdit                `json:"qos_detach,omitempty"`
-	QosAttach           QoSAttachStatus            `json:"qos_attach,omitempty"`
-	NativeTelemetry     TelemetryObservation       `json:"native_telemetry,omitempty"`
-	TelemetryWrite      TelemetryWrite             `json:"telemetry_write,omitempty"`
-	Statistics          Statistics                 `json:"statistics,omitempty"`
-	Name                string                     `json:"name,omitempty"`
-	InterfaceRef        ResourceRef                `json:"interface_ref,omitempty"`
-	PortRef             json.RawMessage            `json:"port_ref,omitempty"`
-	BridgeRef           json.RawMessage            `json:"bridge_ref,omitempty"`
-	PortName            json.RawMessage            `json:"port_name,omitempty"`
-	BridgeName          json.RawMessage            `json:"bridge_name,omitempty"`
-	NativeUuid          Id                         `json:"native_uuid,omitempty"`
-	Address             string                     `json:"address,omitempty"`
-	Mac                 json.RawMessage            `json:"mac,omitempty"`
-	Family              string                     `json:"family,omitempty"`
-	Ifindex             int64                      `json:"ifindex,omitempty"`
-	InterfaceName       string                     `json:"interface_name,omitempty"`
-	Lldp                LldpAdvertisement          `json:"lldp,omitempty"`
-	Fdb                 FdbObservation             `json:"fdb,omitempty"`
-	Endpoint            EndpointObservation        `json:"endpoint,omitempty"`
-	Components          []HealthComponent          `json:"components,omitempty"`
-	CapabilityEvidence  ManagementCapability       `json:"capability_evidence,omitempty"`
-	AuthenticationReady bool                       `json:"authentication_ready,omitempty"`
-	ConfigurationReady  bool                       `json:"configuration_ready,omitempty"`
-	HealthChange        HealthChange               `json:"health_change,omitempty"`
-	ValidForMs          int64                      `json:"valid_for_ms,omitempty"`
-	RuntimeAssociation  string                     `json:"runtime_association,omitempty"`
-	RelatedObjectRefs   []ResourceRef              `json:"related_object_refs,omitempty"`
-	ExtraFields         map[string]json.RawMessage `json:"-"`
+	Id                  Id                            `json:"id"`
+	State               string                        `json:"state"`
+	Sequence            Sequence                      `json:"sequence"`
+	ResourceKind        string                        `json:"resource_kind"`
+	Source              Source                        `json:"source"`
+	AllowedActions      []string                      `json:"allowed_actions"`
+	NativeTunnel        StaticTunnelObservation       `json:"native_tunnel,omitempty"`
+	NativeMirror        MirrorObservation             `json:"native_mirror,omitempty"`
+	NativeQos           QoSObservation                `json:"native_qos,omitempty"`
+	LinuxQos            LinuxQoSObservation           `json:"linux_qos,omitempty"`
+	QosRateEdit         QoSRateEdit                   `json:"qos_rate_edit,omitempty"`
+	QosDetach           QoSRateEdit                   `json:"qos_detach,omitempty"`
+	QosAttach           QoSAttachStatus               `json:"qos_attach,omitempty"`
+	NativeTelemetry     TelemetryObservation          `json:"native_telemetry,omitempty"`
+	TelemetryWrite      TelemetryWrite                `json:"telemetry_write,omitempty"`
+	Statistics          Statistics                    `json:"statistics,omitempty"`
+	Name                string                        `json:"name,omitempty"`
+	InterfaceRef        ResourceRef                   `json:"interface_ref,omitempty"`
+	PortRef             json.RawMessage               `json:"port_ref,omitempty"`
+	BridgeRef           json.RawMessage               `json:"bridge_ref,omitempty"`
+	PortName            json.RawMessage               `json:"port_name,omitempty"`
+	BridgeName          json.RawMessage               `json:"bridge_name,omitempty"`
+	NativeUuid          Id                            `json:"native_uuid,omitempty"`
+	Address             string                        `json:"address,omitempty"`
+	Mac                 json.RawMessage               `json:"mac,omitempty"`
+	Family              string                        `json:"family,omitempty"`
+	Ifindex             int64                         `json:"ifindex,omitempty"`
+	InterfaceName       string                        `json:"interface_name,omitempty"`
+	Lldp                LldpAdvertisement             `json:"lldp,omitempty"`
+	Fdb                 FdbObservation                `json:"fdb,omitempty"`
+	Endpoint            EndpointObservation           `json:"endpoint,omitempty"`
+	Components          []HealthComponent             `json:"components,omitempty"`
+	CapabilityEvidence  ManagementCapability          `json:"capability_evidence,omitempty"`
+	AuthenticationReady bool                          `json:"authentication_ready,omitempty"`
+	ConfigurationReady  bool                          `json:"configuration_ready,omitempty"`
+	HealthChange        HealthChange                  `json:"health_change,omitempty"`
+	LifecyclePreflight  OVSLifecyclePreflightEvidence `json:"lifecycle_preflight,omitempty"`
+	ValidForMs          int64                         `json:"valid_for_ms,omitempty"`
+	RuntimeAssociation  string                        `json:"runtime_association,omitempty"`
+	RelatedObjectRefs   []ResourceRef                 `json:"related_object_refs,omitempty"`
+	ExtraFields         map[string]json.RawMessage    `json:"-"`
 }
 
 func (v *Resource) UnmarshalJSON(data []byte) error {
@@ -2031,6 +2033,17 @@ type LabelCommand struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 }
+type UserPortLabel struct {
+	PortId             Id     `json:"port_id"`
+	InstanceGeneration Id     `json:"instance_generation"`
+	Label              string `json:"label"`
+	Revision           string `json:"revision"`
+}
+type UserPortLabelCommand struct {
+	RequestId          RequestId `json:"request_id"`
+	ExpectedGeneration Id        `json:"expected_generation"`
+	Label              string    `json:"label"`
+}
 type UserCreateCommand struct {
 	RequestId RequestId `json:"request_id"`
 	Username  string    `json:"username"`
@@ -2106,6 +2119,7 @@ type LocalAAAStatus struct {
 	TacacsStatus       string                     `json:"tacacs_status"`
 	TacacsReason       string                     `json:"tacacs_reason"`
 	ProviderTest       string                     `json:"provider_test"`
+	LocalAdminSignInAt DateTime                   `json:"local_admin_sign_in_at,omitempty"`
 	ExtraFields        map[string]json.RawMessage `json:"-"`
 }
 

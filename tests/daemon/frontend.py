@@ -78,11 +78,13 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
     # respect the production per-account authentication budget.
     for name, role in [('browser-admin', 'Administrator'), ('browser-deadline', 'Administrator'),
                        ('browser-page-admin', 'Administrator'), ('browser-page-reader', 'Reader'),
+                       ('browser-aaa-emergency', 'Administrator'), ('browser-aaa-security', 'SecurityAdmin'),
                        ('browser-role-admin', 'Administrator'),
                        ('browser-user-roles-admin', 'Administrator'), ('browser-user-role-target', 'Reader'),
                        ('browser-user-password-admin', 'Administrator'), ('browser-user-password-target', 'Reader'),
                        ('browser-page-search', 'Reader'),
                        ('browser-operator-guide', 'Reader'),
+                       ('browser-port-label-owner', 'NetworkAdmin'), ('browser-port-label-reader', 'Reader'),
                        ('browser-management-network', 'Reader'), ('browser-management-backup', 'Administrator'),
                        ('browser-reader', 'Reader'), ('browser-auth-diagnostics', 'Reader'), ('browser-revoke', 'NetworkAdmin'),
                        ('browser-bridge', 'NetworkAdmin'), ('browser-bridge-delete', 'NetworkAdmin'),

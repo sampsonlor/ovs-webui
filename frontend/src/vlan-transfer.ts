@@ -1,5 +1,6 @@
 import type { Port, PortsPage, Session, VLANConfigurationImportCommand, VLANMigrationTarget } from '../../clients/typescript/public-v1.generated';
 import { has } from './policy.ts';
+import { label, type Locale } from './preferences.ts';
 
 export const vlanTransferRoute = '/admin/configuration-transfer';
 export const vlanExportPath = '/configuration/vlan-export';
@@ -168,18 +169,18 @@ export function vlanTransferMappings(document: VlanTransferDocument, generation:
   return mappings;
 }
 
-export function vlanTransferError(code: string): string {
-  if (code === 'CONFIG_DOCUMENT_LIMIT') return 'Choose a nonempty Port VLAN JSON file up to 24 KiB.';
-  if (code === 'CONFIG_EXPORT_CHECKSUM_MISMATCH') return 'The exported bytes did not match the checksum.';
-  if (code === 'CONFIG_EXPORT_SCOPE_CHANGED') return 'The export did not match the selected Ports and generation.';
-  if (code === 'CONFIG_DOCUMENT_INVALID') return 'The file is invalid for the managed Port VLAN format.';
-  if (code === 'CONFIG_MAPPING_REQUIRED') return 'Review explicit destination mappings before staging again.';
-  if (code === 'CONFIG_MIGRATION_REVIEW_REQUIRED') return 'Load and review the destination Bridge and Interface for each cross-generation mapping.';
-  if (code === 'CONFIG_MIGRATION_TARGET_UNPROVEN') return 'The destination evidence is unavailable. For a system Interface, wait for a fresh Linux device observation and review again.';
-  if (code === 'CONFIG_MIGRATION_TARGET_CHANGED' || code === 'CONFIG_MIGRATION_RESTAGE_REQUIRED') return 'The reviewed destination changed. Select and review the current destination again.';
-  if (code === 'CONFIG_EXACT_FIELDS_REQUIRED') return 'Exact Restore requires an explicit VLAN mode, tag and trunk list for every source Port.';
-  if (code === 'CONFIG_DESTINATION_MEMBER_CHANGED') return 'A destination member changed. Refresh the Port inventory and review the mappings again.';
-  if (code === 'CONFIG_EXACT_BEFORE_UNSUPPORTED') return 'A destination has VLAN settings outside the supported Exact Restore scope.';
-  if (code === 'CONFIG_PORT_UNPROVEN' || code === 'CONFIG_PORT_SHAPE_UNPROVEN') return 'The current Port and its member do not qualify for this VLAN transfer.';
-  return 'The configuration transfer could not be completed.';
+export function vlanTransferError(code: string, locale: Locale = 'en-US'): string {
+  if (code === 'CONFIG_DOCUMENT_LIMIT') return label(locale, 'Choose a nonempty Port VLAN JSON file up to 24 KiB.', '请选择非空的端口 VLAN JSON 文件，大小不能超过 24 KiB。');
+  if (code === 'CONFIG_EXPORT_CHECKSUM_MISMATCH') return label(locale, 'The exported bytes did not match the checksum.', '导出的文件内容与校验和不符。');
+  if (code === 'CONFIG_EXPORT_SCOPE_CHANGED') return label(locale, 'The export did not match the selected Ports and generation.', '导出内容与所选端口或实例代际不符。');
+  if (code === 'CONFIG_DOCUMENT_INVALID') return label(locale, 'The file is invalid for the managed Port VLAN format.', '文件不符合受管端口的 VLAN 格式。');
+  if (code === 'CONFIG_MAPPING_REQUIRED') return label(locale, 'Review explicit destination mappings before staging again.', '请先审阅明确的目标映射，再重新暂存。');
+  if (code === 'CONFIG_MIGRATION_REVIEW_REQUIRED') return label(locale, 'Load and review the destination Bridge and Interface for each cross-generation mapping.', '请为每条跨代际映射读取并审阅目标网桥和接口。');
+  if (code === 'CONFIG_MIGRATION_TARGET_UNPROVEN') return label(locale, 'The destination evidence is unavailable. For a system Interface, wait for a fresh Linux device observation and review again.', '暂时无法取得目标证据。对于 system 接口，请等待新的 Linux 设备观测后重新审阅。');
+  if (code === 'CONFIG_MIGRATION_TARGET_CHANGED' || code === 'CONFIG_MIGRATION_RESTAGE_REQUIRED') return label(locale, 'The reviewed destination changed. Select and review the current destination again.', '已审阅的目标已变化。请重新选择并审阅当前目标。');
+  if (code === 'CONFIG_EXACT_FIELDS_REQUIRED') return label(locale, 'Exact Restore requires an explicit VLAN mode, tag and trunk list for every source Port.', '精确恢复需要为每个源端口明确指定 VLAN 模式、标签和 Trunk 列表。');
+  if (code === 'CONFIG_DESTINATION_MEMBER_CHANGED') return label(locale, 'A destination member changed. Refresh the Port inventory and review the mappings again.', '目标成员接口已变化。请刷新端口清单并重新审阅映射。');
+  if (code === 'CONFIG_EXACT_BEFORE_UNSUPPORTED') return label(locale, 'A destination has VLAN settings outside the supported Exact Restore scope.', '有目标端口的 VLAN 设置超出精确恢复支持范围。');
+  if (code === 'CONFIG_PORT_UNPROVEN' || code === 'CONFIG_PORT_SHAPE_UNPROVEN') return label(locale, 'The current Port and its member do not qualify for this VLAN transfer.', '当前端口和成员接口不符合此次 VLAN 导入条件。');
+  return label(locale, 'The configuration transfer could not be completed.', '配置导入导出未能完成。');
 }

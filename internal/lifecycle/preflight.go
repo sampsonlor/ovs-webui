@@ -140,6 +140,7 @@ type ManagementBackupObservation struct {
 
 type Observations struct {
 	Installed                                               PackageObservation
+	InstalledPackageState                                   BoundObservation
 	Database, Switch                                        DaemonObservation
 	Schema, Generation, TargetArtifacts, LiveManagementPath BoundObservation
 	ManagementBackup                                        ManagementBackupObservation
@@ -242,6 +243,10 @@ func (p *Policy) Evaluate(now time.Time, intent Intent, observations Observation
 		{"package-recovery", result.Packages.Evidence},
 		{"native-configuration-recovery", result.NativeConfiguration.Evidence},
 		{"management-path-recovery", result.ManagementPath.Evidence},
+	}
+	if installedState := observations.InstalledPackageState; installedState.State != "" {
+		state := match(now, installedState.Proof, digest(installedState.Value), true)
+		result.Checks = append(result.Checks, Check{"installed-package-state", state})
 	}
 	from, _ := releaseVersion(review.From.Version)
 	to, _ := releaseVersion(review.To.Version)

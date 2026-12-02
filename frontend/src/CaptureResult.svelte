@@ -5,6 +5,7 @@
   import LoadNotice from './LoadNotice.svelte';
   import Status from './Status.svelte';
   import { controller, errorText, refPath, type Model } from './model';
+  import { label, type Locale } from './preferences';
   import { has } from './policy';
   import { saveVerifiedArtifact } from './artifact-download';
   import { terminalDiagnosticJob } from './diagnostics';
@@ -13,10 +14,13 @@
     captureRoute, readVerifiedCapture,
   } from './packet-capture';
 
-  let { id, model, expert, job }: { id: string; model: Model; expert: boolean; job?: Record<string, unknown> } = $props();
+  let { id, model, expert, job, locale }: {
+    id: string; model: Model; expert: boolean; job?: Record<string, unknown>; locale: Locale;
+  } = $props();
+  const t = (en: string, zh: string) => label(locale, en, zh);
   let expired = $state(false);
   let downloading = $state(false);
-  let message = $state('');
+  let feedback = $state<{ state: 'downloaded' } | { state: 'stopped'; error: string } | null>(null);
   let mounted = true;
   onDestroy(() => (mounted = false));
   const permitted = $derived(model.sessionReady && capturePermission(model.session) && has(model.session, 'artifacts.read'));
@@ -48,15 +52,15 @@
         currentArtifact.sha256 === started.sha256 && currentArtifact.expires_at === started.expires_at;
     };
     downloading = true;
-    message = '';
+    feedback = null;
     try {
       const bytes = await readVerifiedCapture(jobID, started, (part) =>
         controller.api.read<CapturePart>(`${capturePath}/${jobID}/parts?part=${part}`), active);
       if (!active() || Date.now() >= Date.parse(started.expires_at)) return;
       saveVerifiedArtifact(bytes, `ovs-webui-capture-${jobID}.pcap`, 'application/vnd.tcpdump.pcap');
-      message = 'Capture verified. Download requested.';
+      feedback = { state: 'downloaded' };
     } catch (error) {
-      if (active()) message = `Download stopped. ${errorText(error)}`;
+      if (active()) feedback = { state: 'stopped', error: errorText(error) };
       void controller.refresh();
     } finally {
       downloading = false;
@@ -65,40 +69,47 @@
 </script>
 
 <section class="panel" aria-labelledby="capture-result-heading">
-  <h2 id="capture-result-heading">Packet Capture result</h2>
+  <h2 id="capture-result-heading">{t('Packet Capture result', '抓包结果')}</h2>
   {#if job && !terminalDiagnosticJob(job.state)}
-    <p role="status"><Status value={String(job.state)} /> The Job has not published a capture file yet.</p>
+    <p role="status"><Status value={String(job.state)} /> {t('The Job has not published a capture file yet.', '作业尚未发布抓包文件。')}</p>
     {#if model.sessionReady && canCancelCapture(job, model.session)}
-      <button disabled={model.busy || !!model.pending} onclick={() => controller.cancelCapture(id)}>Cancel capture</button>
+      <button disabled={model.busy || !!model.pending} onclick={() => controller.cancelCapture(id)}>{t('Cancel capture', '取消抓包')}</button>
     {/if}
   {:else if !permitted}
-    <p class="notice warning" role="status">Current permissions do not allow capture downloads.</p>
+    <p class="notice warning" role="status">{t('Current permissions do not allow capture downloads.', '当前权限不允许下载抓包文件。')}</p>
   {:else if artifact}
     {@const target = has(model.session, 'inventory.read') ? refPath(artifact.target_ref) : null}
+    {@const profile = captureProfiles.find(({ id }) => id === artifact.profile)}
     <dl>
-      <dt>Capture result</dt><dd><Status value={artifact.state} /></dd>
-      <dt>Interface</dt><dd>{#if target}<Link href={target}>Review Interface</Link>{:else}Approved capture target{/if}{#if expert}<small class="mono">{artifact.target_ref.id}</small>{/if}</dd>
-      <dt>Profile</dt><dd>{captureProfiles.find(({ id }) => id === artifact?.profile)?.label}</dd>
-      <dt>Captured packets</dt><dd>{artifact.packets}</dd>
-      <dt>File size</dt><dd>{artifact.bytes.toLocaleString()} bytes</dd>
-      <dt>Started</dt><dd><time datetime={artifact.started_at}>{artifact.started_at}</time></dd>
-      <dt>Ended</dt><dd><time datetime={artifact.ended_at}>{artifact.ended_at}</time></dd>
-      <dt>Expires</dt><dd><time datetime={artifact.expires_at}>{artifact.expires_at}</time></dd>
+      <dt>{t('Capture result', '抓包结果')}</dt><dd><Status value={artifact.state} /></dd>
+      <dt>{t('Interface', '接口')}</dt><dd>{#if target}<Link href={target}>{t('Review Interface', '查看接口')}</Link>{:else}{t('Approved capture target', '已批准的抓包目标')}{/if}{#if expert}<small class="mono">{artifact.target_ref.id}</small>{/if}</dd>
+      <dt>{t('Profile', '抓包配置')}</dt><dd>{profile ? t(profile.label, profile.chinese) : artifact.profile}</dd>
+      <dt>{t('Captured packets', '已抓取数据包数')}</dt><dd>{artifact.packets}</dd>
+      <dt>{t('File size', '文件大小')}</dt><dd>{t(`${artifact.bytes.toLocaleString()} bytes`, `${artifact.bytes.toLocaleString('zh-CN')} 字节`)}</dd>
+      <dt>{t('Started', '开始时间')}</dt><dd><time datetime={artifact.started_at}>{artifact.started_at}</time></dd>
+      <dt>{t('Ended', '结束时间')}</dt><dd><time datetime={artifact.ended_at}>{artifact.ended_at}</time></dd>
+      <dt>{t('Expires', '过期时间')}</dt><dd><time datetime={artifact.expires_at}>{artifact.expires_at}</time></dd>
       {#if expert}
         <dt>SHA-256</dt><dd class="mono">{artifact.sha256}</dd>
-        {#if artifact.reason_code}<dt>Reason code</dt><dd class="mono">{artifact.reason_code}</dd>{/if}
+        {#if artifact.reason_code}<dt>{t('Reason code', '原因代码')}</dt><dd class="mono">{artifact.reason_code}</dd>{/if}
       {/if}
     </dl>
-    {#if artifact.state === 'no-data'}<p>No matching packets were observed.</p>{/if}
-    {#if artifact.state === 'truncated'}<p>The capture reached its packet or byte limit.</p>{/if}
-    {#if artifact.state === 'partial'}<p>The capture ended before all requested observation time elapsed.</p>{/if}
-    {#if expired}<p class="notice warning" role="status">This capture file has expired.</p>{/if}
-    <button class="primary" disabled={expired || downloading} onclick={download}>{downloading ? 'Verifying capture…' : 'Download verified PCAP'}</button>
-    {#if message}<p role="status">{message}</p>{/if}
+    {#if artifact.state === 'no-data'}<p>{t('No matching packets were observed.', '未观测到匹配的数据包。')}</p>{/if}
+    {#if artifact.state === 'truncated'}<p>{t('The capture reached its packet or byte limit.', '抓包已达到数据包数或字节数上限。')}</p>{/if}
+    {#if artifact.state === 'partial'}<p>{t('The capture ended before all requested observation time elapsed.', '抓包在所请求的观测时限结束前停止。')}</p>{/if}
+    {#if expired}<p class="notice warning" role="status">{t('This capture file has expired.', '此抓包文件已过期。')}</p>{/if}
+    <button class="primary" disabled={expired || downloading} onclick={download}>{downloading
+      ? t('Verifying capture…', '正在校验抓包文件…') : t('Download verified PCAP', '下载已校验的 PCAP')}</button>
+    {#if feedback}
+      <p role="status">{feedback.state === 'downloaded'
+        ? t('Capture verified. Download requested.', '抓包文件已校验，已请求下载。')
+        : t(`Download stopped. ${feedback.error}`, `下载已停止。${feedback.error}`)}</p>
+    {/if}
   {:else if job?.state === 'cancelled'}
-    <p role="status">The capture was cancelled. No capture file is available.</p>
+    <p role="status">{t('The capture was cancelled. No capture file is available.', '抓包已取消，没有可用的抓包文件。')}</p>
   {:else if model.captureArtifact.error === 'CAPTURE_ARTIFACT_UNAVAILABLE' || model.captureArtifact.error === 'CAPTURE_INTERFACE_NOT_AUTHORIZED'}
-    <p class="notice warning" role="status">The capture file is unavailable or expired.{job ? '' : ' The Job may still be running.'}</p>
-  {:else}<LoadNotice load={model.captureArtifact} />{/if}
-  <p><Link href={captureRoute}>Back to Packet Capture</Link></p>
+    <p class="notice warning" role="status">{t('The capture file is unavailable or expired.', '抓包文件不可用或已过期。')}{job
+      ? '' : t(' The Job may still be running.', '作业可能仍在运行。')}</p>
+  {:else}<LoadNotice load={model.captureArtifact} {locale} />{/if}
+  <p><Link href={captureRoute}>{t('Back to Packet Capture', '返回抓包')}</Link></p>
 </section>

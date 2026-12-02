@@ -36,33 +36,34 @@ func WithRequest(ctx context.Context, r Request) context.Context {
 func RequestFrom(ctx context.Context) Request { r, _ := ctx.Value(requestKey{}).(Request); return r }
 
 type Job struct {
-	RelatedObjects  []apitypes.Ref `json:"related_object_refs,omitempty"`
-	ID              string         `json:"id"`
-	Sequence        string         `json:"sequence"`
-	State           string         `json:"state"`
-	Operation       string         `json:"operation"`
-	Owner           string         `json:"owner_id"`
-	Capability      string         `json:"capability"`
-	Resource        *apitypes.Ref  `json:"resource_ref"`
-	Correlation     string         `json:"correlation_id"`
-	RequestID       string         `json:"request_id,omitempty"`
-	RequestDomain   string         `json:"request_domain,omitempty"`
-	RequestEpoch    string         `json:"request_epoch,omitempty"`
-	Credential      string         `json:"credential_id,omitempty"`
-	ChangeSet       string         `json:"changeset_id,omitempty"`
-	Transaction     string         `json:"transaction_id,omitempty"`
-	Cancellable     bool           `json:"cancellable"`
-	CancelRequested bool           `json:"cancel_requested"`
-	Dispatch        string         `json:"dispatch_state"`
-	Business        string         `json:"business_outcome"`
-	Commit          string         `json:"commit_outcome"`
-	Applied         string         `json:"applied_outcome"`
-	Confirmation    string         `json:"confirmation_state"`
-	Reason          string         `json:"reason_code"`
-	Handler         string         `json:"recovery_handler"`
-	Created         time.Time      `json:"created_at"`
-	Updated         time.Time      `json:"updated_at"`
-	Completed       *time.Time     `json:"completed_at"`
+	LifecycleInspection *LifecycleInspection `json:"lifecycle_inspection,omitempty"`
+	RelatedObjects      []apitypes.Ref       `json:"related_object_refs,omitempty"`
+	ID                  string               `json:"id"`
+	Sequence            string               `json:"sequence"`
+	State               string               `json:"state"`
+	Operation           string               `json:"operation"`
+	Owner               string               `json:"owner_id"`
+	Capability          string               `json:"capability"`
+	Resource            *apitypes.Ref        `json:"resource_ref"`
+	Correlation         string               `json:"correlation_id"`
+	RequestID           string               `json:"request_id,omitempty"`
+	RequestDomain       string               `json:"request_domain,omitempty"`
+	RequestEpoch        string               `json:"request_epoch,omitempty"`
+	Credential          string               `json:"credential_id,omitempty"`
+	ChangeSet           string               `json:"changeset_id,omitempty"`
+	Transaction         string               `json:"transaction_id,omitempty"`
+	Cancellable         bool                 `json:"cancellable"`
+	CancelRequested     bool                 `json:"cancel_requested"`
+	Dispatch            string               `json:"dispatch_state"`
+	Business            string               `json:"business_outcome"`
+	Commit              string               `json:"commit_outcome"`
+	Applied             string               `json:"applied_outcome"`
+	Confirmation        string               `json:"confirmation_state"`
+	Reason              string               `json:"reason_code"`
+	Handler             string               `json:"recovery_handler"`
+	Created             time.Time            `json:"created_at"`
+	Updated             time.Time            `json:"updated_at"`
+	Completed           *time.Time           `json:"completed_at"`
 }
 
 // No free-text payload, credential material, native options, HTTP headers or

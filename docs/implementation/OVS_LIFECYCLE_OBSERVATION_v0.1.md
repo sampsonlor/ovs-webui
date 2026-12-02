@@ -72,3 +72,18 @@ Manager 启动后在请求处理之外校验两个 SQLite 镜像、角色清单�
 代次不匹配时，证据会保持未知或撤回。更换材料后须按新审阅内容重新启动 Manager。
 包恢复能力仍未知，需要独立核验依赖闭包、包数据库和服务切换恢复。升级执行、配置恢复检查点、
 管理路径和系统重启也有各自的门禁。
+
+启用 `LIFECYCLE_PACKAGE_ROOT` 时，`installed-package-state` 还会单独校验 Ubuntu Noble 实际的 dpkg 状态文件。
+Manager 只读固定的 `/var/lib/dpkg/status`，最多读取 8 MiB，核对读取前后的文件身份，以及
+`openvswitch-common`、`openvswitch-switch` 和 `python3-openvswitch` 的精确架构和软件包版本。
+三个包均须处于 `install ok installed` 状态。状态文件读取与同一 OVSDB 监听实例的前后核对绑定。
+签名归档提供 `target-artifacts`。系统状态文件提供当时的安装元数据。系统状态不可用时，该项显示未知。
+包管理器事务准入、互斥和回退权限仍需单独核验。
+
+## 记录只读预检
+
+启用上述已审阅目标及已安装软件包核验后，具有 `ovs.lifecycle.manage`、`state.read` 和 `inventory.read` 的用户可在重新认证后提交 `POST /api/v1/ovs-lifecycle/preflights`。请求仅指定请求标识，审阅内容由部署方配置。
+
+Manager 将一次有时限的观测、Job、请求回执和 Audit 共同提交。Job 成功表示只读评估已保存。若评估显示未知或缺少恢复前提，Job 详情会保留当时的状态。当前仍具备所需权限的作业所有者可通过 `GET /api/v1/jobs/{job_id}` 读取原始 `lifecycle_preflight`，其中包含观测时间。新的现场状态请从生命周期证据接口读取。
+
+具有相同身份、权限、请求 epoch 和请求 ID 的重试返回原 Job。计划摘要和底层绑定由 Manager 内部保存。生产 OVS 操作及包事务依然需要独立的执行准入。

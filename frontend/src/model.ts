@@ -25,6 +25,7 @@ import type {
   Session,
   SupportBundleMetadata,
   Transaction,
+  UserPortLabel,
   Validation,
   VLANConfigurationImportCommand,
   VlanInput,
@@ -46,6 +47,7 @@ import {
   canReadPortFavorites, currentFavoritePortPage, isPortFavorite, verifiedFavoritePort,
   type PortFavorite, type PortFavoriteVerification,
 } from './port-favorites.ts';
+import { canReadUserPortLabel, checkedUserPortLabel, userPortLabelPath, validUserPortLabel } from './port-label.ts';
 import { interfaceListPath, readInterfaceQuery } from './interface-query.ts';
 import { backupRestoreRoute, canReadBackupRestore } from './backup-restore.ts';
 import type { InterfaceScope } from './interface-query';
@@ -179,6 +181,7 @@ export type Model = {
   query: string;
   ports: Load<PortsPage>;
   port: Load<Port>;
+  portLabel: Load<UserPortLabel>;
   interfaces: Load<InterfacePage>;
   interface: Load<Interface>;
   interfaceFilter: string;
@@ -213,6 +216,16 @@ export type Model = {
   switchingBonds: Load<SwitchingBonds>;
   switchingVlans: Load<VlanPortPage>;
 };
+export function currentUserPortLabel(model: Model): UserPortLabel | null {
+  const port = model.port.value;
+  if (!model.sessionReady || !canReadUserPortLabel(model.session) ||
+      model.port.status !== 'ready' || model.portLabel.status !== 'ready' || !port ||
+      model.path !== `/ports/${port.management_id}` ||
+      !verifiedFavoritePort(port, { id: port.management_id, generation: port.instance_generation }))
+    return null;
+  return checkedUserPortLabel(model.portLabel.value, port.management_id, port.instance_generation);
+}
+
 function route(value: string) {
   const [path, ...queryParts] = value.split('?');
   const query = queryParts.join('?');
@@ -240,6 +253,7 @@ function initial(path: string): Model {
     ...route(path),
     ports: empty(),
     port: empty(),
+    portLabel: empty(),
     interfaces: empty(),
     interface: empty(),
     ...readInterfaceQuery(route(path).query),
@@ -402,6 +416,7 @@ export class Controller {
         ? readInterfaceQuery(target.query)
         : {}),
       port: empty(),
+      portLabel: empty(),
       interfaces: empty(),
       interface: empty(),
       validation: empty(),
@@ -574,13 +589,19 @@ export class Controller {
         }
       }
       if (path.startsWith('/ports')) {
-        if (parts[1])
+        if (parts[1]) {
           tasks.push(
             read<Port>(`/ports/${parts[1]}`, 'inventory.read').then((port) => {
               changes.port = port;
             }),
           );
-        else
+          const portID = parts[1];
+          if (parts.length === 2 && /^[0-9a-f-]{36}$/.test(portID) && canReadUserPortLabel(session)) {
+            tasks.push(read<UserPortLabel>(userPortLabelPath(portID), 'workspace.read').then((load) => {
+              changes.portLabel = checkedRead(load, (value) => checkedUserPortLabel(value, portID));
+            }));
+          }
+        } else
           tasks.push(
             read<PortsPage>(
               '/ports' +
@@ -1038,6 +1059,7 @@ export class Controller {
           message: errorText(e),
           ports: empty(),
           port: empty(),
+          portLabel: empty(),
           interfaces: empty(),
           interface: empty(),
           workspace: empty(),
@@ -1130,9 +1152,9 @@ export class Controller {
     this.update({ ports: empty() });
     void this.refresh();
   }
-  async mutate(
-    run: () => Promise<Candidate | Accepted>,
-    after?: (value: Candidate | Accepted) => string | null,
+  async mutate<T extends Candidate | Accepted | UserPortLabel>(
+    run: () => Promise<T>,
+    after?: (value: T) => string | null,
   ) {
     if (this.state.busy || !this.state.sessionReady || this.state.pending)
       return;
@@ -1163,6 +1185,20 @@ export class Controller {
         await this.refresh();
       }
     }
+  }
+  setUserPortLabel(review: UserPortLabel, draft: string, desktop: boolean) {
+    const context = this.context;
+    const route = this.routeGeneration;
+    const stillCurrent = () => {
+      const current = currentUserPortLabel(this.state);
+      return desktop && (typeof window === 'undefined' ||
+        (window.isSecureContext && window.location.protocol === 'https:' && window.innerWidth >= 1100)) &&
+        context === this.context && route === this.routeGeneration &&
+        current?.port_id === review.port_id && current.instance_generation === review.instance_generation &&
+        current.revision === review.revision && has(this.state.session, 'workspace.write');
+    };
+    if (!stillCurrent() || !validUserPortLabel(draft)) return;
+    return this.mutate(() => this.api.saveUserPortLabel(review, draft, stillCurrent));
   }
   setManagementDebug(duration: ManagementDebugCommand['duration_seconds']) {
     if (

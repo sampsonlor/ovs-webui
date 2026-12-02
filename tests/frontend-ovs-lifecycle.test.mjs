@@ -83,6 +83,8 @@ await test('OVS Lifecycle keeps verified process, binding and installed build ev
     packageRelease: '3.3.9-1~fixture',
   });
   assert.equal(lifecycleProofLabel('verified'), 'Verified');
+  assert.equal(lifecycleProofLabel('verified', 'zh-CN'), '已验证');
+  assert.equal(ovsLifecycleView(evidence, 'zh-CN').installed.build.source, 'DEB 软件包');
   assert.notEqual(
     lifecycleProofLabel('missing'),
     lifecycleProofLabel('contradicted'),
@@ -118,6 +120,7 @@ await test('OVS Lifecycle withholds current identifiers when a proof is incomple
     lifecycleReason(unavailable.binding.reason),
     /no current binding evidence/,
   );
+  assert.equal(lifecycleReason(unavailable.binding.reason, 'zh-CN'), '监视器缺少当前的绑定证据。');
   assert.equal(unavailable.installed.state, 'unknown');
   assert.equal(unavailable.installed.build, null);
   for (const partial of [

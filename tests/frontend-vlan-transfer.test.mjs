@@ -5,7 +5,7 @@ import { API } from '../frontend/src/api.ts';
 import { Controller } from '../frontend/src/model.ts';
 import {
   canExportVlans, canStageVlans, hasExactVlanFields, readVlanTransferFile, verifyVlanExport, vlanExportURL, vlanImportPath,
-  vlanTransferMappings, vlanTransferMaxBytes, vlanTransferRoute, vlanTransferTarget,
+  vlanTransferError, vlanTransferMappings, vlanTransferMaxBytes, vlanTransferRoute, vlanTransferTarget,
 } from '../frontend/src/vlan-transfer.ts';
 
 function id(number) {
@@ -30,6 +30,12 @@ const data = encode(document);
 const loaded = readVlanTransferFile(data);
 const response = (body, status = 200) => new Response(JSON.stringify(body), {
   status, headers: { 'Content-Type': 'application/json' },
+});
+
+await test('VLAN transfer localizes actionable messages and withholds unrecognized details', () => {
+  assert.equal(vlanTransferError('CONFIG_DOCUMENT_LIMIT'), 'Choose a nonempty Port VLAN JSON file up to 24 KiB.');
+  assert.equal(vlanTransferError('CONFIG_DOCUMENT_LIMIT', 'zh-CN'), '请选择非空的端口 VLAN JSON 文件，大小不能超过 24 KiB。');
+  assert.equal(vlanTransferError('unrecognized private detail', 'zh-CN'), '配置导入导出未能完成。');
 });
 
 await test('VLAN export validates exact generation, Port scope and bytes, and local file preserves omissions', async () => {

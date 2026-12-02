@@ -13,7 +13,7 @@
   import { isMirrorOperation, mirrorMessage } from './mirror';
   import { isQoSOperation, qosMessage } from './qos';
   import { isTelemetryOperation, telemetryMessage } from './telemetry';
-  import type { Locale } from './preferences';
+  import { label, type Locale } from './preferences';
   let {
     model,
     expert,
@@ -23,6 +23,7 @@
     locale,
   }: { model: Model; expert: boolean; desktop: boolean; mobile: boolean; tick: number; locale: Locale } =
     $props();
+  const copy = (en: string, zh: string) => label(locale, en, zh);
   const c = $derived(model.workspace.value?.candidate ?? null);
   const mirror = $derived(c?.intents.some(i => isMirrorOperation(i.operation)) ?? false);
   const tunnel = $derived(c?.intents.some(i => isTunnelOperation(i.operation)) ?? false);
@@ -85,79 +86,71 @@
 
 <header class="page-heading">
   <div>
-    <p class="eyebrow">Shared Change Control</p>
+    <p class="eyebrow">{copy('Shared Change Control', '统一变更控制')}</p>
     <h1>
       {page === 'validations'
-        ? 'Diff & Validation'
+        ? copy('Diff & Validation', '差异与校验')
         : page === 'transactions'
-          ? 'Safe Apply'
-          : 'Candidate Workspace'}
+          ? copy('Safe Apply', '安全应用')
+          : copy('Candidate Workspace', '候选变更工作区')}
     </h1>
-    <p>Candidate → Diff / Validation → Safe Apply → Event / Audit</p>
+    <p>{copy('Candidate → Diff / Validation → Safe Apply → Event / Audit', '候选变更 → 差异与校验 → 安全应用 → 事件与审计')}</p>
   </div>
 </header>
 {#if page === 'candidates' || page === 'candidate'}
-  <LoadNotice load={model.workspace} />
+  <LoadNotice load={model.workspace} {locale} />
   {#if c && resourceID && c.id !== resourceID}
     <div class="notice warning">
-      <strong>This Candidate is no longer current.</strong>
-      <p>
-        Historical execution remains in its transaction and evidence. Your current
-        workspace has a separate identity.
-      </p>
-      <Link href={`/changes/candidates/${c.id}`}>Open current Candidate</Link>
+      <strong>{copy('This Candidate is no longer current.', '该候选变更已失效。')}</strong>
+      <p>{copy('Historical execution remains in its transaction and evidence. Your current workspace has a separate identity.', '历史执行记录保存在原事务及其证据中。当前工作区拥有独立的标识。')}</p>
+      <Link href={`/changes/candidates/${c.id}`}>{copy('Open current Candidate', '打开当前候选变更')}</Link>
     </div>
   {:else if c}
     <div class="summary">
-      <Status value={c.state} /><span>{c.intents.length} staged intents</span><span
+      <Status value={c.state} /><span>{locale === 'zh-CN' ? `已暂存 ${c.intents.length} 项变更意图` : `${c.intents.length} staged intents`}</span><span
         class="mono">{c.id}</span
       >
     </div>
     {#if expert}<p class="mono">
-        Revision {c.revision} · generation {c.instance_generation ?? 'Unknown'}
+        {copy('Revision', '版本')} {c.revision} · {copy('generation', '实例世代')} {c.instance_generation ?? copy('Unknown', '未知')}
       </p>{/if}
     {#each c.checks ?? [] as gate}<div class="notice warning">
         <strong>{telemetry ? telemetryMessage(gate.code, gate.reason || gate.code) : qos ? qosMessage(gate.code) : mirror ? mirrorMessage(gate.code) : tunnel ? tunnelMessage(gate.code) : multicast ? multicastMessage(gate.code) : isolation ? isolationMessage(gate.code) : spanningTree ? treeGateMessage(gate.code) : gate.code}</strong>
         {#if telemetry || qos || mirror || tunnel || spanningTree || isolation || multicast}{#if expert}<code>{gate.code}</code>{/if}{:else}<p>{gate.reason}</p>{/if}
       </div>{/each}
-    {#if c.diff_truncated}<p class="notice warning">
-        Review is incomplete. Applying this Candidate is blocked.
-      </p>{/if}
+    {#if c.diff_truncated}<p class="notice warning">{copy('Review is incomplete. Applying this Candidate is blocked.', '审阅尚未完成，当前候选变更无法应用。')}</p>{/if}
     <Diff fields={c.diff ?? []} {expert} {locale} />
     {#if qos && c.state === 'reconciliation-required'}
-      <p class="notice warning">{qosCreate ? 'Discard the QoS intent and check the currently available profile names before staging again.' : 'Discard the QoS intent and review the current Port and Queues before staging again.'}</p>
+      <p class="notice warning">{qosCreate ? copy('Discard the QoS intent and check the currently available profile names before staging again.', '请丢弃该 QoS 意图，查看当前可用的配置名称后重新暂存。') : copy('Discard the QoS intent and review the current Port and Queues before staging again.', '请丢弃该 QoS 意图，审阅当前端口及队列后重新暂存。')}</p>
     {/if}
     {#if telemetry && (c.state === 'conflict' || c.state === 'reconciliation-required')}
       <div class="notice warning">
-        <strong>Review and restage the exporter change</strong>
-        <p>Discard this intent and review the Bridge exporter before staging it again.</p>
+        <strong>{copy('Review and restage the exporter change', '审阅并重新暂存导出器变更')}</strong>
+        <p>{copy('Discard this intent and review the Bridge exporter before staging it again.', '请丢弃该意图，审阅网桥的导出器后重新暂存。')}</p>
       </div>
     {/if}
-    {#if spanningTree}<section class="notice warning" aria-label="Spanning tree draft boundary"><strong>Spanning tree draft only</strong><p>Review the captured configuration and native parameter checks. Execution and safe timer recovery are not available yet. Apply remains blocked.</p>{#if c.state === 'reconciliation-required'}<p>Configuration, attachment or authority changed. Discard this intent, review the Bridge and prepare a new draft. Rebase cannot replace its captured original.</p>{/if}</section>{/if}
-    {#if spanningTreeExecution}<section class="notice warning" aria-label="Spanning tree change boundary"><strong>Spanning tree Safe Apply</strong><p>Changing or switching protocols can interrupt traffic and management connectivity. Execution checks the current native runtime, preserves the original for guarded compensation and requires management reachability and confirmation. Installed protocol state does not prove network convergence.</p>{#if c.state === 'reconciliation-required'}<p>Discard this intent and review the current Bridge. Rebase cannot replace its captured original.</p>{/if}</section>{/if}
-    {#if multicast && (c.state==='conflict'||c.state==='reconciliation-required')}<section class="notice warning" aria-label="Multicast change needs review"><strong>Review and restage this multicast change</strong><p>Discard this intent and review the current Bridge and Ports before preparing a new change. Rebase cannot replace the captured original or connected graph.</p></section>{/if}
- {#if isolation && (c.state === 'conflict' || c.state === 'reconciliation-required')}<section class="notice warning" aria-label="Isolation change needs review"><strong>Review and restage this isolation change</strong><p>Discard this intent and review the current Port and Bridge before preparing a new change. Rebase cannot replace the captured original or connected graph.</p></section>{/if}
-    {#if topology && c.state === 'reconciliation-required'}<section class="panel"><h2>Review and restage this topology change</h2><p>Native configuration, references or ownership changed. Discard this intent, review the current topology and stage a new request. Rebase cannot replace captured identities or the original recovery image.</p></section>{/if}
+    {#if spanningTree}<section class="notice warning" aria-label={copy('Spanning tree draft boundary', '生成树草稿限制')}><strong>{copy('Spanning tree draft only', '仅生成树草稿')}</strong><p>{copy('Review the captured configuration and native parameter checks. Execution and safe timer recovery are not available yet. Apply remains blocked.', '请审阅已记录的配置及原生参数校验。执行与定时保护恢复尚不可用，当前无法应用。')}</p>{#if c.state === 'reconciliation-required'}<p>{copy('Configuration, attachment or authority changed. Discard this intent, review the Bridge and prepare a new draft. Rebase cannot replace its captured original.', '配置、连接关系或权限已变化。请丢弃该意图并审阅网桥，随后新建草稿。变基会保留原始记录。')}</p>{/if}</section>{/if}
+    {#if spanningTreeExecution}<section class="notice warning" aria-label={copy('Spanning tree change boundary', '生成树变更风险')}><strong>{copy('Spanning tree Safe Apply', '生成树安全应用')}</strong><p>{copy('Changing or switching protocols can interrupt traffic and management connectivity. Execution checks the current native runtime, preserves the original for guarded compensation and requires management reachability and confirmation. Installed protocol state does not prove network convergence.', '修改或切换协议可能中断流量和管理连接。执行时会检查当前的原生运行状态，保留原始记录以支持保护性补偿，并要求验证管理连通性和确认。请另行核对网络是否收敛。')}</p>{#if c.state === 'reconciliation-required'}<p>{copy('Discard this intent and review the current Bridge. Rebase cannot replace its captured original.', '请丢弃该意图并审阅当前网桥。变基会保留原始记录。')}</p>{/if}</section>{/if}
+    {#if multicast && (c.state==='conflict'||c.state==='reconciliation-required')}<section class="notice warning" aria-label={copy('Multicast change needs review', '组播变更需要审阅')}><strong>{copy('Review and restage this multicast change', '审阅并重新暂存此组播变更')}</strong><p>{copy('Discard this intent and review the current Bridge and Ports before preparing a new change. Rebase cannot replace the captured original or connected graph.', '请丢弃该意图并审阅当前网桥和端口，然后准备新变更。变基会保留已记录的原始状态和关联拓扑。')}</p></section>{/if}
+ {#if isolation && (c.state === 'conflict' || c.state === 'reconciliation-required')}<section class="notice warning" aria-label={copy('Isolation change needs review', '隔离变更需要审阅')}><strong>{copy('Review and restage this isolation change', '审阅并重新暂存此隔离变更')}</strong><p>{copy('Discard this intent and review the current Port and Bridge before preparing a new change. Rebase cannot replace the captured original or connected graph.', '请丢弃该意图并审阅当前端口和网桥，然后准备新变更。变基会保留已记录的原始状态和关联拓扑。')}</p></section>{/if}
+    {#if topology && c.state === 'reconciliation-required'}<section class="panel"><h2>{copy('Review and restage this topology change', '审阅并重新暂存此拓扑变更')}</h2><p>{copy('Native configuration, references or ownership changed. Discard this intent, review the current topology and stage a new request. Rebase cannot replace captured identities or the original recovery image.', '原生配置、引用或归属已变化。请丢弃该意图，审阅当前拓扑后暂存新请求。变基会保留已记录的对象标识和原始恢复快照。')}</p></section>{/if}
     {#if c.state === 'reconciliation-required' && c.intents.some((i) => i.operation === 'interface.mtu.set' || i.operation === 'interface.mtu.clear' || i.operation === 'interface.policing.set')}
       <section class="panel">
-        <h2>{c.intents.some((i) => i.operation === 'interface.policing.set') ? 'Review and restage this policing request' : 'Review and restage this MTU request'}</h2>
-        <p>Live configuration or attachment changed. Discard this intent, review the current Interface and stage a new request with its current binding.</p>
+        <h2>{c.intents.some((i) => i.operation === 'interface.policing.set') ? copy('Review and restage this policing request', '审阅并重新暂存此限速请求') : copy('Review and restage this MTU request', '审阅并重新暂存此 MTU 请求')}</h2>
+        <p>{copy('Live configuration or attachment changed. Discard this intent, review the current Interface and stage a new request with its current binding.', '运行中的配置或连接关系已变化。请丢弃该意图并审阅当前接口，然后使用最新绑定暂存新请求。')}</p>
       </section>
     {/if}
     {#if c.state === 'conflict' && !telemetry}
       <section class="panel">
-        <h2>Resolve against this snapshot</h2>
-        <p>
-          Choose explicitly for every intent. Keep current removes your intent; keep mine
-          rebases it onto the current native value.
-        </p>
+        <h2>{copy('Resolve against this snapshot', '按此快照解决冲突')}</h2>
+        <p>{copy('Choose explicitly for every intent. Keep current removes your intent; keep mine rebases it onto the current native value.', '请逐项选择处理方式。保留当前值会移除该意图。保留我的值会使用当前原生值重新建立此意图的基准。')}</p>
         {#each c.intents as intent}<label
-            >Port {intent.object.management_id.slice(0, 8)}<select
+            >{copy('Port', '端口')} {intent.object.management_id.slice(0, 8)}<select
               bind:value={resolutions[intent.intent_id]}
               disabled={!desktop || blocked || !has(model.session, 'workspace.write')}
-              ><option value="">Choose resolution</option><option value="keep-current"
-                >Keep current</option
-              ><option value="keep-mine">Keep mine</option></select
+              ><option value="">{copy('Choose resolution', '选择冲突处理方式')}</option><option value="keep-current"
+                >{copy('Keep current', '保留当前值')}</option
+              ><option value="keep-mine">{copy('Keep mine', '保留我的值')}</option></select
             ></label
           >{/each}
         <button
@@ -168,15 +161,13 @@
             !has(model.session, 'workspace.write') ||
             !c.conflict_snapshot_id ||
             c.intents.some((i) => !resolutions[i.intent_id])}
-          >Rebase reviewed choices</button
+          >{copy('Rebase reviewed choices', '按已审阅的选项更新基准')}</button
         >
-        {#if c.intents.some((i) => i.operation === 'interface.mtu.set' || i.operation === 'interface.mtu.clear')}<p>MTU configuration or attachment changed. Discard this intent, review the current Interface and stage a new request. Rebase cannot change its captured binding.</p>{/if}
-        {#if c.intents.some((i) => i.operation === 'interface.policing.set')}<p>Policing configuration, authority or attachment changed. Discard this intent and review the current Interface before restaging. Rebase cannot replace its captured original.</p>{/if}
+        {#if c.intents.some((i) => i.operation === 'interface.mtu.set' || i.operation === 'interface.mtu.clear')}<p>{copy('MTU configuration or attachment changed. Discard this intent, review the current Interface and stage a new request. Rebase cannot change its captured binding.', 'MTU 配置或连接关系已变化。请丢弃该意图，审阅当前接口并暂存新请求。变基会保留原绑定。')}</p>{/if}
+        {#if c.intents.some((i) => i.operation === 'interface.policing.set')}<p>{copy('Policing configuration, authority or attachment changed. Discard this intent and review the current Interface before restaging. Rebase cannot replace its captured original.', '限速配置、权限或连接关系已变化。请丢弃该意图，审阅当前接口后重新暂存。变基会保留原始记录。')}</p>{/if}
       </section>
     {/if}
-    {#if !desktop}<p class="notice">
-        This device supports review. Prepare and validate new changes on a desktop.
-      </p>{/if}
+    {#if !desktop}<p class="notice">{copy('This device supports review. Prepare and validate new changes on a desktop.', '此设备用于审阅。请在桌面端准备并校验新变更。')}</p>{/if}
     <div class="actions">
       <button
         class="primary"
@@ -185,7 +176,7 @@
           blocked ||
           !has(model.session, 'configuration.validate') ||
           c.state !== 'dirty' ||
-          !!c.consumed_by}>Validate Candidate</button
+          !!c.consumed_by}>{copy('Validate Candidate', '校验候选变更')}</button
       >
       <button
         onclick={() => {
@@ -195,14 +186,11 @@
           blocked ||
           !has(model.session, 'workspace.write') ||
           !c.intents.length ||
-          !!c.consumed_by}>Discard intents…</button
+          !!c.consumed_by}>{copy('Discard intents…', '丢弃暂存意图…')}</button
       >
     </div>
     {#if discard}<div class="notice warning">
-        <p>
-          Discard every staged intent in this revision? Live OVS configuration is
-          unchanged.
-        </p>
+        <p>{copy('Discard every staged intent in this revision? Live OVS configuration is unchanged.', '丢弃此版本中的所有暂存意图？此操作只清除暂存记录。')}</p>
         <button
           onclick={() => {
             discard = false;
@@ -212,33 +200,31 @@
             !desktop ||
             !has(model.session, 'workspace.write') ||
             !!c.consumed_by ||
-            !c.intents.length}>Confirm discard</button
+            !c.intents.length}>{copy('Confirm discard', '确认丢弃')}</button
         ><button
           onclick={() => {
             discard = false;
-          }}>Cancel discard</button
+          }}>{copy('Cancel discard', '取消丢弃')}</button
         >
       </div>{/if}
     {#if model.workspace.value?.latest_validation}<p>
         <Link href={refPath(model.workspace.value.latest_validation)!}
-          >Open latest validation</Link
+          >{copy('Open latest validation', '打开最近一次校验')}</Link
         >
       </p>{/if}
   {/if}
 {:else if page === 'validations'}
-  <LoadNotice load={model.validation} />
+  <LoadNotice load={model.validation} {locale} />
   {#if v}
     <div class="summary">
       <Status value={v.state} /><span
-        >{v.usable ? 'Usable for this revision' : 'Not usable for execution'}</span
-      ><Link href={`/changes/candidates/${v.candidate_id}`}>Candidate</Link><Link
-        href={`/operations/jobs/${v.job_ref.id}`}>Validation Job</Link
+        >{v.usable ? copy('Usable for this revision', '可用于当前版本') : copy('Not usable for execution', '无法用于执行')}</span
+      ><Link href={`/changes/candidates/${v.candidate_id}`}>{copy('Candidate', '候选变更')}</Link><Link
+        href={`/operations/jobs/${v.job_ref.id}`}>{copy('Validation Job', '校验作业')}</Link
       >
     </div>
-    <p>
-      Expires at {v.expires_at}. Validation success and Job completion do not mean that
-      configuration has been applied.
-    </p>
+    <p>{copy(`Expires at ${v.expires_at}. Validation success and Job completion do not mean that configuration has been applied.`,
+      `有效期至 ${v.expires_at}。请查看事务证据，确认配置是否已应用。`)}</p>
     {#each validationGates as gate}<div
         class="notice"
         class:warning={gate.state !== 'allowed'}
@@ -248,33 +234,30 @@
       </div>{/each}
     <Diff fields={v.diff} {expert} {locale} />
     {#if expert}<details>
-        <summary>Validation identity and policy</summary>
+        <summary>{copy('Validation identity and policy', '校验标识与策略')}</summary>
         <dl>
-          <dt>Validation</dt>
+          <dt>{copy('Validation', '校验')}</dt>
           <dd class="mono">{v.id}</dd>
-          <dt>Candidate revision</dt>
+          <dt>{copy('Candidate revision', '候选变更版本')}</dt>
           <dd class="mono">{v.candidate_revision}</dd>
-          <dt>Policy revision</dt>
+          <dt>{copy('Policy revision', '策略版本')}</dt>
           <dd class="mono">{v.policy_revision}</dd>
-          <dt>Risk</dt>
-          <dd>{v.risk ?? 'Unknown'}</dd>
+          <dt>{copy('Risk', '风险')}</dt>
+          <dd>{v.risk ?? copy('Unknown', '未知')}</dd>
         </dl>
       </details>{/if}
     <section class="panel">
-      <h2>Safe Apply</h2>
-      <p>
-        The server starts its confirmation window only after Applied and reachability
-        evidence. If you do not confirm in time, the server attempts protected recovery.
-      </p>
+      <h2>{copy('Safe Apply', '安全应用')}</h2>
+      <p>{copy('The server starts its confirmation window only after Applied and reachability evidence. If you do not confirm in time, the server attempts protected recovery.', '服务端取得配置已应用及连通性证据后才开始计时。超时未确认时，服务端会尝试保护性恢复。')}</p>
       <form onsubmit={reauthenticate} class="actions">
         <label
-          >Verify your password<input
+          >{copy('Verify your password', '输入密码以验证身份')}<input
             type="password"
             autocomplete="current-password"
             bind:value={password}
             required
           /></label
-        ><button disabled={blocked || !desktop}>Verify identity</button>
+        ><button disabled={blocked || !desktop}>{copy('Verify identity', '验证身份')}</button>
       </form>
       <form
         onsubmit={(event) => {
@@ -284,7 +267,7 @@
         }}
       >
         <label
-          >Change reason<input
+          >{copy('Change reason', '变更原因')}<input
             bind:value={reason}
             required
             minlength="3"
@@ -292,8 +275,7 @@
           /></label
         >
         <label class="check"
-          ><input type="checkbox" bind:checked={reviewed} />I reviewed this Diff,
-          including the affected objects, native semantics and recovery constraints.</label
+          ><input type="checkbox" bind:checked={reviewed} />{copy('I reviewed this Diff, including the affected objects, native semantics and recovery constraints.', '我已审阅此差异，包括受影响的对象、原生行为及恢复限制。')}</label
         >
         <button
           type="submit"
@@ -301,69 +283,55 @@
           disabled={blocked ||
             !reviewed ||
             reason.trim().length < 3 ||
-            !applyReady(c, v, model.session, desktop)}>Start Safe Apply</button
+            !applyReady(c, v, model.session, desktop)}>{copy('Start Safe Apply', '启动安全应用')}</button
         >
       </form>
-      {#if !applyReady(c, v, model.session, desktop)}<p class="notice warning">
-          Execution is blocked by device responsibility, current permissions, Candidate
-          revision, validation or server Safe Apply capability. Refresh and review the
-          server checks.
-        </p>{/if}
+      {#if !applyReady(c, v, model.session, desktop)}<p class="notice warning">{copy('Execution is blocked by device responsibility, current permissions, Candidate revision, validation or server Safe Apply capability. Refresh and review the server checks.', '设备职责、当前权限、候选变更版本、校验或服务端安全应用能力限制了执行。请刷新并审阅服务端检查结果。')}</p>{/if}
     </section>
   {:else if !resourceID && model.validation.status === 'ready'}
     <p class="notice" role="status">
-      {locale === 'zh-CN' ? '当前工作区暂无校验记录。' : 'No validation recorded for this workspace.'}
+      {copy('No validation recorded for this workspace.', '当前工作区暂无校验记录。')}
     </p>
   {/if}
 {:else if page === 'transactions' && resourceID}
-  <LoadNotice load={model.transaction} />
+  <LoadNotice load={model.transaction} {locale} />
   {#if t}
     <div class="summary">
       <Status value={t.safe_apply} /><span class="mono">{t.id}</span><Link
-        href={`/operations/jobs/${t.job_ref.id}`}>Execution Job</Link
+        href={`/operations/jobs/${t.job_ref.id}`}>{copy('Execution Job', '执行作业')}</Link
       >
     </div>
     <section class="panel">
-      <h2>Authoritative transaction state</h2>
-      {#if !transactionFresh}<p class="notice warning">
-          This observation is stale. Decisions require fresh server evidence.
-        </p>{/if}
+      <h2>{copy('Authoritative transaction state', '服务端事务状态')}</h2>
+      {#if !transactionFresh}<p class="notice warning">{copy('This observation is stale. Decisions require fresh server evidence.', '当前观测已过期。请取得最新服务端证据后再决定。')}</p>{/if}
       <dl class="state-grid">
-        <dt>Knowledge</dt>
+        <dt>{copy('Knowledge', '结果是否已知')}</dt>
         <dd><Status value={t.knowledge} /></dd>
-        <dt>OVSDB commit</dt>
+        <dt>{copy('OVSDB commit', 'OVSDB 提交')}</dt>
         <dd><Status value={t.commit_outcome} /></dd>
-        <dt>Applied</dt>
+        <dt>{copy('Applied', '应用结果')}</dt>
         <dd><Status value={t.applied_outcome} /></dd>
-        <dt>Health</dt>
+        <dt>{copy('Health', '健康状态')}</dt>
         <dd><Status value={t.health} /></dd>
-        <dt>Safe Apply</dt>
+        <dt>{copy('Safe Apply', '安全应用')}</dt>
         <dd data-testid="safe-state"><Status value={t.safe_apply} /></dd>
-        <dt>Server sequence</dt>
+        <dt>{copy('Server sequence', '服务端序号')}</dt>
         <dd>{t.sequence}</dd>
       </dl>
       {#if t.confirmation_deadline}<div class="notice">
-          <strong>Server confirmation deadline</strong>
+          <strong>{copy('Server confirmation deadline', '服务端确认截止时间')}</strong>
           <p>
-            {t.confirmation_deadline} · {left ?? 'Unknown'} seconds estimated remaining
+            {t.confirmation_deadline} · {copy(`${left ?? 'Unknown'} seconds estimated remaining`, left === null ? '剩余时间未知' : `预计剩余 ${left} 秒`)}
           </p>
-          <p>
-            The countdown is informational. Expiry does not imply rollback completion.
-          </p>
+          <p>{copy('The countdown is informational. Expiry does not imply rollback completion.', '倒计时仅供参考。是否已完成回滚，请查看服务端证据。')}</p>
         </div>{/if}
       {#if ['recovery-required', 'rollback-conflict'].includes(t.safe_apply) || t.knowledge !== 'known'}<div
           class="notice warning"
         >
-          <strong>Recovery requires evidence</strong>
-          <p>
-            Outcome may be unknown or conflict with another writer. Keep the original
-            transaction and request identity; do not submit a replacement.
-          </p>
+          <strong>{copy('Recovery requires evidence', '恢复操作需要证据')}</strong>
+          <p>{copy('Outcome may be unknown or conflict with another writer. Keep the original transaction and request identity; do not submit a replacement.', '结果可能未知，也可能与其他写入冲突。请保留原事务与请求标识，避免再次提交。')}</p>
         </div>{/if}
-      {#if mobile}<p class="notice">
-          Mobile incident view: inspect evidence and request rollback of an existing
-          transaction. Confirm the configuration from a desktop or tablet.
-        </p>{/if}
+      {#if mobile}<p class="notice">{copy('Mobile incident view: inspect evidence and request rollback of an existing transaction. Confirm the configuration from a desktop or tablet.', '移动应急视图支持查看证据并请求回滚现有事务。请在桌面端或平板端确认配置。')}</p>{/if}
       <div class="actions">
         <button
           class="primary"
@@ -373,53 +341,53 @@
             left === null ||
             left <= 0 ||
             !transactionFresh ||
-            !decisionReady(t, model.session, 'confirm')}>Confirm configuration</button
+            !decisionReady(t, model.session, 'confirm')}>{copy('Confirm configuration', '确认配置')}</button
         ><button
           onclick={() => controller.decide('rollback')}
           disabled={blocked ||
             !transactionFresh ||
-            !decisionReady(t, model.session, 'rollback')}>Request rollback</button
+            !decisionReady(t, model.session, 'rollback')}>{copy('Request rollback', '请求回滚')}</button
         ><button onclick={() => controller.refresh()} disabled={model.busy}
-          >Refresh evidence</button
+          >{copy('Refresh evidence', '刷新证据')}</button
         >
       </div>
     </section>
     <section class="panel">
-      <h2>Applied evidence</h2>
+      <h2>{copy('Applied evidence', '应用证据')}</h2>
       <dl>
-        <dt>Source / observation</dt>
+        <dt>{copy('Source / observation', '来源 / 观测时间')}</dt>
         <dd>
-          {t.applied_evidence.provider_id} · {t.applied_evidence.observed_at ?? 'Unknown'}
+          {t.applied_evidence.provider_id} · {t.applied_evidence.observed_at ?? copy('Unknown', '未知')}
         </dd>
-        <dt>Reason</dt>
-        <dd>{t.applied_evidence.reason ?? 'No additional reason reported'}</dd>
-        {#if expert}<dt>next_cfg target / cur_cfg</dt>
+        <dt>{copy('Reason', '原因')}</dt>
+        <dd>{t.applied_evidence.reason ?? copy('No additional reason reported', '没有补充原因')}</dd>
+        {#if expert}<dt>{copy('next_cfg target / cur_cfg', 'next_cfg 目标值 / cur_cfg')}</dt>
           <dd>
-            {t.applied_evidence.next_cfg_target ?? 'Unknown'} / {t.applied_evidence
-              .cur_cfg ?? 'Unknown'}
+            {t.applied_evidence.next_cfg_target ?? copy('Unknown', '未知')} / {t.applied_evidence
+              .cur_cfg ?? copy('Unknown', '未知')}
           </dd>
-          <dt>Generation</dt>
+          <dt>{copy('Generation', '实例世代')}</dt>
           <dd class="mono">{t.instance_generation}</dd>{/if}
       </dl>
     </section>
     {#if t.identity_replacements?.length}
       <section class="panel" data-testid="identity-replacements">
-        <h2>Recovery object identities</h2>
-        <p>Rollback recreates with new identities. A reserved identity is not proof of recovery. Old object links never redirect to a replacement.</p>
+        <h2>{copy('Recovery object identities', '恢复对象标识')}</h2>
+        <p>{copy('Rollback recreates with new identities. A reserved identity is not proof of recovery. Old object links never redirect to a replacement.', '回滚会以新标识重新创建对象。请核对恢复证据以确认保留标识是否生效。旧链接继续指向原对象。')}</p>
         {#each t.identity_replacements as replacement}
           <p>
             {replacement.previous.table} · <Status value={replacement.state} />
             {#if replacement.state === 'restored' && replacement.replacement.table === 'Bridge'}
-              <Link href={'/bridges/' + replacement.replacement.management_id}>Open restored Bridge</Link>
+              <Link href={'/bridges/' + replacement.replacement.management_id}>{copy('Open restored Bridge', '打开已恢复的网桥')}</Link>
             {:else if replacement.state === 'restored' && replacement.replacement.table === 'Port'}
-              <Link href={'/ports/' + replacement.replacement.management_id}>Open restored Port</Link>
+              <Link href={'/ports/' + replacement.replacement.management_id}>{copy('Open restored Port', '打开已恢复的端口')}</Link>
             {/if}
           </p>
           {#if expert}
             <dl>
-              <dt>Previous management ID / OVS UUID</dt>
+              <dt>{copy('Previous management ID / OVS UUID', '原管理 ID / OVS UUID')}</dt>
               <dd class="mono">{replacement.previous.management_id} / {replacement.previous.ovs_uuid}</dd>
-              <dt>Replacement management ID / OVS UUID</dt>
+              <dt>{copy('Replacement management ID / OVS UUID', '替换对象管理 ID / OVS UUID')}</dt>
               <dd class="mono">{replacement.replacement.management_id} / {replacement.replacement.ovs_uuid}</dd>
             </dl>
           {/if}
@@ -427,10 +395,10 @@
       </section>
     {/if}
     <p class="actions">
-      <Link href="/operations/events">Events</Link><Link href="/operations/audit"
-        >Audit</Link
-      ><Link href="/changes/candidate">Current Candidate</Link>
+      <Link href="/operations/events">{copy('Events', '事件')}</Link><Link href="/operations/audit"
+        >{copy('Audit', '审计')}</Link
+      ><Link href="/changes/candidate">{copy('Current Candidate', '当前候选变更')}</Link>
     </p>
-    <p class="mono">Correlation {t.correlation_id}</p>
+    <p class="mono">{copy('Correlation', '关联标识')} {t.correlation_id}</p>
   {/if}
 {/if}

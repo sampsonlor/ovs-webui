@@ -3,12 +3,16 @@
   import type { LldpNeighborPage, Resource } from '../../clients/typescript/public-v1.generated';
   import { controller, navigate, refPath, type Model } from './model';
   import Link from './Link.svelte';
-  import LoadNotice from './LoadNotice.svelte';
-  import Status from './Status.svelte';
+  import ObservationBadge from './ObservationBadge.svelte';
+  import ObservationNotice from './ObservationNotice.svelte';
+  import { formatTime, label, type Locale } from './preferences';
+  import { observationNumber, observationStatus } from './visibility-observation';
   import { neighborScopes } from './neighbors';
-  import { lldpIdentifier, lldpPath, lldpReason, lldpRoute } from './lldp';
+  import { lldpEncoding, lldpIdentifier, lldpPath, lldpReason, lldpRoute } from './lldp';
 
-  let { model, expert }: { model: Model; expert: boolean } = $props();
+  let { model, expert, locale }: { model: Model; expert: boolean; locale: Locale } = $props();
+  const t = (en: string, zh: string) => label(locale, en, zh);
+  const number = (value: number | null | undefined, fallback?: string) => observationNumber(value, locale, fallback);
   const detail = $derived(model.path.startsWith(lldpRoute + '/'));
   const observedItem = $derived(detail && model.resource.status === 'ready' ? model.resource.value as Resource | null : null);
   const item = $derived(observedItem?.source.freshness === 'fresh' ? observedItem : null);
@@ -63,162 +67,171 @@
 {#if detail}
   <div class="breadcrumbs">
     <Link href={lldpPath(model.query, new URLSearchParams(model.query).get('cursor'))}>LLDP</Link>
-    <span>› {advertisement?.system_name || 'LLDP neighbor'}</span>
+    <span>› {advertisement?.system_name || t('LLDP neighbor', 'LLDP 邻居')}</span>
   </div>
 {/if}
 <header class="page-heading">
   <div>
-    <p class="eyebrow">Visibility</p>
-    <h1>{detail ? advertisement?.system_name || 'LLDP neighbor' : 'LLDP'}</h1>
-    <p>Review LLDP advertisements received on opted-in managed Interfaces.</p>
+    <p class="eyebrow">{t('Visibility', '可视化')}</p>
+    <h1>{detail ? advertisement?.system_name || t('LLDP neighbor', 'LLDP 邻居') : 'LLDP'}</h1>
+    <p>{t('Review LLDP advertisements received on opted-in managed Interfaces.', '查看已启用采集的受管接口收到的 LLDP 通告。')}</p>
   </div>
-  <button onclick={() => controller.refresh()}>Refresh LLDP</button>
+  <button onclick={() => controller.refresh()}>{t('Refresh LLDP', '刷新 LLDP')}</button>
 </header>
 
-<LoadNotice load={model.resource} />
+<ObservationNotice
+  load={model.resource} {locale}
+  message={model.resource.error.startsWith('LLDP_') || model.resource.error.startsWith('INVALID_LLDP_') || model.resource.error === 'OVS_ASSOCIATION_STALE'
+    ? lldpReason(model.resource.error, locale) : undefined}
+/>
 {#if model.resource.error === 'CURSOR_EXPIRED'}
-  <p class="notice warning" role="status">The LLDP snapshot changed or expired. Restart from the first page to review this scope.</p>
-  <Link href={lldpPath(model.query)}>First LLDP page</Link>
+  <p class="notice warning" role="status">{t('The LLDP snapshot changed or expired. Restart from the first page to review this scope.', 'LLDP 快照已变更或过期，请从此范围的第一页重新查看。')}</p>
+  <Link href={lldpPath(model.query)}>{t('First LLDP page', 'LLDP 第一页')}</Link>
 {/if}
 {#if detail && model.resource.error === 'NOT_FOUND'}
-  <p class="notice warning" role="status">This LLDP advertisement is no longer retained. Review the current capture for its Interface.</p>
+  <p class="notice warning" role="status">{t('This LLDP advertisement is no longer retained. Review the current capture for its Interface.', '已不再保留此 LLDP 通告，请查看其接口的当前采集结果。')}</p>
 {/if}
 {#if source}
-  <div class="summary" role="region" aria-label="LLDP observation source">
-    <Status value={source.freshness} />
-    <span>Source {source.authority}</span>
-    {#if source.observed_at}<span>Sampled <time datetime={source.observed_at}>{source.observed_at}</time></span>{/if}
+  <div class="summary" role="region" aria-label={t('LLDP observation source', 'LLDP 观测来源')}>
+    <ObservationBadge value={source.freshness} {locale} />
+    <span>{t('Source', '来源')} {source.authority}</span>
+    {#if source.observed_at}<span>{t('Sampled', '采样时间')} <time datetime={source.observed_at}>{formatTime(locale, source.observed_at) ?? t('Unknown', '未知')}</time></span>{/if}
   </div>
   {#if source.freshness !== 'fresh'}
-    <p class="notice warning" role="status">Current LLDP observations are unavailable.</p>
+    <p class="notice warning" role="status">{t('Current LLDP observations are unavailable.', '当前 LLDP 观测不可用。')}</p>
   {/if}
 {/if}
 
 {#if !detail}
-  <form class="lldp-filters" aria-label="LLDP filters" onsubmit={search}>
-    <div><label for="lldp-filter">Find LLDP advertisements</label><input id="lldp-filter" type="search" bind:value={filter} maxlength="1024" /></div>
-    {#each neighborScopes as [key, label] (key)}
+  <form class="lldp-filters" aria-label={t('LLDP filters', 'LLDP 筛选')} onsubmit={search}>
+    <div><label for="lldp-filter">{t('Find LLDP advertisements', '查找 LLDP 通告')}</label><input id="lldp-filter" type="search" bind:value={filter} maxlength="1024" /></div>
+    {#each neighborScopes as [key, english, chinese] (key)}
       <div>
-        <label for={`lldp-${key}`}>{label}</label>
-        <input id={`lldp-${key}`} bind:value={scopes[key]} maxlength="36" placeholder="All" />
+        <label for={`lldp-${key}`}>{t(english, chinese)}</label>
+        <input id={`lldp-${key}`} bind:value={scopes[key]} maxlength="36" placeholder={t('All', '全部')} />
       </div>
     {/each}
     <div>
-      <label for="lldp-limit">Page size</label>
+      <label for="lldp-limit">{t('Page size', '每页条目数')}</label>
       <select id="lldp-limit" bind:value={limit}>
-        {#each [1, 10, 25, 50] as size}<option value={String(size)}>{size}</option>{/each}
-        {#if !['1', '10', '25', '50'].includes(limit)}<option value={limit}>{limit}</option>{/if}
+        {#each [1, 10, 25, 50] as size}<option value={String(size)}>{number(size)}</option>{/each}
+        {#if !['1', '10', '25', '50'].includes(limit)}<option value={limit}>{number(Number(limit), limit)}</option>{/if}
       </select>
     </div>
-    <button type="submit">Apply filter</button>
-    <button type="button" onclick={() => navigate(lldpPath(''))}>Clear filters</button>
+    <button type="submit">{t('Apply filter', '应用筛选条件')}</button>
+    <button type="button" onclick={() => navigate(lldpPath(''))}>{t('Clear filters', '清空筛选条件')}</button>
   </form>
 {/if}
 
 {#if page}
   <div class="summary">
-    <Status value={page.availability ?? 'unavailable'} />
-    {#if currentPage}<span>{rows.length} advertisements on this page</span>{/if}
-    {#if page.coverage}<span>{page.coverage.observed_interfaces} of {page.coverage.configured_interfaces} opted-in Interfaces observed</span>{/if}
+    <ObservationBadge value={page.availability ?? 'unavailable'} {locale} />
+    {#if currentPage}<span>{t(`${number(rows.length)} advertisements on this page`, `本页 ${number(rows.length)} 条通告`)}</span>{/if}
+    {#if page.coverage}<span>{t(
+      `${number(page.coverage.observed_interfaces)} of ${number(page.coverage.configured_interfaces)} opted-in Interfaces observed`,
+      `已观测 ${number(page.coverage.observed_interfaces)} 个接口，共 ${number(page.coverage.configured_interfaces)} 个已启用采集`,
+    )}</span>{/if}
   </div>
-  {#if page.reason}<p class="notice warning" role="status">{lldpReason(page.reason)}</p>{/if}
+  {#if page.reason}<p class="notice warning" role="status">{lldpReason(page.reason, locale)}</p>{/if}
   {#if page.truncated && page.reason !== 'LLDP_CAPTURE_TRUNCATED'}
-    <p class="notice warning" role="status">The LLDP capture reached its entry limit. Some advertisements are omitted from this snapshot.</p>
+    <p class="notice warning" role="status">{t('The LLDP capture reached its entry limit. Some advertisements are omitted from this snapshot.', 'LLDP 采集已达到条目上限，此快照省略了部分通告。')}</p>
   {/if}
   {#if currentPage}
-    <p class="muted">Last seen is the received advertisement time. TTL is the lifetime advertised by the sender.</p>
+    <p class="muted">{t('Last seen is the received advertisement time. TTL is the lifetime advertised by the sender.', '最近收到时间是接收通告的时间。TTL 是发送方通告的有效期。')}</p>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users can scroll received LLDP advertisements.) -->
-    <div class="table-scroll" role="region" aria-label="LLDP advertisements" tabindex="0">
+    <div class="table-scroll" role="region" aria-label={t('LLDP advertisements', 'LLDP 通告')} tabindex="0">
       <table class="lldp-table">
-        <caption>Received LLDP advertisements</caption>
-        <thead><tr><th scope="col">Chassis ID</th><th scope="col">Remote port ID</th><th scope="col">System</th><th scope="col">Interface</th><th scope="col">Bridge / Port</th><th scope="col">Advertised TTL</th><th scope="col">Last seen</th></tr></thead>
+        <caption>{t('Received LLDP advertisements', '收到的 LLDP 通告')}</caption>
+        <thead><tr><th scope="col">{t('Chassis ID', '机箱 ID')}</th><th scope="col">{t('Remote port ID', '远端端口 ID')}</th><th scope="col">{t('System', '系统')}</th><th scope="col">{t('Interface', '接口')}</th><th scope="col">{t('Bridge / Port', '网桥 / 端口')}</th><th scope="col">{t('Advertised TTL', '通告的 TTL')}</th><th scope="col">{t('Last seen', '最近收到时间')}</th></tr></thead>
         <tbody>
           {#each rows as row (row.id)}
             {@const received = row.lldp}
             <tr>
               <th scope="row">
-                <Link href={lldpRoute + '/' + encodeURIComponent(row.id) + model.query}>{lldpIdentifier(received?.chassis_id)}</Link>
-                {#if expert && received}<small>Subtype {received.chassis_id.subtype} · {received.chassis_id.encoding}</small>{/if}
+                <Link href={lldpRoute + '/' + encodeURIComponent(row.id) + model.query}>{lldpIdentifier(received?.chassis_id, locale)}</Link>
+                {#if expert && received}<small>{t('Subtype', '子类型')} {received.chassis_id.subtype} · <span title={received.chassis_id.encoding}>{lldpEncoding(received.chassis_id.encoding, locale)}</span></small>{/if}
               </th>
-              <td>{lldpIdentifier(received?.port_id)}{#if expert && received}<small>Subtype {received.port_id.subtype} · {received.port_id.encoding}</small>{/if}</td>
-              <td>{received?.system_name || 'Unreported'}</td>
+              <td>{lldpIdentifier(received?.port_id, locale)}{#if expert && received}<small>{t('Subtype', '子类型')} {received.port_id.subtype} · <span title={received.port_id.encoding}>{lldpEncoding(received.port_id.encoding, locale)}</span></small>{/if}</td>
+              <td>{received?.system_name || t('Unreported', '未报告')}</td>
               <td>
-                {#if row.interface_ref && refPath(row.interface_ref)}<Link href={refPath(row.interface_ref)!}>{row.interface_name ?? 'Interface'}</Link>{:else}{row.interface_name ?? 'Interface unknown'}{/if}
-                {#if expert}<small>ifindex {row.ifindex ?? 'Unknown'}</small>{/if}
+                {#if row.interface_ref && refPath(row.interface_ref)}<Link href={refPath(row.interface_ref)!}>{row.interface_name ?? t('Interface', '接口')}</Link>{:else}{row.interface_name ?? t('Interface unknown', '接口未知')}{/if}
+                {#if expert}<small>ifindex {row.ifindex ?? t('Unknown', '未知')}</small>{/if}
               </td>
               <td>
-                {#if row.bridge_ref && refPath(row.bridge_ref)}<Link href={refPath(row.bridge_ref)!}>{row.bridge_name ?? 'Bridge'}</Link>{:else}Bridge unknown{/if}
-                <small>{#if row.port_ref && refPath(row.port_ref)}<Link href={refPath(row.port_ref)!}>{row.port_name ?? 'Port'}</Link>{:else}Port unknown{/if}</small>
+                {#if row.bridge_ref && refPath(row.bridge_ref)}<Link href={refPath(row.bridge_ref)!}>{row.bridge_name ?? t('Bridge', '网桥')}</Link>{:else}{t('Bridge unknown', '网桥未知')}{/if}
+                <small>{#if row.port_ref && refPath(row.port_ref)}<Link href={refPath(row.port_ref)!}>{row.port_name ?? t('Port', '端口')}</Link>{:else}{t('Port unknown', '端口未知')}{/if}</small>
               </td>
-              <td>{received ? received.ttl_seconds + ' s' : 'Unreported'}</td>
-              <td>{#if received}<time datetime={received.last_seen_at}>{received.last_seen_at}</time>{:else}Unreported{/if}</td>
+              <td>{received ? number(received.ttl_seconds) + t(' s', ' 秒') : t('Unreported', '未报告')}</td>
+              <td>{#if received}<time datetime={received.last_seen_at}>{formatTime(locale, received.last_seen_at) ?? t('Unknown', '未知')}</time>{:else}{t('Unreported', '未报告')}{/if}</td>
             </tr>
           {:else}
-            <tr><td colspan="7">{page.availability === 'complete' && !page.truncated ? 'No LLDP advertisements observed within this capture scope.' : 'No advertisements are available in the observed portion of this capture scope.'}</td></tr>
+            <tr><td colspan="7">{page.availability === 'complete' && !page.truncated ? t('No LLDP advertisements observed within this capture scope.', '此采集范围内没有观测到 LLDP 通告。') : t('No advertisements are available in the observed portion of this capture scope.', '此采集范围已观测的部分没有可用通告。')}</td></tr>
           {/each}
         </tbody>
       </table>
     </div>
-    <nav class="actions lldp-pages" aria-label="LLDP pages">
-      <Link href={lldpPath(model.query)}>First LLDP page</Link>
-      {#if page.next_cursor}<Link href={lldpPath(model.query, page.next_cursor)}>Next LLDP page</Link>{/if}
-      <span>{page.next_cursor ? 'More advertisements in this snapshot.' : page.truncated ? 'End of the captured portion.' : 'End of this snapshot.'}</span>
-      <button onclick={download}>Download this page as JSON</button>
+    <nav class="actions lldp-pages" aria-label={t('LLDP pages', 'LLDP 分页')}>
+      <Link href={lldpPath(model.query)}>{t('First LLDP page', 'LLDP 第一页')}</Link>
+      {#if page.next_cursor}<Link href={lldpPath(model.query, page.next_cursor)}>{t('Next LLDP page', 'LLDP 下一页')}</Link>{/if}
+      <span>{page.next_cursor ? t('More advertisements in this snapshot.', '此快照还有更多通告。') : page.truncated ? t('End of the captured portion.', '已到达采集范围末尾。') : t('End of this snapshot.', '已到达此快照末尾。')}</span>
+      <button onclick={download}>{t('Download this page as JSON', '下载本页 JSON')}</button>
     </nav>
-    <p class="muted">The JSON download contains this page with its capture scope, observation times, coverage and pagination metadata.</p>
+    <p class="muted">{t('The JSON download contains this page with its capture scope, observation times, coverage and pagination metadata.', '下载的 JSON 包含本页数据和采集范围、观测时间、覆盖范围及分页信息。')}</p>
   {:else if source?.freshness === 'fresh'}
-    <p class="notice warning" role="status">Current LLDP observations are unavailable.</p>
+    <p class="notice warning" role="status">{t('Current LLDP observations are unavailable.', '当前 LLDP 观测不可用。')}</p>
   {/if}
   {#if expert}
     <details>
-      <summary>LLDP coverage and source</summary>
+      <summary>{t('LLDP coverage and source', 'LLDP 覆盖范围和来源')}</summary>
       <dl>
-        <dt>Snapshot</dt><dd class="mono">{page.snapshot_id}</dd>
-        <dt>Generation</dt><dd class="mono">{page.instance_generation ?? 'Unknown'}</dd>
-        <dt>Provider</dt><dd>{source?.provider_id ?? 'Unknown'}</dd>
-        <dt>Confidence</dt><dd>{source?.confidence ?? 'Unknown'}</dd>
-        <dt>Capture scope</dt><dd>{page.coverage?.scope ?? 'Unknown'}</dd>
-        <dt>Matching advertisements</dt><dd>{page.coverage?.matched_entries ?? 'Unknown'}</dd>
-        <dt>Capture limit</dt><dd>{page.coverage?.max_entries ?? 'Unknown'}</dd>
-        <dt>Capture truncated</dt><dd>{page.truncated ? 'Yes' : 'No'}</dd>
-        <dt>Reason</dt><dd>{page.reason ?? 'None'}</dd>
+        <dt>{t('Snapshot', '快照')}</dt><dd class="mono">{page.snapshot_id}</dd>
+        <dt>{t('Generation', '实例世代')}</dt><dd class="mono">{page.instance_generation ?? t('Unknown', '未知')}</dd>
+        <dt>{t('Provider', '提供方')}</dt><dd>{source?.provider_id ?? t('Unknown', '未知')}</dd>
+        <dt>{t('Confidence', '验证程度')}</dt><dd title={source?.confidence}>{observationStatus('confidence', source?.confidence, locale)}</dd>
+        <dt>{t('Capture scope', '采集范围')}</dt><dd>{#if locale === 'zh-CN' && page.coverage?.scope === 'opted-in-managed-interfaces'}
+          已启用采集的受管接口 <code>{page.coverage.scope}</code>
+        {:else}{page.coverage?.scope ?? t('Unknown', '未知')}{/if}</dd>
+        <dt>{t('Matching advertisements', '符合条件的通告数')}</dt><dd>{number(page.coverage?.matched_entries)}</dd>
+        <dt>{t('Capture limit', '采集上限')}</dt><dd>{number(page.coverage?.max_entries)}</dd>
+        <dt>{t('Capture truncated', '采集已截断')}</dt><dd>{page.truncated ? t('Yes', '是') : t('No', '否')}</dd>
+        <dt>{t('Reason', '原因')}</dt><dd>{#if page.reason}<code>{page.reason}</code>{:else}{t('None', '无')}{/if}</dd>
       </dl>
     </details>
   {/if}
 {:else if item && advertisement}
-  <section class="panel" aria-label="LLDP advertisement">
-    <h2>Received advertisement</h2>
+  <section class="panel" aria-label={t('LLDP advertisement', 'LLDP 通告')}>
+    <h2>{t('Received advertisement', '收到的通告')}</h2>
     <dl>
-      <dt>Chassis ID</dt><dd class="mono">{lldpIdentifier(advertisement.chassis_id)}</dd>
-      <dt>Remote port ID</dt><dd class="mono">{lldpIdentifier(advertisement.port_id)}</dd>
-      <dt>System</dt><dd>{advertisement.system_name || 'Unreported'}</dd>
-      <dt>Advertised TTL</dt><dd>{advertisement.ttl_seconds} s</dd>
-      <dt>Last seen</dt><dd><time datetime={advertisement.last_seen_at}>{advertisement.last_seen_at}</time></dd>
+      <dt>{t('Chassis ID', '机箱 ID')}</dt><dd class="mono">{lldpIdentifier(advertisement.chassis_id, locale)}</dd>
+      <dt>{t('Remote port ID', '远端端口 ID')}</dt><dd class="mono">{lldpIdentifier(advertisement.port_id, locale)}</dd>
+      <dt>{t('System', '系统')}</dt><dd>{advertisement.system_name || t('Unreported', '未报告')}</dd>
+      <dt>{t('Advertised TTL', '通告的 TTL')}</dt><dd>{number(advertisement.ttl_seconds) + t(' s', ' 秒')}</dd>
+      <dt>{t('Last seen', '最近收到时间')}</dt><dd><time datetime={advertisement.last_seen_at}>{formatTime(locale, advertisement.last_seen_at) ?? t('Unknown', '未知')}</time></dd>
     </dl>
   </section>
-  <section class="panel" aria-label="LLDP Interface scope">
-    <h2>Bridge → Port → Interface</h2>
+  <section class="panel" aria-label={t('LLDP Interface scope', 'LLDP 接口范围')}>
+    <h2>{t('Bridge → Port → Interface', '网桥 → 端口 → 接口')}</h2>
     <div class="topology">
-      {#if item.bridge_ref && refPath(item.bridge_ref)}<Link href={refPath(item.bridge_ref)!}>{item.bridge_name ?? 'Bridge'}</Link>{:else}<span>Bridge unknown</span>{/if}
+      {#if item.bridge_ref && refPath(item.bridge_ref)}<Link href={refPath(item.bridge_ref)!}>{item.bridge_name ?? t('Bridge', '网桥')}</Link>{:else}<span>{t('Bridge unknown', '网桥未知')}</span>{/if}
       <span>→</span>
-      {#if item.port_ref && refPath(item.port_ref)}<Link href={refPath(item.port_ref)!}>{item.port_name ?? 'Port'}</Link>{:else}<span>Port unknown</span>{/if}
+      {#if item.port_ref && refPath(item.port_ref)}<Link href={refPath(item.port_ref)!}>{item.port_name ?? t('Port', '端口')}</Link>{:else}<span>{t('Port unknown', '端口未知')}</span>{/if}
       <span>→</span>
-      {#if item.interface_ref && refPath(item.interface_ref)}<Link href={refPath(item.interface_ref)!}>{item.interface_name ?? 'Interface'}</Link>{:else}<span>{item.interface_name ?? 'Interface unknown'}</span>{/if}
+      {#if item.interface_ref && refPath(item.interface_ref)}<Link href={refPath(item.interface_ref)!}>{item.interface_name ?? t('Interface', '接口')}</Link>{:else}<span>{item.interface_name ?? t('Interface unknown', '接口未知')}</span>{/if}
     </div>
-    {#if item.interface_ref}<Link href={lldpPath('interface_id=' + encodeURIComponent(item.interface_ref.id))}>Review this Interface's LLDP capture</Link>{/if}
+    {#if item.interface_ref}<Link href={lldpPath('interface_id=' + encodeURIComponent(item.interface_ref.id))}>{t("Review this Interface's LLDP capture", '查看此接口的 LLDP 采集结果')}</Link>{/if}
   </section>
   {#if expert}
     <details>
-      <summary>LLDP identity and source</summary>
+      <summary>{t('LLDP identity and source', 'LLDP 标识与来源')}</summary>
       <dl>
-        <dt>Advertisement management ID</dt><dd class="mono">{item.id}</dd>
-        <dt>Interface management ID</dt><dd class="mono">{item.interface_ref?.id ?? 'Unknown'}</dd>
-        <dt>Linux ifindex</dt><dd>{item.ifindex ?? 'Unknown'}</dd>
-        <dt>Chassis ID subtype / encoding</dt><dd>{advertisement.chassis_id.subtype} / {advertisement.chassis_id.encoding}</dd>
-        <dt>Remote port ID subtype / encoding</dt><dd>{advertisement.port_id.subtype} / {advertisement.port_id.encoding}</dd>
-        <dt>Provider</dt><dd>{item.source.provider_id}</dd>
-        <dt>Authority</dt><dd>{item.source.authority}</dd>
-        <dt>Confidence</dt><dd>{item.source.confidence}</dd>
+        <dt>{t('Advertisement management ID', '通告管理 ID')}</dt><dd class="mono">{item.id}</dd>
+        <dt>{t('Interface management ID', '接口管理 ID')}</dt><dd class="mono">{item.interface_ref?.id ?? t('Unknown', '未知')}</dd>
+        <dt>{t('Linux ifindex', 'Linux 接口索引（ifindex）')}</dt><dd>{item.ifindex ?? t('Unknown', '未知')}</dd>
+        <dt>{t('Chassis ID subtype / encoding', '机箱 ID 子类型 / 编码')}</dt><dd>{advertisement.chassis_id.subtype} / <span title={advertisement.chassis_id.encoding}>{lldpEncoding(advertisement.chassis_id.encoding, locale)}</span></dd>
+        <dt>{t('Remote port ID subtype / encoding', '远端端口 ID 子类型 / 编码')}</dt><dd>{advertisement.port_id.subtype} / <span title={advertisement.port_id.encoding}>{lldpEncoding(advertisement.port_id.encoding, locale)}</span></dd>
+        <dt>{t('Provider', '提供方')}</dt><dd>{item.source.provider_id}</dd>
+        <dt>{t('Authority', '数据来源标识')}</dt><dd>{item.source.authority}</dd>
+        <dt>{t('Confidence', '验证程度')}</dt><dd title={item.source.confidence}>{observationStatus('confidence', item.source.confidence, locale)}</dd>
       </dl>
     </details>
   {/if}

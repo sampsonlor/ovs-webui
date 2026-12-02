@@ -86,8 +86,11 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
   Open **Administration → AAA** with the `access.aaa.manage` capability to
   read the active Local-only chain, Local administrator record status and
   explicit Local sign-in path. Verify emergency access by signing in through
-  a separate browser session. The policy page observes the protected account
-  record. It does not run a credential test or automatically fall back.
+  a separate browser profile or private window, then open AAA in that window.
+  The page shows when the current authorized administrator session signed in
+  if Manager retains that session's Local sign-in evidence. Earlier sessions
+  and pruned evidence can leave the result unverified. The sign-in uses the
+  existing Local authentication flow and its normal attempt limits.
   In the desktop Users & Roles page, reauthenticate and review the exact
   account before making administrative changes. Review the current role
   assignments and the proposed set before saving. A password reset keeps the

@@ -34,6 +34,19 @@ void test('Local AAA reports authoritative admission without suggesting a remote
   ]) assert.equal(checkedLocalAAA({ ...view, ...altered }), null);
 });
 
+void test('Local emergency sign-in evidence is optional and bounded by current authority and observation time', () => {
+  const local_admin_sign_in_at = '2026-12-02T11:59:58Z';
+  const proved = { ...view, local_admin_sign_in_at };
+  assert.deepEqual(checkedLocalAAA(proved), proved);
+  for (const value of [
+    { ...proved, state: 'degraded', local_administrator: 'missing' },
+    { ...proved, local_admin_sign_in_at: '2026-12-02T12:00:01Z' },
+    { ...proved, local_admin_sign_in_at: 'invalid' },
+    { ...proved, local_admin_sign_in_at: '0' },
+    { ...proved, local_admin_sign_in_at: null },
+  ]) assert.equal(checkedLocalAAA(value), null);
+});
+
 void test('canonical AAA reads only with the exact capability and clears stale policy on failure', async () => {
   let capability = aaaCapability;
   let status = 200;
