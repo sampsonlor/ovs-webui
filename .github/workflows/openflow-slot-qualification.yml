@@ -5,12 +5,21 @@ on:
     paths:
       - '.github/workflows/openflow-slot-qualification.yml'
       - 'extensions/ovs-witness/3.3.9/flow-slot.patch'
+      - 'extensions/ovs-witness/3.3.9/flow-authority-epoch.patch'
+      - 'tests/ovs_witness/flow_authority_native.py'
+      - 'extensions/ovs-witness/3.3.9/lab-flow-cas.patch'
+      - 'extensions/ovs-witness/3.3.9/lab-flow-cas-fixture-fence.patch'
+      - 'tests/ovs_witness/flow_cas_native.py'
       - 'tests/ovs_witness/flow_slot_build.sh'
       - 'tests/ovs_witness/flow_slot_native.py'
   workflow_dispatch:
     inputs:
       qualify:
         description: Run the disposable OVS 3.3.9 proof
+        type: boolean
+        default: false
+      qualify_lab_cas:
+        description: Build and run the optional private fixed-slot CAS fixture
         type: boolean
         default: false
 
@@ -41,6 +50,7 @@ jobs:
       FIXTURE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
       OVS_WITNESS_VERSION: '3.3.9'
       OVS_FLOW_SLOT_QUALIFICATION: '1'
+      OVS_FLOW_CAS_QUALIFICATION: ${{ github.event_name == 'workflow_dispatch' && inputs.qualify_lab_cas && '1' || '0' }}
       EXPECTED_MACHINE: ${{ matrix.machine }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

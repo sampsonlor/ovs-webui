@@ -1,0 +1,199 @@
+diff --git a/ofproto/connmgr.h b/ofproto/connmgr.h
+--- a/ofproto/connmgr.h
++++ b/ofproto/connmgr.h
+@@ -72,6 +72,11 @@
+
+ /* OpenFlow configuration. */
+ bool connmgr_has_controllers(const struct connmgr *);
++#ifdef ENABLE_OVS_WEBUI_FLOW_WITNESS
++void connmgr_webui_flow_context(const struct connmgr *, uint64_t *epoch,
++                              bool *connections_present, size_t *service_count)
++    OVS_REQUIRES(ofproto_mutex);
++#endif
+ void connmgr_get_controller_info(struct connmgr *, struct shash *);
+ void connmgr_free_controller_info(struct shash *);
+ void connmgr_set_controllers(struct connmgr *, struct shash *);
+diff --git a/ofproto/connmgr.c b/ofproto/connmgr.c
+--- a/ofproto/connmgr.c
++++ b/ofproto/connmgr.c
+@@ -212,6 +212,10 @@
+      * traversals from other threads can be made safe by holding the
+      * ofproto_mutex.*/
+     struct ovs_list conns;       /* All ofconns. */
++#ifdef ENABLE_OVS_WEBUI_FLOW_WITNESS
++    /* Monotonic for this connmgr only. Covered by ofproto_mutex. */
++    uint64_t webui_flow_context_epoch;
++#endif
+     uint64_t primary_election_id; /* monotonically increasing sequence number
+                                    * for primary election */
+     bool primary_election_id_defined;
+@@ -253,6 +257,9 @@
+     mgr->local_port_name = xstrdup(local_port_name);
+
+     ovs_list_init(&mgr->conns);
++#ifdef ENABLE_OVS_WEBUI_FLOW_WITNESS
++    mgr->webui_flow_context_epoch = 1;
++#endif
+     mgr->primary_election_id = 0;
+     mgr->primary_election_id_defined = false;
+
+@@ -569,6 +576,27 @@
+     shash_destroy(info);
+ }
+
++#ifdef ENABLE_OVS_WEBUI_FLOW_WITNESS
++static void
++webui_flow_context_changed(struct connmgr *mgr)
++    OVS_REQUIRES(ofproto_mutex)
++{
++    if (mgr->webui_flow_context_epoch != UINT64_MAX) {
++        mgr->webui_flow_context_epoch++;
++    }
++}
++
++void
++connmgr_webui_flow_context(const struct connmgr *mgr, uint64_t *epoch,
++                         bool *connections_present, size_t *service_count)
++    OVS_REQUIRES(ofproto_mutex)
++{
++    *epoch = mgr->webui_flow_context_epoch;
++    *connections_present = !ovs_list_is_empty(&mgr->conns);
++    *service_count = hmap_count(&mgr->services);
++}
++#endif
++
+ /* Changes 'mgr''s set of controllers to the 'n_controllers' controllers in
+  * 'controllers'. */
+ void
+@@ -580,6 +608,11 @@
+     /* Required to add and remove ofconns.  This could probably be narrowed to
+      * cover a smaller amount of code, if that yielded some benefit. */
+     ovs_mutex_lock(&ofproto_mutex);
++
++#ifdef ENABLE_OVS_WEBUI_FLOW_WITNESS
++    /* Conservatively advance even when reconfiguration retains all services. */
++    webui_flow_context_changed(mgr);
++#endif
+
+     /* Create newly configured services. */
+     struct shash_node *node;
+@@ -1175,6 +1208,9 @@
+
+     ofconn->connmgr = ofservice->connmgr;
+     ovs_list_push_back(&ofservice->connmgr->conns, &ofconn->connmgr_node);
++#ifdef ENABLE_OVS_WEBUI_FLOW_WITNESS
++    webui_flow_context_changed(ofconn->connmgr);
++#endif
+
+     hmap_init(&ofconn->assembler);
+
+@@ -1229,6 +1265,9 @@
+     ofconn_log_flow_mods(ofconn);
+
+     ovs_list_remove(&ofconn->connmgr_node);
++#ifdef ENABLE_OVS_WEBUI_FLOW_WITNESS
++    webui_flow_context_changed(ofconn->connmgr);
++#endif
+     ovs_list_remove(&ofconn->ofservice_node);
+
+     if (ofconn->rconn != ofconn->ofservice->rconn) {
+diff --git a/lib/ovs-webui-witness.h b/lib/ovs-webui-witness.h
+--- a/lib/ovs-webui-witness.h
++++ b/lib/ovs-webui-witness.h
+@@ -42,6 +42,9 @@
+ struct webui_flow_slot {
+     uint64_t tables_version;
+     bool drop_present;
++    uint64_t connection_epoch;
++    bool connections_present;
++    size_t service_count;
+ };
+ int ofproto_webui_flow_slot(struct ofproto *, const struct uuid *,
+                            uint64_t datapath_id, struct webui_flow_slot *);
+diff --git a/ofproto/ofproto.c b/ofproto/ofproto.c
+--- a/ofproto/ofproto.c
++++ b/ofproto/ofproto.c
+@@ -9598,6 +9598,8 @@
+         .tables_version = version,
+         .drop_present = rule != NULL,
+     };
++    connmgr_webui_flow_context(ofproto->connmgr, &out->connection_epoch,
++                             &out->connections_present, &out->service_count);
+     error = 0;
+
+ out:
+diff --git a/vswitchd/ovs-webui-flow-slot.inc b/vswitchd/ovs-webui-flow-slot.inc
+--- a/vswitchd/ovs-webui-flow-slot.inc
++++ b/vswitchd/ovs-webui-flow-slot.inc
+@@ -4,6 +4,7 @@
+  */
+
+ static struct uuid webui_flow_bridge_uuid;
++static bool webui_flow_context_probe;
+
+ static bool
+ webui_flow_uuid(const char *text, struct uuid *out)
+@@ -19,8 +20,9 @@
+
+ static void
+ webui_flow_show(struct unixctl_conn *conn, int argc OVS_UNUSED,
+-                const char *argv[], void *aux OVS_UNUSED)
++                const char *argv[], void *aux)
+ {
++    bool context_requested = aux == &webui_flow_context_probe;
+     struct uuid bridge_uuid, daemon_uuid, runtime_uuid, root_uuid;
+     if (!webui_flow_uuid(argv[1], &bridge_uuid) ||
+         !webui_flow_uuid(argv[2], &daemon_uuid) ||
+@@ -78,14 +80,17 @@
+     struct webui_flow_slot sample;
+     if (!datapath_id || strcmp(argv[5], canonical_dpid) ||
+         ofproto_webui_flow_slot(br->ofproto, &runtime_uuid,
+-                               datapath_id, &sample)) {
++                               datapath_id, &sample) ||
++        (context_requested && sample.connection_epoch == UINT64_MAX)) {
+         unixctl_command_reply_error(conn, "FLOW_SOURCE_UNAVAILABLE");
+         return;
+     }
+
+     struct json *reply = json_object_create();
+     struct json *selector = json_object_create();
+-    json_object_put_string(reply, "schema_version", "ovs-webui.flow-slot.v1");
++    json_object_put_string(reply, "schema_version", context_requested
++                           ? "ovs-webui.flow-context.v1"
++                           : "ovs-webui.flow-slot.v1");
+     json_object_put_string(reply, "nonce", argv[6]);
+     webui_uuid(reply, "daemon_instance_id", &webui_daemon_instance);
+     webui_uuid(reply, "ovsdb_root_uuid", &br->webui.root);
+@@ -96,6 +101,19 @@
+     webui_number(reply, "configuration_epoch", br->webui.configuration_epoch);
+     webui_number(reply, "idl_authority_epoch", authority);
+     webui_number(reply, "tables_version", sample.tables_version);
++    if (context_requested) {
++        struct json *context = json_object_create();
++        json_object_put(reply, "connection_context", context);
++        webui_number(context, "epoch", sample.connection_epoch);
++        json_object_put(context, "connections_present",
++                        json_boolean_create(sample.connections_present));
++        webui_number(context, "services", sample.service_count);
++        json_object_put(context, "controller_rows_present",
++                        json_boolean_create(br->cfg->n_controller != 0));
++        /* Neither an empty connection list nor absence of Controller rows
++         * establishes exclusive authority. Keep this projection read-only. */
++        json_object_put_string(context, "ownership", "unknown");
++    }
+     json_object_put_string(reply, "state", sample.drop_present ? "present" : "empty");
+     json_object_put(reply, "selector", selector);
+     json_object_put(selector, "table", json_integer_create(WEBUI_FLOW_TABLE));
+@@ -128,5 +146,12 @@
+             "ovs-webui/flow-slot-v1",
+             "bridge-uuid daemon-uuid runtime-uuid ovsdb-root-uuid datapath-id nonce",
+             6, 6, webui_flow_show, NULL);
++        const char *context = getenv("OVS_WEBUI_FLOW_CONTEXT_WITNESS");
++        if (context && !strcmp(context, "1")) {
++            unixctl_command_register(
++                "ovs-webui/flow-context-v1",
++                "bridge-uuid daemon-uuid runtime-uuid ovsdb-root-uuid datapath-id nonce",
++                6, 6, webui_flow_show, &webui_flow_context_probe);
++        }
+     }
+ }

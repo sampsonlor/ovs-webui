@@ -32,9 +32,8 @@ def verify_management_network_observation(call, vsctl, eventually, unit_path, un
     assert all(str(uuid.UUID(value)) == value for value in (interface, native, generation))
     scope = ','.join((interface, native, generation))
     original = unit_path.read_text()
-    needle = '--database=${MANAGER_DATABASE}'
-    assert original.count(needle) == 1 and '--observe-management-network-interface=' not in original
-    updated = original.replace(needle, needle + ' --observe-management-network-interface=' + scope, 1)
+    updated = set_unit_option(original, 'observe-management-network-interface',
+                              'MANAGEMENT_NETWORK_OBSERVE_INTERFACE', scope)
     reconfigure_draft_fixture(unit_path, unit, updated)
     try:
         def observed():

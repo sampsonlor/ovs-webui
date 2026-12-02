@@ -62,7 +62,7 @@ LIFECYCLE_STAGES = ("prior-installed", "operator-bootstrap-verified", "pre-upgra
                     "default-removal-preserved-state", "reinstall-verified")
 POST_UPGRADE_RECOVERY = "worker-terminated-after-deb-commit"
 GUEST_ACTIONS = frozenset({"prepare", "upload-input", "readonly-inputs", "stage-offline-ovs", "stage-native-ovs-rpms", "start-ovs-fixture", "observe-ovs-fixture",
-                           "exercise", "candidate-fresh-install", "reboot", "verify-reboot", "candidate-apt-setup-plan", "candidate-stock-install", "prepare-restore-isolation", "verify-restore-isolation",
+                           "exercise", "candidate-fresh-install", "reboot", "verify-reboot", "candidate-apt-setup-plan", "candidate-stock-install", "stock-noble-transition", "prepare-restore-isolation", "verify-restore-isolation",
                            "prepare-restore-install", "verify-restore-install"})
 GUEST_FIXTURE_STAGES = (
     "ovs-fixture-guard-verified", "ovs-fixture-inputs-verified", "ovs-fixture-unit-prepared",
@@ -76,6 +76,13 @@ GUEST_EXERCISE_STAGES = (
     "exercise-started", "exercise-guard-verified", "clean-guest-verified", "prior-artifact-verified",
     "noble-ovs-guest-verified", "noble-ovs-inputs-verified", "noble-ovs-intent-published",
     "noble-ovs-intent-verified", "noble-ovs-recovered-forwarding-verified",
+    "stock-forward-dpkg-dispatch-admitted", "stock-forward-prior-sealed", "stock-forward-candidate-converted",
+    "stock-reverse-plan-refused", "stock-reverse-admission-refused", "stock-reverse-dispatch-recorded",
+    "stock-reverse-checkpoint-uncertain", "stock-reverse-packages-verified", "stock-reverse-post-dispatch-failure",
+    "stock-reverse-private-recovery-verified", "stock-writer-fence-sources-verified",
+    "stock-writer-fence-ext4-verified", "stock-writer-fence-permissions-verified",
+    "stock-writer-fence-lease-conflicts-verified", "stock-writer-fence-privileged-swap-verified",
+    "stock-writer-fence-drift-refused", "stock-writer-fence-completed",
     "candidate-artifact-verified", "ovs-configuration-verified", "ovs-processes-verified",
     "exercise-root-opt-in-verified", "exercise-marker-verified", "exercise-vm-isolation-verified",
     "exercise-platform-verified", "exercise-state-directory-verified", "exercise-artifact-directory-verified",
@@ -94,6 +101,9 @@ GUEST_EXERCISE_STAGES = (
     "prior-apt-local-access-error", "prior-apt-dpkg-error", "prior-apt-archives-unavailable",
     "prior-apt-timeout", "prior-apt-exec-error", "prior-apt-failed",
     "schema-checker-verified", "pre-upgrade-services-stopped", "pre-upgrade-pair-snapshotted",
+    "pre-upgrade-archive-created", "pre-upgrade-manager-identity-read", "pre-upgrade-web-identity-read",
+    "pre-upgrade-manager-source-verified", "pre-upgrade-manager-sidecars-clear", "pre-upgrade-manager-snapshot-verified",
+    "pre-upgrade-web-source-verified", "pre-upgrade-web-sidecars-clear", "pre-upgrade-web-snapshot-verified",
     "schema-services-stopping", "schema-services-stop-timeout", "schema-services-stopped",
     "schema-manager-source-verified", "schema-manager-sidecars-clear", "schema-manager-snapshot-verified",
     "schema-manager-read-verified", "schema-prior-probe-ready", "schema-prior-probe-version-verified",

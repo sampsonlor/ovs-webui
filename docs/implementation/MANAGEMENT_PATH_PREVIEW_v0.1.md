@@ -37,9 +37,13 @@ The kernel evidence follows the [Linux rtnetlink wire definitions](https://githu
 
 The read-only `GET /api/v1/management-network` requires `state.read` and
 `inventory.read`. The host administrator can approve one exact Interface at
-Manager startup through `--observe-management-network-interface` with the
-Interface management ID, native OVS UUID and current instance generation, in
-that order, separated by commas. The default reports an unconfigured scope.
+Manager startup. With the packaged systemd service, set
+`MANAGEMENT_NETWORK_OBSERVE_INTERFACE` in the root-owned
+`/etc/ovs-webui/runtime.env` and restart `ovs-mgrd.service` during a reviewed
+maintenance window. For a direct launch, pass
+`--observe-management-network-interface`. Both take the Interface management
+ID, native OVS UUID and current instance generation, in that order, separated
+by commas. An empty value reports an unconfigured scope.
 
 The status reports an Interface reference only when the approved tuple matches
 one unambiguous, fresh OVS Interface. It reports the Linux device association

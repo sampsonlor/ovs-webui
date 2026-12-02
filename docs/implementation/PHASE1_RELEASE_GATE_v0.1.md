@@ -36,6 +36,31 @@ JavaScript 依赖。发现可达的 Go 漏洞、JavaScript 高危及以上公告
 - `ca2349545c83c7070399cda122a33fc9cce36b40` 已验收双库和受支持的管理 VLAN 迁移恢复流程。
   包执行器、实际物理接口管理 L3 迁移及原地 OVS 升级由 #49 继续跟踪。[#48](https://github.com/sampsonlor/ovs-webui/issues/48) · [#49](https://github.com/sampsonlor/ovs-webui/issues/49)
 
+## 2026-12-02 主线复验
+
+候选 `e3bd02ae6bb00e45f6f02e18e90574c2cb5d0d8a` 独立通过 19 项 CI、10 项
+Linux 安装包检查及 Noble、AlmaLinux、OpenFlow 的双架构检查。浏览器在两个架构各完成
+90 项真实服务测试。AlmaLinux 本次执行库存预检，可选 RPM 生命周期演练跳过。
+[CI](https://github.com/sampsonlor/ovs-webui/actions/runs/46841599519) ·
+[安装包](https://github.com/sampsonlor/ovs-webui/actions/runs/46841599451) ·
+[AlmaLinux](https://github.com/sampsonlor/ovs-webui/actions/runs/46842066112)
+
+Noble 在两个架构各由 APT 安装同一签名快照中审阅过的七个候选包，核对 OVS 3.3.9、
+schema 8.5.1，并在系统 OVS 服务停用的独立虚拟机上复验 schema 切换和封存原字节恢复。
+IPv4 管理路径的 `/32` 交接、恢复和外部路由保护在两个架构的私有网络命名空间验证。
+正式管理网络写入和系统包升级仍在 [#49](https://github.com/sampsonlor/ovs-webui/issues/49)
+跟踪。[Noble 原始归档](https://github.com/sampsonlor/ovs-webui/actions/runs/46842038574#artifacts) ·
+[拓扑原始归档](https://github.com/sampsonlor/ovs-webui/actions/runs/46841599519#artifacts)
+
+OpenFlow 在两个架构各完成 15 项限定观察和默认关闭对照。既有产品能力为 Observe，流表规则
+归属显示为未知。 [原始归档](https://github.com/sampsonlor/ovs-webui/actions/runs/46842048901#artifacts) ·
+[验收标签](https://github.com/sampsonlor/ovs-webui/tree/phase1-native-management-and-flow-evidence-v0.1)
+
+两种架构的原始报告证明了 Web 库伪造会话失败、原生 Applied 前不会开启确认窗、
+外部重叠修改触发回滚冲突、损坏 Manager 库进入安全保护，以及真实链路恢复。
+三个 OVS 版本分别涵盖提交回复丢失、提交后进程终止和实例换代拒绝旧回滚。
+[安全与恢复原始归档](https://github.com/sampsonlor/ovs-webui/actions/runs/46841599519#artifacts)
+
 ## 发布状态
 
 Core Gate 覆盖声明的 userspace 和内核环境。DPDK、实际 NIC offload、硬件队列及 NUMA 性能按 L4 独立记录。
