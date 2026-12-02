@@ -1565,6 +1565,18 @@ test('native topology stages immutable creation, compares native images and reco
   }
   await page.setViewportSize({ width: 1280, height: 1000 });
   await validate(page);
+  const validation = (await get(context, '/workspace')).latest_validation;
+  expect(validation?.kind).toBe('validation');
+  const validationJob = page.getByRole('link', { name: 'Validation Job', exact: true });
+  const expectedJob = await validationJob.getAttribute('href');
+  const canonical = '/changes/workspace/diff';
+  const current = page.waitForResponse((reply) => reply.request().method() === 'GET' &&
+    new URL(reply.url()).pathname === '/api/v1/validations/' + validation.id);
+  expect((await page.goto(fixture.origin + canonical))?.status()).toBe(200);
+  expect((await current).status()).toBe(200);
+  await expect(page.getByRole('heading', { name: 'Diff & Validation', exact: true })).toBeVisible();
+  await expect(validationJob).toHaveAttribute('href', expectedJob ?? '');
+  await expect(page.getByText('Usable for this revision', { exact: true })).toBeVisible();
   await prepareApply(page, account);
   await page
     .getByRole('button', { name: 'Start Safe Apply', exact: true })

@@ -250,6 +250,10 @@ def build_inputs(work, args):
                                  for name, package in DAEMON_PACKAGES.items()} for slot in APPROVED_PACKAGES[args.arch]}
     require(all(HEX_DIGEST.fullmatch(digest) for slot in executable_digests.values() for digest in slot.values()),
             "signed daemon payload digest differs")
+    if getattr(args, "candidate_apt_preflight", False):
+        from noble_apt_candidate import add_inputs
+
+        add_inputs(work, args.arch, args.inputs, args.manifest_sha256, layout, inputs)
     return layout, media.build_validated(work, layout, inputs), executable_digests
 
 
@@ -317,6 +321,29 @@ def guest_phase(work, endpoint, mode, nonce, identity, intent_sha256=None):
     return load_json(result.stdout)
 
 
+def guest_candidate_apt_plan(work, endpoint, nonce, identity):
+    from noble_apt_candidate import SCOPE as PLAN_SCOPE, SNAPSHOT as PLAN_SNAPSHOT, STOCK_PINS
+
+    script = ROOT / "launcher/tests/packaging/noble_ovs_boot_rehearsal.py"
+    args = ["/usr/bin/unshare", "--net", "--mount", "--propagation", "private", "--",
+            "/usr/bin/python3", "-E", "-s", "-B", str(script), "guest-candidate-apt", nonce,
+            json.dumps(identity, separators=(",", ":"))]
+    result = qemu.guest(work, endpoint, args, action="candidate-apt-setup-plan", timeout=100)
+    require(0 < len(result.stdout) <= (64 << 10), "unexpected guest APT evidence size")
+    plan = load_json(result.stdout)
+    require(plan["scope"] == PLAN_SCOPE and plan["snapshot"] == PLAN_SNAPSHOT and
+            plan["architecture"] == identity["architecture"] and plan["boot_id"] == identity["boot_id"] and
+            plan["daemon_manifest_sha256"] == identity["input_manifest_sha256"] and
+            plan["stock_receipt_sha256"] == STOCK_PINS[identity["architecture"]] and plan["simulated_only"] is True and
+            HEX_DIGEST.fullmatch(plan["dpkg_status_sha256"]) and
+            plan["dpkg_status_sha256"] == plan["dpkg_status_after_sha256"] and
+            HEX_DIGEST.fullmatch(plan["native_plan_output_sha256"]) and
+            plan["actions_sha256"] == checksum(json.dumps(plan["actions"], separators=(",", ":"), sort_keys=True).encode()) and
+            len(plan["actions"]) == 14 and len(plan["inputs"]) == 7,
+            "native candidate APT plan proof differs")
+    return plan
+
+
 def stage_arm_firmware(work):
     selected = noble.download_archive_packages(work, "arm64", "ubuntu", noble.ubuntu_sources("arm64"),
                                                {noble.FIRMWARE_PACKAGE: noble.FIRMWARE_VERSION})
@@ -371,6 +398,10 @@ def qualification(args):
                                            nonce, before["machine_id"], before["boot_id"]], action="prepare")
                 load_guest_inputs(work, endpoint, probe.guest_python, nonce, guest, layout, rows)
                 stage("noble-ovs-readonly-inputs-verified")
+                apt_plan = None
+                if args.candidate_apt_preflight:
+                    apt_plan = guest_candidate_apt_plan(work, endpoint, nonce, before)
+                    stage("noble-stock-candidate-apt-plan-verified")
                 first = guest_phase(work, endpoint, "prepare", nonce, before)
                 verify_first(before, first, executables)
                 stage("noble-ovs-first-handoff-verified")
@@ -391,7 +422,9 @@ def qualification(args):
                 "daemon_versions": {**DAEMON_VERSIONS, "restored": DAEMON_VERSIONS["prior"]},
                 "cloud_image": {"build": noble.IMAGE_DATE[args.arch], "sha256": noble.IMAGE_SHA256[args.arch],
                                 "signer": noble.CLOUD_KEY, "base_raw_sha256": base_digest},
-                "input_media_sha256": input_media_digest, "offline_input_count": len(rows)}
+                "input_media_sha256": input_media_digest, "offline_input_count": len(rows),
+                **({"candidate_apt_setup": {**apt_plan, "overlay_sha256": overlay_sha,
+                                            "input_media_sha256": input_media_digest}} if apt_plan else {})}
 
 
 def main():
@@ -403,6 +436,11 @@ def main():
     host.add_argument("--libraries", type=Path, required=True)
     host.add_argument("--manifest-sha256", required=True)
     host.add_argument("--boot-timeout", type=int, default=450)
+    host.add_argument("--candidate-apt-preflight", action="store_true",
+                      help="simulate initial OVS setup before staging the private runtime")
+    apt_guest = modes.add_parser("guest-candidate-apt")
+    apt_guest.add_argument("nonce")
+    apt_guest.add_argument("identity")
     fixture = modes.add_parser("guest")
     fixture.add_argument("operation", choices=("prepare", "restore"))
     fixture.add_argument("nonce")
@@ -413,6 +451,15 @@ def main():
         require((args.intent_sha256 is None) == (args.operation == "prepare") and len(args.identity) < 512,
                 "guest phase arguments differ")
         report = run_guest(args.operation, args.nonce, load_json(args.identity), args.intent_sha256)
+    elif args.mode == "guest-candidate-apt":
+        from noble_apt_candidate import publish_and_probe
+
+        require(len(args.identity) < 512, "guest APT plan identity size differs")
+        identity = load_json(args.identity)
+        staged = ROOT / "artifacts/signed/candidate"
+        in_guest(staged, args.nonce, identity)
+        report = publish_and_probe(staged, identity["architecture"], identity["boot_id"],
+                                   identity["input_manifest_sha256"])
     else:
         require_native_host(args.arch)
         require(60 <= args.boot_timeout <= 900 and HEX_DIGEST.fullmatch(args.manifest_sha256),

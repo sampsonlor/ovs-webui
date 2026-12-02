@@ -176,15 +176,27 @@ the Web service group provides this access. Prepare from an exact sealed stage
 with the reviewed installed daemon digests and keys available to their owners.
 
 ```sh
-ovs-mgrd --prepare-fresh-restore-stage "$stage_id" \
+/usr/libexec/ovs-mgrd --prepare-fresh-restore-stage "$stage_id" \
   --restore-stage-root "$stage_root" --restore-destination-root "$destination_root" \
   --restore-manager-sha256 "$manager_sha256" --restore-web-sha256 "$web_sha256" \
   --restore-manager-auth-key "$manager_auth_key" --restore-web-session-keys "$web_session_keys" \
   --restore-web-tls-keys "$web_tls_keys" --restore-public-origin "$public_origin"
 ```
 
-Use `--restore-web-session-key` instead of `--restore-web-session-keys` for a
-legacy session key file. Use `--restore-manager-secret-keys` when the restored
+For a legacy session key and a statically provisioned TLS certificate with no
+retained managed Web identity, use this command:
+
+```sh
+/usr/libexec/ovs-mgrd --prepare-fresh-restore-stage "$stage_id" \
+  --restore-stage-root "$stage_root" --restore-destination-root "$destination_root" \
+  --restore-manager-sha256 "$manager_sha256" --restore-web-sha256 "$web_sha256" \
+  --restore-manager-auth-key "$manager_auth_key" --restore-web-session-key "$web_session_key" \
+  --restore-public-origin "$public_origin"
+```
+
+Use `--restore-web-session-key` for a legacy session key file.
+Supply `--restore-web-tls-keys` if the Web store retains a managed identity.
+Use `--restore-manager-secret-keys` when the restored
 Manager store retains encrypted records. The command requires the installed
 schema and a settled native configuration checkpoint. It verifies the two
 owners' prepared working copies, checks a retained managed certificate, and
@@ -208,7 +220,7 @@ backup pair, database identities, exact schemas, rotated epochs, revoked
 credentials and prepared image digests.
 
 ```sh
-ovs-mgrd --verify-fresh-restore-stage "$stage_id" \
+/usr/libexec/ovs-mgrd --verify-fresh-restore-stage "$stage_id" \
   --restore-stage-root "$stage_root" --restore-destination-root "$destination_root" \
   --restore-manager-sha256 "$manager_sha256" --restore-web-sha256 "$web_sha256"
 ```
@@ -259,7 +271,14 @@ planned OVS reconciliation before approving installation.
 ```
 
 After install review, use the install command's `verify` with the same
-arguments to recover the current or terminal status. Repeat `install` to complete the reviewed
+arguments to recover the current or terminal status.
+
+```sh
+/usr/libexec/ovs-mgrd --offline-restore-install verify \
+  --restore-custody-id "$restore_id" --restore-install-review-sha256 "$review_sha256"
+```
+
+Repeat `install` to complete the reviewed
 pair, or use `abort` to restore the exact before-images while the operation
 is pending. Once an abort decision is durable, finish with `abort`.
 An interrupted command may already have exchanged one database. Keep both

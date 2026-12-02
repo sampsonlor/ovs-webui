@@ -209,7 +209,7 @@ jobs:
     if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     needs: build
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 50
+    timeout-minutes: ${{ matrix.distribution == 'ubuntu' && matrix.arch == 'amd64' && matrix.format == 'deb' && 60 || 50 }}
     strategy:
       fail-fast: false
       matrix:
@@ -265,7 +265,7 @@ jobs:
         with:
           name: internal-linux-package-pair-${{ matrix.arch }}
           path: ${{ runner.temp }}/ovs-package-pair
-      - name: Run the verified package lifecycle in one disposable VM
+      - name: Run the verified package lifecycle and guide rehearsals
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$CANDIDATE_COMMIT"
@@ -276,7 +276,7 @@ jobs:
             transport+=(--virtio-serial-ssh --readonly-inputs)
           fi
           if test "$PILOT_DISTRIBUTION:$PILOT_ARCH:$PILOT_FORMAT" = ubuntu:amd64:deb; then
-            transport+=(--operator-guide-rehearsal)
+            transport+=(--operator-guide-rehearsal --operator-guide-fresh-install)
           fi
           python3 -B tests/packaging/ubuntu_qemu_pilot.py --distribution "$PILOT_DISTRIBUTION" --arch "$PILOT_ARCH" --format "$PILOT_FORMAT" \
             --pair "$RUNNER_TEMP/ovs-package-pair" --candidate "$CANDIDATE_COMMIT" "${transport[@]}" > "$report_dir/pilot.tmp"
@@ -292,7 +292,16 @@ jobs:
           import sys
 
           report_dir = Path(sys.argv[1])
-          report = json.loads((report_dir / "pilot.json").read_bytes())["operator_guide_preparation"]
+          complete = json.loads((report_dir / "pilot.json").read_bytes())
+          report = complete["operator_guide_preparation"]
+          fresh = complete["operator_guide_fresh_install"]["candidate_initialization"]
+          restored = complete["operator_guide_restoration"]
+          if fresh["guide_sha256"] != report["initialization"]["guide_sha256"]:
+              raise SystemExit("fresh and upgrade guest initialization guides differ")
+          if restored["guide_sha256"] != report["sealed_restore"]["guide_sha256"]:
+              raise SystemExit("staging and restoration guide digests differ")
+          if restored["package"] != fresh["package"] or len(restored["steps"]) != 10:
+              raise SystemExit("guided restoration did not cover the exact candidate and full command sequence")
           guide_dir = report_dir / "operator-guide-inputs"
           guide_dir.mkdir(mode=0o700)
           for phase, name in (
@@ -305,6 +314,8 @@ jobs:
               (guide_dir / name).write_bytes(raw)
           PY
           printf 'Rehearsed guide-led prior-package initialization and candidate-package sealed restore preparation.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Initialized the exact candidate in a separate clean guest and verified HTTPS, Local login and fresh native inventory.\n' >> "$GITHUB_STEP_SUMMARY"
+          printf 'Restored the paired databases from the guide, reviewed the retained OVS instance and verified renewed access and forwarding.\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Retain the sanitized result of this one cell
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

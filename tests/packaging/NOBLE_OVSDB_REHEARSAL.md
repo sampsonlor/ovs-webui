@@ -130,3 +130,13 @@ paths. Both native guest boots on each architecture remain a separate gate.
 The dual-architecture PR workflow retains the signed input manifest, native
 file conversion, process handoff, and two-boot rollback reports for each
 architecture. The process and guest reports carry separate observed scopes.
+
+## Native stock APT setup simulation
+
+The workflow runs the candidate setup preflight during the first authenticated boot of the disposable Noble overlay. It runs before either signed daemon is staged. The existing boot guard checks the stock image, job and architecture, and verifies the nonce, machine ID and boot ID. The exact package inputs enter over the existing verified read-only QEMU block device.
+
+Each setup simulation uses the three signed native OVS candidate DEBs and four reviewed Ubuntu dependencies. The pinned archives are `libevent-2.1-7t64` `2.1.12-stable-9ubuntu2.2`, `libunbound8` `1.19.2-1ubuntu3.12`, `libxdp1` `1.4.2-1ubuntu4`, and architecture-independent `python3-sortedcontainers` `2.4.0-2`. These pins come from the signed noble and noble-updates main indexes for the frozen `20261126T000000Z` snapshot. The stock OVS receipt is paired with the signed daemon-input manifest. [Ubuntu snapshot](https://snapshot.ubuntu.com/ubuntu/20261126T000000Z/)
+
+A private guest mount exposes just the stock receipt and seven verified data files read-only. APT runs with an unprivileged UID in a private network namespace, with a temporary cache, empty sources and preferences, and a copy of the live dpkg status. Admission requires a settled native inventory with all seven package names absent. The plan must contain exactly one local archive install and configuration for each reviewed version. The raw live dpkg bytes, file identity, boot ID and mounted file identities are checked again after the simulation.
+
+The workflow publishes `candidate-apt-setup.json` with the exact plan, archive hashes, boot, input-medium and dpkg status digests. The existing two-boot artifact records the later daemon rehearsal. The candidate setup witness covers the APT resolver simulation only.

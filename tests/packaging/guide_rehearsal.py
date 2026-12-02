@@ -20,6 +20,7 @@ BACKUP_GUIDE = "MANAGEMENT_BACKUP_v0.1.md"
 GUIDES = (OPERATOR_GUIDE, BACKUP_GUIDE)
 MAX_GUIDE = 128 * 1024
 INITIALIZATION_PHASE = "prior-package-manual-initialization"
+FRESH_INITIALIZATION_PHASE = "candidate-package-fresh-initialization"
 PREPARATION_PHASE = "candidate-package-sealed-restore-preparation"
 BOOTSTRAP = ("sudo", MGRD, "--bootstrap-admin", "admin", "<", "/secure/one-time-password-input")
 INIT = (
@@ -88,6 +89,7 @@ def accept_evidence(phase, sha256, package, observed):
     report = evidence(sha256, package, phase)
     commands, result = {
         INITIALIZATION_PHASE: (INIT, 0),
+        FRESH_INITIALIZATION_PHASE: (INIT, 0),
         PREPARATION_PHASE: ((ISOLATION, CREATE_WITH_OPTIONS, VERIFY, *STAGING), "verified"),
     }[phase]
     for command in commands:
@@ -96,10 +98,11 @@ def accept_evidence(phase, sha256, package, observed):
     return report
 
 
-def initialize_from_guide(raw, package, password_input, run, milestone):
+def initialize_from_guide(raw, package, password_input, run, milestone, *, phase=INITIALIZATION_PHASE):
     """Use the packaged canonical defaults and ephemeral bootstrap stdin."""
     commands = block(source(raw), "--init-auth-key", INIT)
-    report = evidence(hashlib.sha256(raw).hexdigest(), package, INITIALIZATION_PHASE)
+    require(phase in {INITIALIZATION_PHASE, FRESH_INITIALIZATION_PHASE}, "invalid guide initialization phase")
+    report = evidence(hashlib.sha256(raw).hexdigest(), package, phase)
     milestones = {
         "--init-auth-key": "prior-app-manager-data-initialized",
         "--init-session-key": "prior-app-web-data-initialized",
@@ -119,6 +122,41 @@ def initialize_from_guide(raw, package, password_input, run, milestone):
             if flag in command:
                 milestone(name)
     return report
+
+
+def verify_fresh_inventory(inventory, pages, native, expected_root):
+    """Compare the API hierarchy with the isolated OVSDB rows, retaining no raw response."""
+    generation = inventory.get("instance_generation", "")
+    require(re.fullmatch(UUID4, generation or "") and inventory.get("reconciliation_state") == "confirmed" and
+            inventory.get("availability") == "complete" and inventory["source"].get("provider_id") == "ovsdb" and
+            inventory["source"].get("freshness") == "fresh" and
+            inventory["continuity_evidence"].get("root_uuid") == expected_root,
+            "fresh inventory does not describe the current native OVS root")
+    bindings = {}
+    for table, page in pages.items():
+        require(page.get("instance_generation") == generation and not page.get("next_cursor") and
+                page.get("truncated") is False, f"{table} inventory page is incomplete")
+        rows = {row["name"]: row for row in page["items"]}
+        require(len(rows) == len(page["items"]) and set(rows) == set(native[table]), f"{table} inventory names differ")
+        bindings[table] = rows
+        for name, row in rows.items():
+            require(row["ovs_uuid"] == native[table][name] and row["instance_generation"] == generation and
+                    re.fullmatch(UUID4, row["management_id"]) and row["source"]["provider_id"] == "ovsdb" and
+                    row["source"]["freshness"] == "fresh", f"{table} native identity or freshness differs")
+    bridge, = bindings["Bridge"].values()
+    ports, interfaces = bindings["Port"], bindings["Interface"]
+    bridge_ref = {"kind": "bridge", "id": bridge["management_id"]}
+    require(sorted(ref["id"] for ref in bridge["port_refs"] if ref["kind"] == "port") ==
+            sorted(port["management_id"] for port in ports.values()) and len(bridge["port_refs"]) == len(ports),
+            "fresh bridge does not contain the native port set")
+    for name, port in ports.items():
+        interface = interfaces[name]
+        require(port["bridge_ref"] == bridge_ref and
+                port["interface_refs"] == [{"kind": "interface", "id": interface["management_id"]}] and
+                interface["port_ref"] == {"kind": "port", "id": port["management_id"]},
+                "fresh port and interface relationships differ")
+    return {"instance_generation": generation, "ovsdb_root": expected_root,
+            "source": "ovsdb", "freshness": "fresh", "bridges": 1, "ports": len(ports), "interfaces": len(interfaces)}
 
 
 def fixture_root(path, state, name):

@@ -310,6 +310,10 @@
           server checks.
         </p>{/if}
     </section>
+  {:else if !resourceID && model.validation.status === 'ready'}
+    <p class="notice" role="status">
+      {locale === 'zh-CN' ? '当前工作区暂无校验记录。' : 'No validation recorded for this workspace.'}
+    </p>
   {/if}
 {:else if page === 'transactions' && resourceID}
   <LoadNotice load={model.transaction} />

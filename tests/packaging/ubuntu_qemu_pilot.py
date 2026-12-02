@@ -354,13 +354,15 @@ def package_pair(root, commit, arch, kind):
 
 
 def pilot(pair_root, commit, temp, arch, kind, distribution="ubuntu", *, virtio_serial_ssh=False,
-          readonly_inputs=False, operator_guide_rehearsal=False):
+          readonly_inputs=False, operator_guide_rehearsal=False, operator_guide_fresh_install=False):
     require(distribution in RELEASES and kind in {"deb", "tar"},
             "unsupported package pilot distribution or format")
     require(not virtio_serial_ssh or (distribution, arch) == ("ubuntu", "arm64"), "serial SSH requires Ubuntu arm64")
     require(not readonly_inputs or virtio_serial_ssh, "read-only inputs require Ubuntu arm64 serial SSH")
     require(not operator_guide_rehearsal or (distribution, arch, kind) == ("ubuntu", "amd64", "deb"),
             "operator guide rehearsal requires the Noble amd64 DEB pilot")
+    require(not operator_guide_fresh_install or (distribution, arch, kind) == ("ubuntu", "amd64", "deb"),
+            "fresh candidate guide rehearsal requires the Noble amd64 DEB pilot")
     pair = package_pair(pair_root.resolve(strict=True), commit, arch, kind)
     require(shutil.disk_usage(temp).free >= 6 << 30, "QEMU pilot requires 6 GiB of free runner storage")
     with tempfile.TemporaryDirectory(prefix=f"ovs-{distribution}-pilot-", dir=temp) as folder:
@@ -377,12 +379,6 @@ def pilot(pair_root, commit, temp, arch, kind, distribution="ubuntu", *, virtio_
             args.append("--virtio-serial-ssh")
         if readonly_inputs:
             args.append("--readonly-inputs")
-        if kind == "deb":
-            args.append("--verify-post-upgrade-recovery")
-        if (distribution, kind) == ("ubuntu", "deb"):
-            args.extend(("--verify-restore-isolation", "--verify-restore-install"))
-        if operator_guide_rehearsal:
-            args.append("--operator-guide-rehearsal")
         for slot, metadata in pair.items():
             args += [f"--{slot}", str(metadata["file"]), f"--{slot}-sha256", metadata["sha256"]]
         if firmware is not None:
@@ -390,7 +386,14 @@ def pilot(pair_root, commit, temp, arch, kind, distribution="ubuntu", *, virtio_
             args.extend(firmware_args)
         print(f"Running the {distribution} {arch} {kind} installation, upgrade, removal and reboot cell", file=sys.stderr, flush=True)
         env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": str(work), "TMPDIR": str(work), "LC_ALL": "C"}
-        report = json.loads(command(args, work, timeout=2280 if (distribution, kind) == ("ubuntu", "deb") else 1800, env=env))
+        lifecycle = []
+        if kind == "deb":
+            lifecycle.append("--verify-post-upgrade-recovery")
+        if (distribution, kind) == ("ubuntu", "deb"):
+            lifecycle.extend(("--verify-restore-isolation", "--verify-restore-install"))
+        if operator_guide_rehearsal:
+            lifecycle.append("--operator-guide-rehearsal")
+        report = json.loads(command([*args, *lifecycle], work, timeout=2280 if (distribution, kind) == ("ubuntu", "deb") else 1800, env=env))
         require(report[f"{distribution}_ovs_debs_sha256"] == manifest_sha, "QEMU OVS provenance differs")
         require(report.get("ssh_transport") == ("qemu-virtio-serial" if virtio_serial_ssh else None),
                 "QEMU management transport differs")
@@ -404,10 +407,20 @@ def pilot(pair_root, commit, temp, arch, kind, distribution="ubuntu", *, virtio_
             require(report.get("readonly_inputs_verified") == len(layout(kind)), "QEMU read-only input count differs")
         require(report["lifecycle"]["format"] == kind, "QEMU package format differs")
         require(("operator_guide_preparation" in report) == operator_guide_rehearsal, "QEMU guide evidence differs")
+        require(("operator_guide_restoration" in report) == operator_guide_rehearsal, "QEMU guided restoration evidence differs")
         for slot, metadata in pair.items():
             observed = report["lifecycle"][slot]
             require(all(observed[key] == metadata[key] for key in ("version", "commit", "sha256")),
                     f"QEMU {slot} package provenance differs")
+        if operator_guide_fresh_install:
+            print("Running the independent clean Noble amd64 DEB candidate guide rehearsal", file=sys.stderr, flush=True)
+            fresh = json.loads(command([*args, "--operator-guide-fresh-install"], work, timeout=720, env=env))
+            fresh_witness = fresh["operator_guide_fresh_install"]
+            require(fresh["image_sha256"] == report["image_sha256"] and fresh["offline_ovs_debs_sha256"] == manifest_sha and
+                    fresh_witness["candidate"] == report["lifecycle"]["candidate"] and
+                    fresh_witness["boot_id"] not in {report["lifecycle"][key] for key in ("boot_id_before", "boot_id_after")},
+                    "independent fresh candidate VM or artifact identity differs")
+            report["operator_guide_fresh_install"] = fresh_witness
         report["package_pair_artifact"] = f"internal-linux-package-pair-{arch}"
         if distribution == "debian":
             report["cloud_image"] = {"build": DEBIAN_IMAGE_BUILD, "filename": debian_image_name(arch),
@@ -433,6 +446,7 @@ def main():
     parser.add_argument("--virtio-serial-ssh", action="store_true")
     parser.add_argument("--readonly-inputs", action="store_true")
     parser.add_argument("--operator-guide-rehearsal", action="store_true")
+    parser.add_argument("--operator-guide-fresh-install", action="store_true")
     args = parser.parse_args()
     host = platform.freedesktop_os_release() if sys.platform == "linux" else {}
     require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and sys.platform == "linux" and os.geteuid() != 0 and
@@ -442,7 +456,8 @@ def main():
     temp = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
     print(json.dumps(pilot(args.pair, args.candidate, temp, args.arch, args.format, args.distribution,
                            virtio_serial_ssh=args.virtio_serial_ssh, readonly_inputs=args.readonly_inputs,
-                           operator_guide_rehearsal=args.operator_guide_rehearsal), indent=2))
+                           operator_guide_rehearsal=args.operator_guide_rehearsal,
+                           operator_guide_fresh_install=args.operator_guide_fresh_install), indent=2))
 
 
 if __name__ == "__main__":

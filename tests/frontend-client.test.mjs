@@ -238,6 +238,50 @@ await test('acknowledged mutation with a delayed old read withholds stale Candid
   assert.equal(commands,1,'refresh replayed a mutation');
 });
 
+await test('approved Workspace Diff resolves its current validation and preserves explicit validation authority', async () => {
+  const latest = '88888888-8888-4888-8888-888888888888';
+  const explicit = '99999999-9999-4999-8999-999999999999';
+  let workspace = { candidate: null, latest_validation: { kind: 'validation', id: latest } };
+  let offline = false;
+  const claims = { ...session, effective_capabilities: ['workspace.read', 'configuration.validate'] };
+  const calls = [];
+  const fetch = (active) => async (url) => {
+    if (url === '/api/v1/session') return response(active);
+    if (url === '/api/v1/workspace') return offline ? response({ code: 'WORKSPACE_UNAVAILABLE' }, 503) : response(workspace);
+    calls.push(url);
+    return response({ id: url.split('/').at(-1), diff: [] });
+  };
+  const view = new Controller(new API(fetch(claims), storage()), '/changes/workspace/diff');
+  await view.refresh();
+  assert.deepEqual(calls.splice(0), ['/api/v1/validations/' + latest]);
+  assert.equal(view.state.validation.value?.id, latest);
+
+  const history = new Controller(new API(fetch(claims), storage()), '/changes/validations/' + explicit);
+  await history.refresh();
+  assert.deepEqual(calls.splice(0), ['/api/v1/validations/' + explicit]);
+  assert.equal(history.state.validation.value?.id, explicit);
+
+  const withheld = new Controller(new API(fetch({ ...claims, effective_capabilities: ['workspace.read'] }), storage()),
+    '/changes/workspace/diff');
+  await withheld.refresh();
+  assert.deepEqual(calls, []);
+  assert.equal(withheld.state.validation.status, 'denied');
+  assert.equal(withheld.state.validation.value, null);
+
+  workspace = { ...workspace, latest_validation: null };
+  await view.refresh();
+  assert.deepEqual(calls, []);
+  assert.equal(view.state.validation.status, 'ready');
+  assert.equal(view.state.validation.value, null);
+
+  offline = true;
+  await view.refresh();
+  assert.deepEqual(calls, []);
+  assert.equal(view.state.validation.status, 'unavailable');
+  assert.equal(view.state.validation.value, null);
+  assert.equal(view.state.validation.error, 'WORKSPACE_UNAVAILABLE');
+});
+
 await test('spanning tree routes use typed observation endpoints, preserve page scope and fence revoked inventory', async () => {
   let current = session;
   const seen = [];
