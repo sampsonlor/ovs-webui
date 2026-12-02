@@ -183,22 +183,36 @@ def exercise(f, cases, mode):
     assert observed_result(empty, detached) == "recovery-required"
     cases.append("native_controller_withholds_cas_and_retired_scope_refuses_old_epoch")
 
-    f.vsctl("--", "--id=@cap", "create", "Flow_Table", "flow_limit=1",
-            "overflow_policy=evict", "--", "set", "Bridge", BRIDGE, "flow_tables:231=@cap")
     f.seed("198.51.100.43", COOKIE, "drop")
     before = f.flows()
-    capped = snapshot(f, identity)
-    assert capped["state"] == "empty"
-    refuse(f, params_for(capped))
-    assert observed_result(capped, snapshot(f, identity)) == "pre-image-observed"
-    assert f.flows() == before and len(before) == 1
-    cases.append("full_table_with_eviction_policy_never_evicts_unrelated_rule")
+    assert len(before) == 1 and "nw_dst=198.51.100.43" in before[0]
+    uncapped = snapshot(f, identity)
+    assert uncapped["state"] == "empty"
+    capacity_row = f.vsctl("--", "--id=@cap", "create", "Flow_Table", "flow_limit=1",
+                           "overflow_policy=evict", "--", "set", "Bridge", BRIDGE,
+                           "flow_tables:231=@cap")
+    try:
+        assert f.vsctl("get", "Bridge", BRIDGE, "flow_tables:231") == capacity_row
+        policy = f.vsctl("get", "Flow_Table", capacity_row, "flow_limit", "overflow_policy")
+        assert [value.strip('[]" ') for value in policy.splitlines()] == ["1", "evict"]
+        assert context_sample(f, identity) is None
+        refuse(f, params_for(uncapped), expected="FLOW_SOURCE_UNAVAILABLE")
+        assert f.flows() == before
+    finally:
+        f.vsctl("clear", "Bridge", BRIDGE, "flow_tables")
+    assert f.vsctl("--if-exists", "get", "Bridge", BRIDGE, "flow_tables:231") == ""
+    assert f.flows() == before
+    restored_scope = snapshot(f, identity)
+    assert restored_scope["state"] == "empty"
+    refuse(f, params_for(uncapped))
+    assert observed_result(uncapped, restored_scope) == "recovery-required"
+    cases.append("configured_capacity_withholds_cas_without_eviction")
 
     f.restart_switch(f.bridge_uuid)
-    refuse(f, params_for(capped), expected="FLOW_SOURCE_UNAVAILABLE")
+    refuse(f, params_for(restored_scope), expected="FLOW_SOURCE_UNAVAILABLE")
     assert context_sample(f, identity) is None
     new_identity = f.witness_identity()
-    assert observed_result(capped, snapshot(f, new_identity)) == "recovery-required"
+    assert observed_result(restored_scope, snapshot(f, new_identity)) == "recovery-required"
     assert new_identity[1] != identity[1] and new_identity[2] != identity[2]
     cases.append("restart_requires_fresh_identity_and_reconciliation")
 

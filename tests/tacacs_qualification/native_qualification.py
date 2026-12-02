@@ -42,6 +42,9 @@ CASE_RESULTS = {
     "blocked-endpoint": "destination-denied",
     "blocked-plaintext-port": "destination-denied",
 }
+CASE_OUTCOMES = frozenset(CASE_RESULTS.values()) | {
+    "local-error", "pap-provider-error", "protocol-denied", "reply-unavailable", "request-denied", "unexpected-handshake",
+}
 HERE = Path(__file__).resolve().parent
 HOST_NETNS = Path("/proc/self/ns/net")
 
@@ -182,6 +185,7 @@ id = tac_plus-ng {{
     }}
     user interopfixture {{
         password pap = clear "{password}"
+        profile {{ script {{ deny }} }}
     }}
 }}
 """
@@ -283,7 +287,8 @@ def dispatch_fixture(daemon, client, work, outer):
                         require(accepted.is_set() and not worker.is_alive(), "timeout fixture did not accept exactly one connection")
                 else:
                     result = run_fixture_case(client, fixture, name)
-                require(result == expected, f"unexpected verified TACACS+ result for {name}")
+                outcome = result if result in CASE_OUTCOMES else "unrecognized"
+                require(result == expected, f"unexpected TACACS+ result for {name} (observed {outcome})")
                 results[name] = result
             require(listener_set() == bound, "unexpected extra listener on completion")
         finally:
@@ -333,16 +338,18 @@ exec /usr/bin/setpriv --reuid "$2" --regid "$3" --clear-groups --no-new-privs \
 
 
 def approved_worker_failure(stderr):
-    # A subprocess can report only one fixed safe stage or known case name.
+    # A subprocess can report only fixed stages, case names and outcomes.
     match = re.fullmatch(rb"TACACS_LAB_FAILED: (.*?)\n", stderr)
     safe = {"managed interop requires the isolated hosted namespace", "namespace is not private or already has a listener",
             "unexpected private fixture paths", "ephemeral certificate provisioning failed",
             "pinned tac_plus-ng runtime startup failed", "exact TLS loopback listener did not become ready",
             "timeout fixture did not accept exactly one connection", "unexpected extra listener on completion",
             "invalid fixture revocation marker identity", "fixture marker control did not authenticate"}
-    safe.update(f"{prefix}{name}" for name in CASE_RESULTS
-                for prefix in ("unexpected verified TACACS+ result for ", "fixture client failed: "))
     message = match[1].decode("ascii", errors="replace") if match else ""
+    case = re.fullmatch(r"unexpected TACACS\+ result for ([a-z0-9-]+) \(observed ([a-z-]+)\)", message)
+    if case and case[1] in CASE_RESULTS and case[2] in CASE_OUTCOMES | {"unrecognized"}:
+        return message
+    safe.update(f"fixture client failed: {name}" for name in CASE_RESULTS)
     if message in safe or re.fullmatch(re.escape(CONFIG_REJECTED) +
                                        r"(?: at line [1-9][0-9]{0,2})? \(exit -?[1-9][0-9]{0,2}\)", message):
         return message

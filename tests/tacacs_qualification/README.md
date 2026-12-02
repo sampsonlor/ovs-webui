@@ -1,6 +1,6 @@
 # Native TACACS+ TLS qualification
 
-The qualification uses a pinned tac_plus-ng source archive in disposable Ubuntu 24.04 amd64 and arm64 jobs. Its MAVIS shared library is staged in a private runpath. The loopback-only namespace has no interfaces other than `lo`. It starts the server and client without elevated privileges inside that namespace. Certificates, synthetic credentials, configuration and captured process output remain in an ephemeral private directory. The artifact records build identities and approved test outcomes.
+The qualification uses a pinned tac_plus-ng source archive in disposable Ubuntu 24.04 amd64 and arm64 jobs. Its MAVIS shared library is staged in a private runpath. The loopback-only namespace has no interfaces other than `lo`. It starts the server and client without elevated privileges inside that namespace. The single synthetic user has a local profile for password authentication whose command authorization script denies access. Certificates, synthetic credentials, configuration and captured process output remain in an ephemeral private directory. The artifact records build identities and approved test outcomes.
 
 The client uses TLS 1.3, checks the configured exact peer SAN and independently pinned CA and direct CRL, and sends PAP credentials only once the server certificate has passed those checks. The range includes correct and incorrect credentials, untrusted and revoked server certificates, missing and untrusted client certificates, timeout and refusal, TLS 1.2 rejection and destinations outside the lab allowlist.
 
