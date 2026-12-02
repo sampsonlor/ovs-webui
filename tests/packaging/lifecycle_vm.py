@@ -1179,15 +1179,23 @@ def check_restore_custody(action, identity, expected, *, refused=False):
         raise RuntimeError("offline restore directory custody result differs")
 
 
+def managed_manager_key_state(web_group):
+    manager_key = DATABASES / "manager/auth.key"
+    metadata = manager_key.lstat()
+    require(metadata.st_size == 32 and metadata.st_nlink == 1, "Manager authentication key file identity changed")
+    identity = file_identity(manager_key)
+    # The packaged unit owns its StateDirectory as root:ovs-webui-web.
+    require(web_group > 0 and identity[:3] == [0, web_group, 0o600], "Manager authentication key custody changed")
+    require(run("runuser", "-u", ACCOUNT, "--", "/usr/bin/test", "-r", manager_key, check=False).returncode == 1,
+            "Web account could access the Manager authentication key")
+    return identity
+
+
 def managed_key_state():
     import pwd
 
     account = pwd.getpwnam(ACCOUNT)
-    manager_key = DATABASES / "manager/auth.key"
-    require(manager_key.lstat().st_size == 32, "Manager authentication key size changed")
-    auth = file_identity(manager_key)
-    require(auth[:3] == [0, 0, 0o600], "Manager authentication key owner changed")
-    identities = {"manager_auth_key": auth}
+    identities = {"manager_auth_key": managed_manager_key_state(account.pw_gid)}
     for name, files in (("tls-keys", ("active", "key-01")),
                         ("session-keys", ("active", "key-01", "key-02"))):
         directory = DATABASES / "web" / name

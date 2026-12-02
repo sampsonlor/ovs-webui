@@ -102,6 +102,25 @@ class ManagedGuideTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "reviewed guide fence"):
             restore.Replay(drift, managed_tls=True)
 
+    def test_manager_key_custody_matches_the_packaged_state_directory(self):
+        web_group = 491
+        owner_identity = [0, web_group, 0o600, "example"]
+        manager_key = lifecycle.DATABASES / "manager/auth.key"
+        with (patch.object(Path, "lstat", return_value=SimpleNamespace(st_size=32, st_nlink=1)),
+              patch.object(lifecycle, "file_identity", return_value=owner_identity) as identity,
+              patch.object(lifecycle, "run", return_value=SimpleNamespace(returncode=1)) as run):
+            self.assertEqual(lifecycle.managed_manager_key_state(web_group), owner_identity)
+            run.assert_called_once_with("runuser", "-u", rehearsal.ACCOUNT, "--", "/usr/bin/test", "-r",
+                                        manager_key, check=False)
+            run.return_value = SimpleNamespace(returncode=0)
+            with self.assertRaisesRegex(RuntimeError, "could access"):
+                lifecycle.managed_manager_key_state(web_group)
+            run.return_value = SimpleNamespace(returncode=1)
+            for owner, group, mode in ((0, 0, 0o600), (0, web_group, 0o640), (501, web_group, 0o600)):
+                identity.return_value = [owner, group, mode, "example"]
+                with self.assertRaisesRegex(RuntimeError, "custody changed"):
+                    lifecycle.managed_manager_key_state(web_group)
+
     def test_peer_verification_requires_the_exact_console_certificate(self):
         trust = Path("/private/disposable-console-cert.pem")
         with patch.object(lifecycle.ssl, "create_default_context") as default_context, patch.object(lifecycle.socket, "create_connection"):
