@@ -11622,7 +11622,7 @@
             }
           }
         },
-        "description": "Read controller observations from one fresh, reconciled OVSDB snapshot. Requires state.read and inventory.read. The current Bridge references, reported connection and role are separate from flow ownership, which remains unknown. Eligible active TCP or SSL targets are disclosed only with configuration.read. Passive and Unix targets have unknown connection and role in this view. No action is offered."
+        "description": "Read controller observations from one fresh, reconciled OVSDB snapshot. Requires state.read and inventory.read. Connection and role are OVSDB row reports with unknown report age. runtime_association is endpoint-unverified. valid_for_ms is the server freshness budget for this snapshot. Bridge references describe current configuration. Flow ownership remains unknown. Configured active TCP or SSL targets require configuration.read. Passive and Unix targets have unknown connection and role in this view. No action is offered."
       }
     },
     "/openflow/controllers/{controller_id}": {
@@ -11805,7 +11805,7 @@
             }
           }
         },
-        "description": "Read controller observations from one fresh, reconciled OVSDB snapshot. Requires state.read and inventory.read. The current Bridge references, reported connection and role are separate from flow ownership, which remains unknown. Eligible active TCP or SSL targets are disclosed only with configuration.read. Passive and Unix targets have unknown connection and role in this view. No action is offered."
+        "description": "Read controller observations from one fresh, reconciled OVSDB snapshot. Requires state.read and inventory.read. Connection and role are OVSDB row reports with unknown report age. runtime_association is endpoint-unverified. valid_for_ms is the server freshness budget for this snapshot. Bridge references describe current configuration. Flow ownership remains unknown. Configured active TCP or SSL targets require configuration.read. Passive and Unix targets have unknown connection and role in this view. No action is offered."
       }
     },
     "/endpoints": {
@@ -22912,7 +22912,7 @@
             }
           }
         },
-        "description": "Requires state.read and inventory.read. The Resource includes the ManagementNetworkObservation projection for one host-approved, current OVS Interface and a separately timestamped Linux device-cache sample. Management path lifetime, address and route ownership, and reachability remain unbound. Provides no management network write action."
+        "description": "Requires state.read and inventory.read. The Resource includes the ManagementNetworkObservation projection for one host-approved, current OVS Interface and a separately timestamped Linux device-cache sample. Unscoped observations omit interface_ref. The valid_for_ms budget is bounded by the oldest applicable evidence. Management path lifetime, address and route ownership, and reachability remain unbound. Provides no management network write action."
       }
     },
     "/ovs-lifecycle": {
@@ -34603,6 +34603,19 @@
           "health_change": {
             "$ref": "#/components/schemas/HealthChange"
           },
+          "valid_for_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 6000,
+            "description": "Remaining server freshness budget for a scoped OVS observation. Clients can conservatively count it from GET dispatch using a monotonic clock."
+          },
+          "runtime_association": {
+            "type": "string",
+            "enum": [
+              "endpoint-unverified"
+            ],
+            "description": "Controller report boundary. OVSDB publishes connection and role on the native row without an associated endpoint revision or report timestamp."
+          },
           "related_object_refs": {
             "type": "array",
             "items": {
@@ -34660,6 +34673,12 @@
           },
           "truncated": {
             "type": "boolean"
+          },
+          "valid_for_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 6000,
+            "description": "Remaining server freshness budget for a scoped OVS observation. Clients can conservatively count it from GET dispatch using a monotonic clock."
           }
         },
         "required": [
@@ -41404,20 +41423,15 @@
             "minItems": 0,
             "maxItems": 64
           },
+          "valid_for_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 6000
+          },
           "reason": {
             "type": "string",
             "minLength": 1,
             "maxLength": 128
-          },
-          "interface_ref": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ResourceRef"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "instance_generation": {
             "anyOf": [
@@ -41447,6 +41461,9 @@
                 "type": "null"
               }
             ]
+          },
+          "interface_ref": {
+            "$ref": "#/components/schemas/ResourceRef"
           }
         },
         "required": [
@@ -41456,8 +41473,8 @@
           "resource_kind",
           "source",
           "allowed_actions",
+          "valid_for_ms",
           "reason",
-          "interface_ref",
           "instance_generation",
           "linux_association",
           "linux_observed_at"

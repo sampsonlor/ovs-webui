@@ -1,10 +1,11 @@
 <script lang="ts">
   import Link from './Link.svelte';
+  import { refreshAtObservationDeadline } from './management-observation';
   import type { Model } from './model';
   import { canReadOpenFlow, openFlowFlowsRoute, openFlowGroupsRoute, openFlowRoute } from './openflow';
   import { formatTime, label, type Locale } from './preferences';
   import {
-    openFlowControllerCursor, openFlowControllerEvidence, openFlowControllerNext, openFlowControllersRoute,
+    openFlowControllerCursor, openFlowControllerDeadline, openFlowControllerEvidence, openFlowControllerNext, openFlowControllersRoute,
     type ControllerList,
   } from './openflow-controllers';
 
@@ -12,7 +13,10 @@
   const t = (en: string, zh: string) => label(locale, en, zh);
   const canRead = $derived(model.sessionReady && canReadOpenFlow(model.session));
   const cursor = $derived(openFlowControllerCursor(model.query));
-  const evidence = $derived(openFlowControllerEvidence(model.resource, model.session, model.sessionReady, cursor, tick));
+  let expiryTick = $state(0);
+  $effect(() => refreshAtObservationDeadline(openFlowControllerDeadline(model.resource), (now) => { expiryTick = now; }));
+  const evidence = $derived(openFlowControllerEvidence(model.resource, model.session, model.sessionReady, cursor,
+    Math.max(tick, expiryTick, performance.now())));
   const states: Record<Exclude<ControllerList['state'], 'ready'>, [string, string]> = {
     loading: ['Loading controller observations…', '正在读取控制器观测…'],
     denied: ['Current permissions do not allow controller observations.', '当前权限无权查看控制器观测。'],
@@ -36,8 +40,7 @@
 <header class="page-heading">
   <div>
     <h1>{t('Controllers', '控制器')}</h1>
-    <p>{t('View Controller connections and roles reported by the current OVS instance.',
-      '查看当前 OVS 实例报告的控制器连接状态和角色。')}</p>
+    <p>{t('View configured Controller endpoints and OVSDB reports.', '查看已配置的控制器端点及 OVSDB 报告。')}</p>
   </div>
 </header>
 
@@ -64,6 +67,10 @@
         ? t('No controller records are available on this page.', '本页没有可用的控制器记录。')
         : t('The current OVS instance reports no controllers.', '当前 OVS 实例未报告控制器。')}</p>
     {:else}
+      <p class="notice">{t(
+        'Connection and role come from the OVSDB row. Their association with the configured endpoint and the time of the report are unverified.',
+        '连接和角色来自 OVSDB 记录。与当前配置端点的对应关系及报告时间仍待核实。',
+      )}</p>
       <ul class="columns controller-list">
         {#each page.rows as row (row.id)}
           {@const connection = connections[row.connection]}
@@ -71,13 +78,13 @@
           <li>
             <h3>{t('Controller', '控制器')} <code>{expert ? row.id : row.id.slice(0, 8)}</code></h3>
             <dl>
-              <dt>{t('Connection', '连接')}</dt>
+              <dt>{t('Reported connection', '报告连接状态')}</dt>
               <dd>{t(connection[0], connection[1])}</dd>
               <dt>{t('Reported role', '报告角色')}</dt>
               <dd>{t(role[0], role[1])}</dd>
               <dt>{t('Ownership', '归属')}</dt>
               <dd>{t('Unknown', '未知')}</dd>
-              <dt>{t('Endpoint', '端点')}</dt>
+              <dt>{t('Configured endpoint', '配置的端点')}</dt>
               <dd>
                 {#if row.endpoint.state === 'reported'}<code>{row.endpoint.target}</code>
                 {:else if row.endpoint.state === 'withheld'}{t('Withheld', '已隐藏')}
@@ -97,7 +104,7 @@
               </dd>
               {#if expert}
                 <dt>{t('Source', '来源')}</dt><dd>OVSDB</dd>
-                <dt>{t('Observed at', '观测时间')}</dt><dd>{formatTime(locale, row.observedAt) ?? t('Unknown', '未知')}</dd>
+                <dt>{t('OVSDB snapshot time', 'OVSDB 快照时间')}</dt><dd>{formatTime(locale, row.observedAt) ?? t('Unknown', '未知')}</dd>
               {/if}
             </dl>
           </li>

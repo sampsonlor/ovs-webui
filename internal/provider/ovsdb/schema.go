@@ -282,6 +282,31 @@ func normalize(v any, c *native.ColumnSchema) (any, error) {
 	return atom(v, c.TypeObj.Key.Type)
 }
 
+func normalizeInventoryColumn(table, name string, value any, column *native.ColumnSchema) (any, error) {
+	if table == "Controller" && name == "target" {
+		// The native schema does not bound target string length. Redact an
+		// unsupported target before testing it against the generic string limit.
+		if target, ok := value.(string); ok && target != "" && !inventory.SafeControllerTarget(target) {
+			return "withheld", nil
+		}
+	}
+	if telemetryTable(table) {
+		normalized, err := normalize(value, column)
+		if err != nil {
+			return nil, nil
+		}
+		return normalized, nil
+	}
+	if (table == "QoS" || table == "Queue") && column.Type == native.TypeMap {
+		if wire, ok := value.([]any); ok && len(wire) == 2 && wire[0] == "map" {
+			if pairs, ok := wire[1].([]any); ok && len(pairs) > 128 {
+				return nil, nil
+			}
+		}
+	}
+	return normalize(value, column)
+}
+
 type rowUpdate struct {
 	New json.RawMessage `json:"new"`
 	Old json.RawMessage `json:"old"`
@@ -400,11 +425,6 @@ func privateInventoryColumn(d discovered, table, name string) bool {
 }
 
 func sanitize(table, name string, n any) any {
-	if table == "Controller" && name == "target" {
-		if target, ok := n.(string); ok && target != "" && !inventory.SafeControllerTarget(target) {
-			return "withheld"
-		}
-	}
 	if telemetryTable(table) {
 		return constrainTelemetryField(table, name, n)
 	}
@@ -535,7 +555,10 @@ func validateRelations(rows inventory.Rows) error {
 		// records are legitimate, and Port or Queue sharing is observable.
 		// Exporters do not have names and IPFIX may be used only by a
 		// Flow_Sample_Collector_Set outside the Bridge-scoped projection.
-		if table == "Open_vSwitch" || table == "Datapath" || table == "QoS" || table == "Queue" || table == flowSampleCollectorTable || telemetryTable(table) {
+		// Controller rows have no name. Their projection separately proves
+		// the Bridge references and allows a row shared by multiple Bridges.
+		if table == "Open_vSwitch" || table == "Datapath" || table == "QoS" || table == "Queue" ||
+			table == "Controller" || table == flowSampleCollectorTable || telemetryTable(table) {
 			continue
 		}
 		for uuid, row := range objects {

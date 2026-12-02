@@ -1,8 +1,9 @@
 <script lang="ts">
   import Link from './Link.svelte';
+  import { refreshAtObservationDeadline } from './management-observation';
   import { controller, type Load } from './model';
   import {
-    currentManagementNetwork, managementNetworkReasons, managementNetworkRoute, type ManagementNetworkView,
+    currentManagementNetwork, managementNetworkDeadline, managementNetworkReasons, managementNetworkRoute, type ManagementNetworkView,
   } from './management-network';
   import { formatTime, label, type Locale } from './preferences';
 
@@ -11,7 +12,9 @@
     locale: Locale; expert: boolean; tick: number;
   } = $props();
   const t = (en: string, zh: string) => label(locale, en, zh);
-  const view = $derived(currentManagementNetwork(load, tick));
+  let expiryTick = $state(0);
+  $effect(() => refreshAtObservationDeadline(managementNetworkDeadline(load), (now) => { expiryTick = now; }));
+  const view = $derived(currentManagementNetwork(load, Math.max(tick, expiryTick, performance.now())));
   const states = {
     unconfigured: ['Unconfigured', '未配置'],
     unavailable: ['Unavailable', '不可用'],

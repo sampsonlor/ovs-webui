@@ -96,3 +96,35 @@ func TestManagementNetworkDoesNotRebindOrRecoverAStaleSample(t *testing.T) {
 		t.Fatal("stale inventory preserved a resource reference")
 	}
 }
+
+func TestManagementNetworkLifetimeUsesTheOldestObservation(t *testing.T) {
+	for _, evidence := range []string{"ovs", "linux"} {
+		t.Run(evidence, func(t *testing.T) {
+			f := newDeviceTest(t)
+			scope := strings.Join([]string{f.binding.ManagementID, f.binding.UUID, f.decision.Generation}, ",")
+			if err := f.service.ConfigureManagementNetworkObservation(scope); err != nil {
+				t.Fatal(err)
+			}
+			f.now = f.now.Add(FreshFor - 100*time.Millisecond)
+			sampleTime := f.now
+			if evidence == "linux" {
+				sampleTime = f.observation.Evidence.ObservedAt
+				f.observation.Evidence.ObservedAt = f.now
+				f.service.install(f.observation, f.decision)
+			}
+			f.service.SetDeviceObserver(deviceObserverFunc(func(_ context.Context, req DeviceRequest) DeviceSample {
+				return DeviceSample{Availability: "known", IfIndex: req.IfIndex, ObservedAt: sampleTime, LinkIdentity: "current"}
+			}))
+			f.service.SampleDevices(t.Context())
+			observed := f.service.ObserveManagementNetwork(t.Context())
+			if observed.LinuxAssociation != "observed" || observed.ValidForMS != 100 {
+				t.Fatalf("remaining lifetime did not honor the oldest evidence: %+v", observed)
+			}
+			f.now = f.now.Add(101 * time.Millisecond)
+			expired := f.service.ObserveManagementNetwork(t.Context())
+			if expired.State != "stale" || expired.LinuxObservedAt != nil {
+				t.Fatalf("expired evidence still described a Linux link: %+v", expired)
+			}
+		})
+	}
+}

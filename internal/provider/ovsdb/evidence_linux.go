@@ -129,7 +129,8 @@ func evidence(o Options, d discovered, rows inventory.Rows, identity string, pid
 		e.Root = id
 	}
 	for table, objects := range rows {
-		if table == "Open_vSwitch" || table == "Datapath" {
+		// View-local Controller records do not establish instance continuity.
+		if table == "Open_vSwitch" || table == "Datapath" || table == "Controller" {
 			continue
 		}
 		for id := range objects {

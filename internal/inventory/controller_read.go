@@ -16,13 +16,16 @@ type controllerObservation struct {
 	bridges                            []apitypes.Ref
 }
 
-func (o controllerObservation) resource(v *view, binding Binding) map[string]any {
+func (o controllerObservation) resource(v *view, binding Binding, validForMS int64) map[string]any {
 	item := base(binding.ManagementID, "controller", "fresh", v)
 	item["instance_generation"] = v.decision.Generation
 	item["bridge_refs"] = o.bridges
 	item["endpoint_state"] = o.endpoint
 	item["connection_state"] = o.connection
 	item["reported_role"] = o.role
+	// OVSDB does not attach a configured-target revision to the runtime cells.
+	item["runtime_association"] = "endpoint-unverified"
+	item["valid_for_ms"] = validForMS
 	item["ownership"] = "unknown"
 	if o.target != "" {
 		item["controller_target"] = o.target
@@ -100,7 +103,7 @@ func readControllerObservations(ctx context.Context, v *view, freshness string, 
 func controllerUUIDSet(raw any) ([]string, bool) {
 	found := refs(raw)
 	switch v := raw.(type) {
-	case nil, string:
+	case string:
 	case []any:
 		if len(found) != len(v) {
 			return nil, false

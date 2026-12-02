@@ -410,7 +410,7 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 	}
 	project := func(b Binding, kind string) (map[string]any, error) {
 		if kind == "controller" {
-			return controllers[b.ManagementID].resource(v, b), nil
+			return controllers[b.ManagementID].resource(v, b, observationValidityMS(now, v.observation.Evidence.ObservedAt)), nil
 		}
 		if kind == "telemetry" {
 			item, err := telemetryResource(v, b, fresh, op == "readTelemetry")
@@ -756,6 +756,9 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 		next = base64.RawURLEncoding.EncodeToString(sealed)
 	}
 	page := map[string]any{"snapshot_id": v.id, "instance_generation": v.decision.Generation, "source": source(v, fresh, "ovsdb"), "availability": availability, "reason": reason, "items": items, "next_cursor": next, "truncated": more, "coverage": coverage(v)}
+	if op == "listOpenflowControllers" {
+		page["valid_for_ms"] = observationValidityMS(now, v.observation.Evidence.ObservedAt)
+	}
 	if op == "listQos" {
 		page["qos_create"] = qosCreateStatus(v, localQoSCreateNames, fresh, c)
 	}

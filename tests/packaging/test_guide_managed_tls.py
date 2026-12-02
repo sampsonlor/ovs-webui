@@ -39,7 +39,12 @@ class ManagedGuideTest(unittest.TestCase):
             calls.append(argv)
             return SimpleNamespace(returncode=0, stdout=CERTIFICATE if argv[-1] == "--print-tls-certificate" else b"")
 
-        report, certificate = restore.initialize_managed_tls(TLS_GUIDE, PACKAGE, ORIGIN, run)
+        stages = []
+        report, certificate = restore.initialize_managed_tls(TLS_GUIDE, PACKAGE, ORIGIN, run, progress=stages.append)
+        self.assertEqual(stages, [
+            "managed-tls-bootstrap-started", "managed-tls-public-certificate-started",
+            "managed-tls-session-rotation-started",
+        ])
         self.assertEqual(certificate, CERTIFICATE)
         self.assertEqual([call[:4] for call in calls], [("runuser", "-u", rehearsal.ACCOUNT, "--")] * 3)
         self.assertEqual([call[9:] for call in calls], [
@@ -52,6 +57,19 @@ class ManagedGuideTest(unittest.TestCase):
         self.assertEqual(restore.accept_managed_tls(digest, PACKAGE, complete), complete)
         with self.assertRaisesRegex(RuntimeError, "transcript differs"):
             restore.accept_managed_tls(digest, PACKAGE, {**complete, "key_sha256": "d" * 64})
+
+    def test_host_exposes_only_exact_managed_stages_for_restore_preparation(self):
+        log = (b"package fixture stage: managed-tls-bootstrap-started\n"
+               b"package fixture stage: managed-tls-prior-session-started\n"
+               b"package fixture stage: managed-tls-private-guest-output\n"
+               b"package fixture stage: managed-tls-units-stopped private-guest-output\n"
+               b"RuntimeError: private-guest-output\n")
+        self.assertEqual(
+            qemu.guest_failure("prepare-restore-isolation", log),
+            "guest action prepare-restore-isolation failed (last stage: managed-tls-prior-session-started)",
+        )
+        self.assertEqual(qemu.guest_failure("exercise", log),
+                         "guest action exercise failed (last stage: unreported)")
 
     def test_drift_different_origin_and_non_certificate_stay_closed(self):
         for guide, origin in (

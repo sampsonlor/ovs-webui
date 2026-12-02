@@ -6,6 +6,17 @@ export function isManagementHealthRoute(path: string) {
   return path === healthRoute || path === managementPlaneRoute;
 }
 
+export function observationValidityMS(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 6_000 ? value : null;
+}
+
+export function refreshAtObservationDeadline(deadline: number | null, update: (now: number) => void) {
+  if (deadline === null) return;
+  const delay = Math.max(0, Math.ceil(deadline - performance.now())) + 1;
+  const timer = setTimeout(() => update(performance.now()), delay);
+  return () => clearTimeout(timer);
+}
+
 const managementID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 

@@ -19,11 +19,19 @@ type ManagementNetworkObservation struct {
 	ResourceKind       string         `json:"resource_kind"`
 	Source             map[string]any `json:"source"`
 	AllowedActions     []string       `json:"allowed_actions"`
+	ValidForMS         int64          `json:"valid_for_ms"`
 	Reason             string         `json:"reason"`
-	InterfaceRef       *apitypes.Ref  `json:"interface_ref"`
+	InterfaceRef       *apitypes.Ref  `json:"interface_ref,omitempty"`
 	InstanceGeneration *string        `json:"instance_generation"`
 	LinuxAssociation   string         `json:"linux_association"`
 	LinuxObservedAt    *time.Time     `json:"linux_observed_at"`
+}
+
+func observationValidityMS(now, observed time.Time) int64 {
+	if !captureSampleFresh(now, observed) {
+		return 0
+	}
+	return (FreshFor - now.Sub(observed)).Milliseconds()
 }
 
 // ConfigureManagementNetworkObservation admits one exact Interface tuple
@@ -52,7 +60,7 @@ func (s *Service) ObserveManagementNetwork(ctx context.Context) ManagementNetwor
 		Source: map[string]any{"provider_id": "manager", "authority": "management-network-binding", "observed_at": nil,
 			"freshness": "unavailable", "confidence": "unknown"},
 		AllowedActions: []string{}, Reason: "MANAGEMENT_NETWORK_OBSERVATION_UNAVAILABLE",
-		LinuxAssociation: "unavailable",
+		LinuxAssociation: "unavailable", ValidForMS: FreshFor.Milliseconds(),
 	}
 	if s == nil || ctx.Err() != nil || !s.mu.TryRLock() {
 		return result
@@ -86,6 +94,7 @@ func (s *Service) ObserveManagementNetwork(ctx context.Context) ManagementNetwor
 	result.InstanceGeneration = &scope.Generation
 	result.Sequence = strconv.FormatUint(v.sequence, 10)
 	result.Source = source(v, "fresh", "management-network-binding")
+	result.ValidForMS = observationValidityMS(now, v.observation.Evidence.ObservedAt)
 	result.Reason = "MANAGEMENT_NETWORK_LINUX_ASSOCIATION_UNAVAILABLE"
 	entry, ok := s.devices.entries[scope.ManagementID]
 	if !ok || entry.dirty || entry.proof != proof || entry.linkRevision == 0 || entry.sample.Availability != "known" ||
@@ -99,6 +108,7 @@ func (s *Service) ObserveManagementNetwork(ctx context.Context) ManagementNetwor
 	}
 	at := entry.sample.ObservedAt.UTC()
 	result.LinuxAssociation, result.LinuxObservedAt = "observed", &at
+	result.ValidForMS = min(result.ValidForMS, observationValidityMS(now, entry.cachedAt), observationValidityMS(now, at))
 	result.Reason = "MANAGEMENT_NETWORK_LINK_INCARNATION_UNPROVEN"
 	return result
 }

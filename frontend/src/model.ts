@@ -545,8 +545,9 @@ export class Controller {
       }
       if (path === managementNetworkRoute && !query) {
         const required = has(session, 'state.read') ? 'inventory.read' : 'state.read';
+        const started = performance.now();
         tasks.push(read<ManagementNetworkView>('/management-network', required).then((load) => {
-          changes.managementNetwork = checkedRead(load, checkedManagementNetwork);
+          changes.managementNetwork = checkedRead({ ...load, received: started }, checkedManagementNetwork);
         }));
       }
       if (path === aboutRoute) {
@@ -963,10 +964,13 @@ export class Controller {
         resourceURL = '/transactions';
         capability = 'configuration.read';
       } else if (path === '/overview') resourceURL = '/runtime';
+      // The server reports remaining Controller evidence life when it reads the snapshot.
+      // Counting from our GET start includes transport and processing time.
+      const resourceReadStarted = performance.now();
       if (resourceURL)
         tasks.push(
           read<RecordValue>(resourceURL, capability).then(async (resource) => {
-            changes.resource = resource;
+            changes.resource = path === openFlowControllersRoute ? { ...resource, received: resourceReadStarted } : resource;
             if (
               parts[0] !== 'operations' ||
               parts[1] !== 'jobs' ||

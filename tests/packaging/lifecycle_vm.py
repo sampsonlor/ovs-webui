@@ -1248,13 +1248,22 @@ def verify_renewed_admin(original, current):
             "restored administrator roles, effective capabilities or management epoch differ")
 
 
+def managed_tls_stage(stage):
+    print(f"package fixture stage: {stage}", file=sys.stderr, flush=True)
+
+
 def prepare_managed_guide_tls(state, host, lifecycle, guide_sha256):
     from guide_restore import TLS_GUIDE, initialize_managed_tls
 
+    managed_tls_stage("managed-tls-source-review-started")
     require(configuration_files() == lifecycle["configuration"], "managed guide source configuration changed")
     candidate = installed_guide_candidate(state, host)
     with watch_forwarding():
-        witness, certificate = initialize_managed_tls(reviewed_guide(TLS_GUIDE, guide_sha256), candidate, ORIGIN, run)
+        managed_tls_stage("managed-tls-guide-read-started")
+        witness, certificate = initialize_managed_tls(
+            reviewed_guide(TLS_GUIDE, guide_sha256), candidate, ORIGIN, run, progress=managed_tls_stage,
+        )
+        managed_tls_stage("managed-tls-trust-file-started")
         certificate_sha256 = digest(ssl.PEM_cert_to_DER_cert(certificate.decode("ascii")))
         trust = state / "restore-managed-cert.pem"
         fd = os.open(trust, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -1262,6 +1271,7 @@ def prepare_managed_guide_tls(state, host, lifecycle, guide_sha256):
             output.write(certificate)
             output.flush()
             os.fsync(output.fileno())
+        managed_tls_stage("managed-tls-runtime-configuration-started")
         runtime = CONFIG / "runtime.env"
         text = runtime.read_text()
         for option, fixture_file in (("TLS_CERT", "server.crt"), ("TLS_KEY", "server.key")):
@@ -1269,25 +1279,34 @@ def prepare_managed_guide_tls(state, host, lifecycle, guide_sha256):
             require(text.count(original) == 1, "unexpected static TLS setting in the fixture")
             text = text.replace(original, f"{option}=\n")
         runtime.write_text(text)
+        managed_tls_stage("managed-tls-key-custody-started")
         keys = managed_key_state()
+        managed_tls_stage("managed-tls-units-starting")
         run("systemctl", "start", *UNITS, timeout=45)
         try:
+            managed_tls_stage("managed-tls-trust-readiness-started")
             verify_ready(trust)
+            managed_tls_stage("managed-tls-peer-identity-started")
             verify_managed_peer(trust, certificate_sha256)
+            managed_tls_stage("managed-tls-prior-session-started")
             secrets_file = state / "restore-install-login.json"
             require(private_file(secrets_file), "missing prior verified credentials")
             prior = json.loads(secrets_file.read_bytes())["previous"]
             require(verify_management(prior, trust) == lifecycle["original_token_ref"],
                     "switching the disposable guest to managed TLS changed the previously verified token")
+            managed_tls_stage("managed-tls-admin-authority-started")
             status, session, _ = api("/api/v1/session", cookie=prior["cookie"], trusted_cert=trust)
             require(status == 200, "managed TLS administrator session unavailable")
             authority = managed_admin_authority(prior["cookie"], prior["principal"], session, trust)
             require(authority["epoch"] == prior["epoch"], "managed TLS changed the original management epoch")
+            managed_tls_stage("managed-tls-units-stopping")
         finally:
             run("systemctl", "stop", *reversed(UNITS))
         require_inactive_units()
+        managed_tls_stage("managed-tls-units-stopped")
         require(managed_key_state() == keys and ovs_config() == lifecycle["ovs_config_sha256"],
                 "managed TLS initialization changed owner keys or OVS configuration")
+    managed_tls_stage("managed-tls-initialization-verified")
     witness["certificate_sha256"] = certificate_sha256
     return {"witness": witness, "runtime": file_identity(runtime), "keys": keys,
             "console_certificate_sha256": digest(certificate), "authority": authority}
@@ -1306,6 +1325,8 @@ def prepare_restore_isolation_trial(nonce, arch, host, tls_guide_sha256=None):
             lifecycle["boot_forwarding"] is True and not os.path.lexists(RESTORE_PENDING),
             "restore trial must follow the exact completed DEB lifecycle")
 
+    if tls_guide_sha256 is not None:
+        managed_tls_stage("managed-tls-restore-preflight-started")
     check_restore_isolation("RESTORE_SERVICE_EXCLUSION_UNPROVEN")
     run("systemctl", "stop", *reversed(UNITS))
     require_inactive_units()

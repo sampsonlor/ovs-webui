@@ -17,7 +17,7 @@ from spanning_tree_prepare import reconfigure_draft_fixture, set_unit_option
 def verify_management_network_observation(call, vsctl, eventually, unit_path, unit, bridge):
     route = '/management-network'
     code, initial, _ = call(route)
-    assert code == 200 and initial['state'] == 'unconfigured' and initial['interface_ref'] is None
+    assert code == 200 and initial['state'] == 'unconfigured' and 'interface_ref' not in initial
     native = vsctl('get', 'Interface', bridge, '_uuid').strip()
 
     def interface_binding():
@@ -55,6 +55,7 @@ def verify_management_network_observation(call, vsctl, eventually, unit_path, un
         assert report['reason'] == 'MANAGEMENT_NETWORK_LINK_INCARNATION_UNPROVEN'
         assert report['allowed_actions'] == [] and report['source']['freshness'] == 'fresh'
         assert report['source']['observed_at'] and report['linux_observed_at']
+        assert type(report['valid_for_ms']) is int and 0 < report['valid_for_ms'] <= 6000
         assert not {'ifindex', 'addresses', 'routes', 'gateway', 'native_uuid'} & report.keys()
         assert call(route + '?interface=' + interface)[0] in (400, 422)
     finally:
@@ -98,6 +99,7 @@ def verify_controller_observation(call, vsctl, eventually, ovs, bridge, bridge_i
                 assert code == 200 and detail['id'] == active['id']
                 assert detail['controller_target'] == target and detail['bridge_refs'] == [bridge_ref]
                 assert detail['ownership'] == active['ownership'] == 'unknown'
+                assert detail['runtime_association'] == active['runtime_association'] == 'endpoint-unverified'
                 assert detail['allowed_actions'] == active['allowed_actions'] == []
         finally:
             vsctl('del-controller', bridge)
@@ -108,6 +110,7 @@ def verify_controller_observation(call, vsctl, eventually, ovs, bridge, bridge_i
         eventually(local.is_socket)
         passive = observed_connection('unknown', 'unknown', 'withheld')
         assert passive['ownership'] == 'unknown' and passive['allowed_actions'] == []
+        assert passive['runtime_association'] == 'endpoint-unverified'
         assert passive['id'] != active['id'] and 'controller_target' not in passive
     finally:
         vsctl('del-controller', bridge)

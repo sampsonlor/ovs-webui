@@ -2,6 +2,7 @@ import type { ManagementNetworkObservation, Session } from '../../clients/typesc
 import { isManagementID } from './checkpoints.ts';
 import type { Load } from './model.ts';
 import { has } from './policy.ts';
+import { observationValidityMS } from './management-observation.ts';
 
 export const managementNetworkRoute = '/admin/management-network';
 
@@ -54,6 +55,7 @@ export type ManagementNetworkView = {
   generation: string | null;
   ovsObservedAt: string | null;
   linuxObservedAt: string | null;
+  validForMS: number;
 };
 
 export function checkedManagementNetwork(value: unknown): ManagementNetworkView | null {
@@ -61,6 +63,8 @@ export function checkedManagementNetwork(value: unknown): ManagementNetworkView 
       !isReason(value.reason) || !Array.isArray(value.allowed_actions) || value.allowed_actions.length ||
       !record(value.source) || value.source.authority !== 'management-network-binding') return null;
 
+  const validForMS = observationValidityMS(value.valid_for_ms);
+  if (validForMS === null) return null;
   const [state, linuxAssociation, scoped, freshness] = shapes[value.reason];
   const source = value.source;
   if (value.state !== state || value.linux_association !== linuxAssociation || source.freshness !== freshness) return null;
@@ -68,9 +72,9 @@ export function checkedManagementNetwork(value: unknown): ManagementNetworkView 
   if (linuxAssociation === 'observed' ? !timestamp(linuxObservedAt) : linuxObservedAt !== null) return null;
 
   if (!scoped) {
-    if (value.interface_ref !== null || value.instance_generation !== null || value.sequence !== '0' ||
+    if (value.interface_ref !== undefined || value.instance_generation !== null || value.sequence !== '0' ||
         source.provider_id !== 'manager' || source.confidence !== 'unknown' || source.observed_at !== null) return null;
-    return { state, reason: value.reason, interfaceID: null, generation: null, ovsObservedAt: null, linuxObservedAt: null };
+    return { state, reason: value.reason, interfaceID: null, generation: null, ovsObservedAt: null, linuxObservedAt: null, validForMS };
   }
   const ref = value.interface_ref;
   if (!record(ref) || ref.kind !== 'interface' || !isManagementID(ref.id) || !isManagementID(value.instance_generation) ||
@@ -78,10 +82,15 @@ export function checkedManagementNetwork(value: unknown): ManagementNetworkView 
       source.provider_id !== 'ovsdb' || source.confidence !== 'proven' || !timestamp(source.observed_at)) return null;
   return {
     state, reason: value.reason, interfaceID: ref.id, generation: value.instance_generation,
-    ovsObservedAt: source.observed_at, linuxObservedAt: typeof linuxObservedAt === 'string' ? linuxObservedAt : null,
+    ovsObservedAt: source.observed_at, linuxObservedAt: typeof linuxObservedAt === 'string' ? linuxObservedAt : null, validForMS,
   };
 }
 
+export function managementNetworkDeadline(load: Load<ManagementNetworkView>): number | null {
+  return load.status === 'ready' && load.value ? load.received + load.value.validForMS : null;
+}
+
 export function currentManagementNetwork(load: Load<ManagementNetworkView>, now: number): ManagementNetworkView | null {
-  return load.status === 'ready' && now - load.received <= 6000 ? load.value : null;
+  const deadline = managementNetworkDeadline(load);
+  return deadline !== null && now < deadline ? load.value : null;
 }

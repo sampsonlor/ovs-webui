@@ -390,9 +390,11 @@ s.Reauthentication = closed({ password: { ...string(1024), writeOnly: true, 'x-s
 s.ManagementNetworkObservation = open({
  ...Object.fromEntries(s.Resource.required.map(key => [key, s.Resource.properties[key]])),
  resource_kind: choices('management_network'), state: choices('unconfigured', 'unavailable', 'stale', 'unbound'),
- reason: string(128), interface_ref: nullable(ref('ResourceRef')), instance_generation: nullable(id),
+ valid_for_ms: integer(0,6000),
+ reason: string(128), instance_generation: nullable(id),
  linux_association: choices('unavailable', 'stale', 'observed'), linux_observed_at: nullable({ type:'string', format:'date-time' }),
 });
+s.ManagementNetworkObservation.properties.interface_ref = ref('ResourceRef');
 s.AAACommand = command({ servers: array(closed({ host: string(256), port: integer(1, 65535), secret_ref: id, timeout_seconds: integer(1, 10) }), 8), local_fallback: bool });
 s.LocalAAAStatus = open({ ...Object.fromEntries(s.Resource.required.map(key => [key, s.Resource.properties[key]])),
  resource_kind: choices('aaa'), state: choices('local-only', 'degraded'),
@@ -752,7 +754,7 @@ for (const [path, kind, schema, issue] of resources) {
 Object.assign(s.InterfacePage.properties, { source: ref('Source'), availability: string(), reason: nullable({ type: 'string' }), coverage: { type: 'object', additionalProperties: true } });
 for (const path of ['/openflow/controllers', '/openflow/controllers/{controller_id}']) {
  api.paths[path].get['x-service-state'] = 'implemented';
- api.paths[path].get.description = 'Read controller observations from one fresh, reconciled OVSDB snapshot. Requires state.read and inventory.read. The current Bridge references, reported connection and role are separate from flow ownership, which remains unknown. Eligible active TCP or SSL targets are disclosed only with configuration.read. Passive and Unix targets have unknown connection and role in this view. No action is offered.';
+ api.paths[path].get.description = 'Read controller observations from one fresh, reconciled OVSDB snapshot. Requires state.read and inventory.read. Connection and role are OVSDB row reports with unknown report age. runtime_association is endpoint-unverified. valid_for_ms is the server freshness budget for this snapshot. Bridge references describe current configuration. Flow ownership remains unknown. Configured active TCP or SSL targets require configuration.read. Passive and Unix targets have unknown connection and role in this view. No action is offered.';
 }
 Object.assign(s.NeighborPage.properties, {source: ref('Source'), availability: string(), reason: nullable(string(128)), coverage: ref('NeighborCoverage')});
 Object.assign(s.EndpointPage.properties, {
@@ -834,7 +836,7 @@ api.paths['/jobs'].get.parameters.push(...structuredClone(evidenceFilters));
 for (const [path, op, issue, cap] of [['health','readHealth',45,'state.read'],['management-network','readManagementNetwork',49,'state.read'],['ovs-lifecycle','readOVSLifecycle',49,'state.read'],['aaa','readAAA',34,'access.read'],['settings','readSettings',54,'workspace.read'],['about','readAbout',55,'state.read'],['topology','readTopology',52,'state.read']]) add(`/${path}`, 'get', op, 'Resource', cap, issue);
 api.paths['/health'].get['x-service-state'] = 'implemented';
 api.paths['/management-network'].get['x-service-state'] = 'implemented';
-api.paths['/management-network'].get.description = 'Requires state.read and inventory.read. The Resource includes the ManagementNetworkObservation projection for one host-approved, current OVS Interface and a separately timestamped Linux device-cache sample. Management path lifetime, address and route ownership, and reachability remain unbound. Provides no management network write action.';
+api.paths['/management-network'].get.description = 'Requires state.read and inventory.read. The Resource includes the ManagementNetworkObservation projection for one host-approved, current OVS Interface and a separately timestamped Linux device-cache sample. Unscoped observations omit interface_ref. The valid_for_ms budget is bounded by the oldest applicable evidence. Management path lifetime, address and route ownership, and reachability remain unbound. Provides no management network write action.';
 api.paths['/aaa'].get['x-service-state'] = 'implemented';
 api.paths['/aaa'].get.description = 'Authenticated, read-only Manager authority for the active Local-only chain and whether a protected Local administrator record exists. The Resource representation includes the LocalAAAStatus projection. TACACS+ and chain testing remain unavailable. Local sign-in is selected explicitly. This read omits credentials and server endpoints.';
 api.paths['/health'].get.description = 'Current authenticated management-plane evidence from both services, their storage and the manager-owned provider caches. Each component carries its own authority and time. Cache ages and watchdog cycle state remain independent from dataplane forwarding or recovery authority.';
@@ -1019,6 +1021,15 @@ export const scopePaths = {
  'P1-SEC-01':['/sessions','/users'], 'P1-SEC-02':['/aaa'], 'P1-SEC-03':['/roles','/capabilities'], 'P1-SEC-04':['/sessions','/session'], 'P1-SEC-05':['/tokens'], 'P1-SEC-06':['/certificates'], 'P1-SEC-07':['/certificates','/tokens'], 'P1-SEC-08':['/audit'],
  'P1-API-01':['/contract'], 'P1-API-02':['/openapi.json'], 'P1-API-03':['/stream'], 'P1-API-04':['/contract'], 'P1-API-05':['/requests/{request_id}'], 'P1-API-06':['/jobs','/jobs/{job_id}'], 'P1-API-07':['/contract','/openapi.json'],
  'P1-LIFE-01':['/ovs-lifecycle/commands'], 'P1-LIFE-02':['/ovs-lifecycle/preflights'], 'P1-LIFE-03':['/checkpoints'], 'P1-LIFE-04':['/configuration/exports','/configuration/imports'], 'P1-LIFE-05':['/backups','/restores'], 'P1-LIFE-06':['/restores','/transactions/{transaction_id}/reconciliations'], 'P1-LIFE-07':['/runtime'],
+};
+
+// Add optional Controller fields after the shared shapes have been specialized.
+for (const shape of [s.Resource, s.ResourcePage]) {
+ shape.properties.valid_for_ms = { ...integer(0,6000), description: 'Remaining server freshness budget for a scoped OVS observation. Clients can conservatively count it from GET dispatch using a monotonic clock.' };
+}
+s.Resource.properties.runtime_association = {
+  ...choices('endpoint-unverified'),
+  description: 'Controller report boundary. OVSDB publishes connection and role on the native row without an associated endpoint revision or report timestamp.',
 };
 
 // Optional target associations on durable evidence; unrelated resources remain unchanged.

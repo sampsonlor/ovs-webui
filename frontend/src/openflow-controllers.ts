@@ -1,11 +1,11 @@
 import type { Session } from '../../clients/typescript/public-v1.generated';
 import { isManagementID } from './checkpoints.ts';
 import type { Load } from './model.ts';
+import { observationValidityMS } from './management-observation.ts';
 import { canReadOpenFlow, canReadOpenFlowRawFields } from './openflow.ts';
 
 export const openFlowControllersRoute = '/switching/openflow/controllers';
 const pageLimit = 25;
-const freshnessMs = 5_000;
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -68,6 +68,7 @@ function controllerEndpoint(value: Record<string, unknown>, allowed: boolean): E
 function controllerRow(value: unknown, generation: string, endpoints: boolean): Controller | null {
   if (!record(value) || !isManagementID(value.id) || value.resource_kind !== 'controller' ||
     value.instance_generation !== generation || value.ownership !== 'unknown' ||
+    value.runtime_association !== 'endpoint-unverified' ||
     !Array.isArray(value.allowed_actions) || value.allowed_actions.length !== 0 ||
     !Array.isArray(value.bridge_refs) || !record(value.source)) return null;
 
@@ -102,6 +103,12 @@ function controllerPage(value: unknown, endpoints: boolean, cursor: string): Con
   return { rows, next: value.next_cursor, truncated: value.truncated };
 }
 
+export function openFlowControllerDeadline(load: Load<unknown>): number | null {
+  if (load.status !== 'ready' || !record(load.value)) return null;
+  const budget = observationValidityMS(load.value.valid_for_ms);
+  return budget === null ? null : load.received + budget;
+}
+
 export function openFlowControllerEvidence(
   load: Load<unknown>,
   session: Session | null,
@@ -113,9 +120,10 @@ export function openFlowControllerEvidence(
   if (!canReadOpenFlow(session) || load.status === 'denied') return { state: 'denied' };
   if (cursor === null) return { state: 'invalid' };
   if (load.status === 'loading') return { state: 'loading' };
-  if (load.error === 'CONTROLLER_OBSERVATION_STALE' ||
-    (load.status === 'ready' && now - load.received > freshnessMs)) return { state: 'stale' };
-  if (load.status !== 'ready') return { state: 'unavailable' };
+  if (load.error === 'CONTROLLER_OBSERVATION_STALE') return { state: 'stale' };
+  const deadline = openFlowControllerDeadline(load);
+  if (deadline === null) return { state: 'unavailable' };
+  if (now >= deadline) return { state: 'stale' };
 
   const page = controllerPage(load.value, canReadOpenFlowRawFields(session), cursor);
   return page ? { state: 'ready', page } : { state: 'unavailable' };

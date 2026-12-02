@@ -18,7 +18,12 @@ WEB_OWNER = ("sudo", "-u", ACCOUNT, WEBD, "--database", "/var/lib/ovs-webui/web/
 BOOTSTRAP_TLS = (*WEB_OWNER, "--bootstrap-tls")
 PUBLIC_CERT = (*WEB_OWNER, "--print-tls-certificate")
 ROTATE_SESSION = (*WEB_OWNER, "--rotate-secret-key", "session")
-TLS_COMMANDS = (BOOTSTRAP_TLS, PUBLIC_CERT, ROTATE_SESSION)
+TLS_COMMAND_STAGES = (
+    (BOOTSTRAP_TLS, "managed-tls-bootstrap-started"),
+    (PUBLIC_CERT, "managed-tls-public-certificate-started"),
+    (ROTATE_SESSION, "managed-tls-session-rotation-started"),
+)
+TLS_COMMANDS = tuple(template for template, _ in TLS_COMMAND_STAGES)
 TLS_PROOF = {"prior_managed_certificate_verified": True, "restored_managed_certificate_verified": True,
              "owner_keys_unchanged": True, "web_owner_keys_inaccessible_while_held": True,
              "local_admin_role_authority_retained": True, "management_epoch_rotated": True}
@@ -79,14 +84,16 @@ def validate_commands(raw, managed_tls=False):
         require(f"`{flag}`" in text, "reviewed OVS endpoint options are missing from the restore guide")
 
 
-def initialize_managed_tls(raw, package, origin, run):
+def initialize_managed_tls(raw, package, origin, run, *, progress=None):
     text = source(raw)
     block(text, "--bootstrap-tls", (BOOTSTRAP_TLS, PUBLIC_CERT))
     block(text, "--rotate-secret-key session", (ROTATE_SESSION,))
     require(origin == "https://127.0.0.1:18443", "guided TLS requires the exact disposable guest origin")
     report = evidence(hashlib.sha256(raw).hexdigest(), package, TLS_PHASE)
     certificate = None
-    for template in TLS_COMMANDS:
+    for template, stage in TLS_COMMAND_STAGES:
+        if progress is not None:
+            progress(stage)
         argv = [origin if arg == "$public_origin" else arg for arg in template[3:]]
         reply = run("runuser", *template[1:3], "--", *argv, check=False)
         require(reply.returncode == 0, f"guided TLS owner command failed: {template[-1]}")

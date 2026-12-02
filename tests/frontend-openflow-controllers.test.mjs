@@ -12,6 +12,7 @@ const row = {
   id, instance_generation: generation, resource_kind: 'controller', allowed_actions: [],
   bridge_refs: [{ kind: 'bridge', id: bridge }],
   connection_state: 'connected', reported_role: 'primary', ownership: 'unknown',
+  runtime_association: 'endpoint-unverified',
   endpoint_state: 'reported', controller_target: 'ssl:[2001:db8::123]:6653',
   source: {
     provider_id: 'ovsdb', authority: 'ovsdb', freshness: 'fresh', confidence: 'proven',
@@ -20,7 +21,7 @@ const row = {
 };
 const page = {
   snapshot_id: snapshot, instance_generation: generation, items: [row],
-  next_cursor: 'payload.signature', truncated: false,
+  next_cursor: 'payload.signature', truncated: false, valid_for_ms: 5_000,
 };
 const ready = (value) => ({ status: 'ready', value, received: 100, error: '' });
 const evidence = (value, session = configuration, now = 101) =>
@@ -65,7 +66,10 @@ await test('Controllers distinguish complete empty from truncated, protected, st
   });
   assert.deepEqual(evidence(page, { effective_capabilities: ['state.read'] }), { state: 'denied' });
   assert.deepEqual(evidence(page, { effective_capabilities: ['inventory.read'] }), { state: 'denied' });
-  assert.deepEqual(evidence(page, configuration, 5_101), { state: 'stale' });
+  assert.deepEqual(evidence(page, configuration, 5_100), { state: 'stale' });
+  assert.equal(evidence({ ...page, valid_for_ms: 100 }, configuration, 199).state, 'ready');
+  assert.deepEqual(evidence({ ...page, valid_for_ms: 100 }, configuration, 200), { state: 'stale' });
+  assert.deepEqual(evidence({ ...page, valid_for_ms: undefined }), { state: 'unavailable' });
   assert.deepEqual(openFlowControllerEvidence({ status: 'unavailable', error: 'CONTROLLER_OBSERVATION_STALE' },
     state, true, '', 100), { state: 'stale' });
   assert.deepEqual(openFlowControllerEvidence({ status: 'unavailable', error: 'CONTROLLER_OBSERVATION_UNAVAILABLE' },
@@ -75,6 +79,8 @@ await test('Controllers distinguish complete empty from truncated, protected, st
     { instance_generation: uuid(10) },
     { bridge_refs: [{ kind: 'port', id: bridge }] },
     { ownership: 'local' },
+    { runtime_association: 'verified' },
+    { runtime_association: undefined },
     { allowed_actions: ['controller.assign'] },
     { source: { ...row.source, confidence: 'unknown' } },
     { reported_role: 'provider-not-qualified' },

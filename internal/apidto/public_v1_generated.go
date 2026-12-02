@@ -590,6 +590,8 @@ type Resource struct {
 	AuthenticationReady bool                       `json:"authentication_ready,omitempty"`
 	ConfigurationReady  bool                       `json:"configuration_ready,omitempty"`
 	HealthChange        HealthChange               `json:"health_change,omitempty"`
+	ValidForMs          int64                      `json:"valid_for_ms,omitempty"`
+	RuntimeAssociation  string                     `json:"runtime_association,omitempty"`
 	RelatedObjectRefs   []ResourceRef              `json:"related_object_refs,omitempty"`
 	ExtraFields         map[string]json.RawMessage `json:"-"`
 }
@@ -609,6 +611,7 @@ type ResourcePage struct {
 	Items              []Resource                 `json:"items"`
 	NextCursor         json.RawMessage            `json:"next_cursor"`
 	Truncated          bool                       `json:"truncated"`
+	ValidForMs         int64                      `json:"valid_for_ms,omitempty"`
 	ExtraFields        map[string]json.RawMessage `json:"-"`
 }
 
@@ -2067,11 +2070,12 @@ type ManagementNetworkObservation struct {
 	ResourceKind       string                     `json:"resource_kind"`
 	Source             Source                     `json:"source"`
 	AllowedActions     []string                   `json:"allowed_actions"`
+	ValidForMs         int64                      `json:"valid_for_ms"`
 	Reason             string                     `json:"reason"`
-	InterfaceRef       json.RawMessage            `json:"interface_ref"`
 	InstanceGeneration json.RawMessage            `json:"instance_generation"`
 	LinuxAssociation   string                     `json:"linux_association"`
 	LinuxObservedAt    json.RawMessage            `json:"linux_observed_at"`
+	InterfaceRef       ResourceRef                `json:"interface_ref,omitempty"`
 	ExtraFields        map[string]json.RawMessage `json:"-"`
 }
 

@@ -203,16 +203,16 @@ test('Management Network reads the host-selected observation without accepting a
   const route = '/admin/management-network';
   await login(page, 'browser-management-network', route);
   await expect(page.getByRole('heading', { name: 'Management Network', exact: true })).toBeVisible();
-  await expect(page.getByText('The host has no approved Interface for this view.', { exact: true })).toBeVisible();
-  await expect(page.getByRole('link', { name: 'View Interface', exact: true })).toHaveCount(0);
-
   const read = await page.request.get(fixture.origin + '/api/v1/management-network');
   expect(read.status()).toBe(200);
   const observation: ManagementNetworkObservation = await read.json();
   expect(observation).toMatchObject({
-    state: 'unconfigured', allowed_actions: [], interface_ref: null, instance_generation: null,
+    state: 'unconfigured', allowed_actions: [], instance_generation: null,
     linux_association: 'unavailable',
   });
+  expect(observation).not.toHaveProperty('interface_ref');
+  await expect(page.getByText('The host has no approved Interface for this view.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'View Interface', exact: true })).toHaveCount(0);
   const requests: string[] = [];
   page.on('request', (request) => {
     if (request.url().includes('/api/v1/management-network')) requests.push(request.url());

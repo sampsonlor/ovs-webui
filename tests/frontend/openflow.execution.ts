@@ -258,7 +258,8 @@ test('qualified OpenFlow observes exact native scope, exports its original snaps
     const controllerResponse = await controllerRead;
     expect(controllerResponse.status()).toBe(200);
     const currentControllers = await controllerResponse.json() as {
-      items: { id: string; ownership: string }[]; truncated: boolean; next_cursor: string | null;
+      items: { id: string; ownership: string; runtime_association: string }[];
+      truncated: boolean; next_cursor: string | null;
     };
     await expect(page).toHaveURL(`${fixture.origin}${controllerPage}`);
     await expect(page.getByRole('heading', { name: 'Controllers', exact: true })).toBeVisible();
@@ -268,6 +269,7 @@ test('qualified OpenFlow observes exact native scope, exports its original snaps
     }
     for (const item of currentControllers.items) {
       expect(item.ownership).toBe('unknown');
+      expect(item.runtime_association).toBe('endpoint-unverified');
       await expect(controllerRows.getByText(item.id.slice(0, 8), { exact: true })).toBeVisible();
     }
     await deniedPage.goto(`${fixture.origin}${controllerPage}`);

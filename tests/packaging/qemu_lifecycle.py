@@ -120,6 +120,14 @@ GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
                                      "restore-install-mixed-boot-verified", "restore-install-terminal-verified",
                                      "restore-install-retained-ovs-reconciled", "restore-install-retained-auth-verified",
                                      "restore-install-fresh-confdb-started", "restore-install-fresh-ovs-reconciled")}
+MANAGED_TLS_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage for stage in (
+    "managed-tls-restore-preflight-started", "managed-tls-source-review-started", "managed-tls-guide-read-started",
+    "managed-tls-bootstrap-started", "managed-tls-public-certificate-started", "managed-tls-session-rotation-started",
+    "managed-tls-trust-file-started", "managed-tls-runtime-configuration-started", "managed-tls-key-custody-started",
+    "managed-tls-units-starting", "managed-tls-trust-readiness-started", "managed-tls-peer-identity-started",
+    "managed-tls-prior-session-started", "managed-tls-admin-authority-started",
+    "managed-tls-units-stopping", "managed-tls-units-stopped", "managed-tls-initialization-verified",
+)}
 GUEST_STAGE_MARKERS.update({f"alma native RPM stage: {stage}".encode("ascii"): stage
                             for stage in ("guest-guard", "staged-inputs", "vendor-units-masked",
                                           "transaction-review", "transaction-returned", "post-selinux", "post-vendor-units",
@@ -590,7 +598,10 @@ def guest_failure(action, stderr, *, transport_timeout=False, exit_status=None):
     if len(tail) < len(stderr):
         tail = tail.partition(b"\n")[2]
     lines = list(reversed(tail.rpartition(b"\n")[0].split(b"\n")))
-    stage = next((GUEST_STAGE_MARKERS[line] for line in lines if line in GUEST_STAGE_MARKERS), "unreported")
+    markers = GUEST_STAGE_MARKERS
+    if action == "prepare-restore-isolation":
+        markers = markers | MANAGED_TLS_STAGE_MARKERS
+    stage = next((markers[line] for line in lines if line in markers), "unreported")
     detail = f"last stage: {stage}"
     if transport_timeout:
         detail += ", deadline: host-ssh-command"

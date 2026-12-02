@@ -56,6 +56,7 @@ func TestOpenFlowControllerReadUsesCurrentBridgeScopeAndWithholdsTargets(t *test
 	for _, row := range rows {
 		id := row["id"].(string)
 		if !apitypes.ManagementID(id) || row["instance_generation"] != generation || row["ownership"] != "unknown" ||
+			row["runtime_association"] != "endpoint-unverified" ||
 			!slices.Equal(row["bridge_refs"].([]apitypes.Ref), []apitypes.Ref{wantRef}) || len(row["allowed_actions"].([]string)) != 0 {
 			t.Fatalf("invalid controller evidence: %+v", row)
 		}
@@ -90,7 +91,25 @@ func TestOpenFlowControllerReadUsesCurrentBridgeScopeAndWithholdsTargets(t *test
 		len(shared[0]["bridge_refs"].([]apitypes.Ref)) != 2 {
 		t.Fatalf("shared controller row attributed ambiguous runtime evidence: %+v", shared)
 	}
-	now = now.Add(FreshFor + time.Second)
+	now = now.Add(FreshFor - 100*time.Millisecond)
+	nearExpiry := page(nil, admin)
+	if nearExpiry["valid_for_ms"] != int64(100) {
+		t.Fatalf("page supplied a new lifetime for an older observation: %+v", nearExpiry)
+	}
+	for _, row := range nearExpiry["items"].([]map[string]any) {
+		id := row["id"].(string)
+		detail, err := service.Read(t.Context(), "readController", map[string]string{"controller_id": id}, nil, admin)
+		if err != nil || detail.(map[string]any)["valid_for_ms"] != int64(100) {
+			t.Fatalf("detail did not preserve the source lifetime: %+v, %v", detail, err)
+		}
+	}
+	// An absent relation cannot imply that the Bridge has no Controller.
+	delete(observation.Rows["Bridge"][otherBridge].Values, "controller")
+	service.install(observation, decision)
+	if out, err := service.Read(t.Context(), "listOpenflowControllers", nil, nil, admin); out != nil || err == nil {
+		t.Fatal("missing Bridge.controller was treated as a known empty set")
+	}
+	now = now.Add(101 * time.Millisecond)
 	if out, err := service.Read(t.Context(), "listOpenflowControllers", nil, nil, admin); out != nil || err == nil {
 		t.Fatal("expired observation synthesized a current controller page")
 	}
