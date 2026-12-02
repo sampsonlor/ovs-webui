@@ -14,7 +14,7 @@ const session = {
 };
 const json = (value) => new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } });
 
-test('only exact current Port label observations and bounded strings are trusted', () => {
+await test('only exact current Port label observations and bounded strings are trusted', () => {
   assert.equal(canReadUserPortLabel(session), true);
   for (const required of ['workspace.read', 'inventory.read', 'state.read'])
     assert.equal(canReadUserPortLabel({ ...session,
@@ -25,10 +25,13 @@ test('only exact current Port label observations and bounded strings are trusted
   assert.equal(checkedUserPortLabel(review, other, generation), null);
   assert.equal(checkedUserPortLabel(review, port, other), null);
   assert.equal(validUserPortLabel('网'.repeat(48)), true);
-  for (const text of ['网'.repeat(49), ' trailing ', 'two\nlines', '\ud800']) assert.equal(validUserPortLabel(text), false);
+  assert.equal(validUserPortLabel('\u{1F310}'.repeat(48)), true);
+  for (const text of ['网'.repeat(49), '\u{1F310}'.repeat(49), ' trailing ', 'two\nlines', '\ud800']) {
+    assert.equal(validUserPortLabel(text), false);
+  }
 });
 
-test('Port details omit label traffic when any native or workspace read capability is missing', async () => {
+await test('Port details omit label traffic when any native or workspace read capability is missing', async () => {
   for (const required of ['workspace.read', 'inventory.read', 'state.read']) {
     const calls = [];
     const api = new API(async (path) => {
@@ -47,7 +50,7 @@ test('Port details omit label traffic when any native or workspace read capabili
   }
 });
 
-test('only an exact completed historical label receipt with null links clears the pending command', async () => {
+await test('only an exact completed historical label receipt with null links clears the pending command', async () => {
   const storage = new Map();
   let requestID;
   let state = 'accepted';
@@ -76,7 +79,7 @@ test('only an exact completed historical label receipt with null links clears th
   assert.equal(api.pending(), null);
 });
 
-test('saving locks the reviewed Port and workspace receipt and withholds a mismatched response', async () => {
+await test('saving locks the reviewed Port and workspace receipt and withholds a mismatched response', async () => {
   const storage = new Map();
   let request;
   let replies = 0;

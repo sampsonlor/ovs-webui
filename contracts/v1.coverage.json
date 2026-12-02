@@ -866,10 +866,13 @@
       "name": "Port Detail",
       "paths": [
         "/ports/{port_id}",
+        "/ports/{port_id}/user-label",
         "/candidate"
       ],
       "operations": [
         "readPort",
+        "readUserPortLabel",
+        "saveUserPortLabel",
         "readCandidate",
         "changeCandidate"
       ],

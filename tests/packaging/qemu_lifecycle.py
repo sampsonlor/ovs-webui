@@ -104,6 +104,9 @@ GUEST_EXERCISE_STAGES = (
     "pre-upgrade-archive-created", "pre-upgrade-manager-identity-read", "pre-upgrade-web-identity-read",
     "pre-upgrade-manager-source-verified", "pre-upgrade-manager-sidecars-clear", "pre-upgrade-manager-snapshot-verified",
     "pre-upgrade-web-source-verified", "pre-upgrade-web-sidecars-clear", "pre-upgrade-web-snapshot-verified",
+    *(f"pre-upgrade-{role}-sidecar-{kind}-stop-{outcome}"
+      for role in ("manager", "web") for kind in ("wal", "journal", "shm")
+      for outcome in ("success", "timeout", "signal", "other")),
     "schema-services-stopping", "schema-services-stop-timeout", "schema-services-stopped",
     "schema-manager-source-verified", "schema-manager-sidecars-clear", "schema-manager-snapshot-verified",
     "schema-manager-read-verified", "schema-prior-probe-ready", "schema-prior-probe-version-verified",

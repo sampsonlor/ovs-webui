@@ -17,7 +17,8 @@ export function userPortLabelID(path: unknown): string | null {
 }
 
 export function validUserPortLabel(text: unknown): text is string {
-  return typeof text === 'string' && [...text].length <= 48 &&
+  // Match the server's Unicode code-point limit.
+  return typeof text === 'string' && Array.from(text).length <= 48 &&
     !/^\p{White_Space}|\p{White_Space}$/u.test(text) && !/[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]/u.test(text);
 }
 

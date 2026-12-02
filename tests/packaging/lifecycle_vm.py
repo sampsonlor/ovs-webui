@@ -83,6 +83,9 @@ EXERCISE_PREFLIGHT_STAGES = frozenset({
     "pre-upgrade-archive-created", "pre-upgrade-manager-identity-read", "pre-upgrade-web-identity-read",
     "pre-upgrade-manager-source-verified", "pre-upgrade-manager-sidecars-clear", "pre-upgrade-manager-snapshot-verified",
     "pre-upgrade-web-source-verified", "pre-upgrade-web-sidecars-clear", "pre-upgrade-web-snapshot-verified",
+    *(f"pre-upgrade-{role}-sidecar-{kind}-stop-{outcome}"
+      for role in ("manager", "web") for kind in ("wal", "journal", "shm")
+      for outcome in ("success", "timeout", "signal", "other")),
     "schema-services-stopping", "schema-services-stop-timeout", "schema-services-stopped",
     "schema-manager-source-verified", "schema-manager-sidecars-clear", "schema-manager-snapshot-verified",
     "schema-manager-read-verified", "schema-prior-probe-ready", "schema-prior-probe-version-verified",
@@ -498,8 +501,22 @@ def snapshot_stopped_database(source, destination, *, progress=None, phase="sche
             "unexpected stopped fixture database")
     if progress:
         progress(f"{phase}-source-verified")
-    require(not any(os.path.lexists(str(source) + suffix) for suffix in ("-wal", "-shm", "-journal")),
-            "database still has a recovery sidecar after stopping")
+    sidecar = next((name for name in ("wal", "journal", "shm")
+                    if os.path.lexists(f"{source}-{name}")), None)
+    stopped_unit = {"pre-upgrade-manager": UNITS[0], "pre-upgrade-web": UNITS[1]}.get(phase)
+    if progress and sidecar and stopped_unit:
+        # Report only the kind blocking the copy and the reviewed systemd result.
+        # The test keeps the original files and refuses the snapshot.
+        outcome = "other"
+        try:
+            result = run("systemctl", "show", "--property=Result", "--value", stopped_unit, check=False, timeout=5)
+            known = {b"success": "success", b"timeout": "timeout", b"signal": "signal"}
+            if result.returncode == 0:
+                outcome = known.get(result.stdout.strip(), "other")
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        progress(f"{phase}-sidecar-{sidecar}-stop-{outcome}")
+    require(not sidecar, "database still has a recovery sidecar after stopping")
     if progress:
         progress(f"{phase}-sidecars-clear")
     original = source.read_bytes()
