@@ -80,6 +80,9 @@ EXERCISE_PREFLIGHT_STAGES = frozenset({
     "prior-apt-local-access-error", "prior-apt-dpkg-error", "prior-apt-archives-unavailable",
     "prior-apt-timeout", "prior-apt-exec-error", "prior-apt-failed",
     "schema-checker-verified", "pre-upgrade-services-stopped", "pre-upgrade-pair-snapshotted",
+    "pre-upgrade-archive-created", "pre-upgrade-manager-identity-read", "pre-upgrade-web-identity-read",
+    "pre-upgrade-manager-source-verified", "pre-upgrade-manager-sidecars-clear", "pre-upgrade-manager-snapshot-verified",
+    "pre-upgrade-web-source-verified", "pre-upgrade-web-sidecars-clear", "pre-upgrade-web-snapshot-verified",
     "schema-services-stopping", "schema-services-stop-timeout", "schema-services-stopped",
     "schema-manager-source-verified", "schema-manager-sidecars-clear", "schema-manager-snapshot-verified",
     "schema-manager-read-verified", "schema-prior-probe-ready", "schema-prior-probe-version-verified",
@@ -479,21 +482,26 @@ def configuration_files():
     return {str(path): file_identity(path) for path in paths}
 
 
-def data_files():
-    paths = (DATABASES / "manager/manager.db", DATABASES / "web/web.db")
-    return {str(path): file_identity(path) for path in paths}
+def data_files(*, progress=None):
+    files = {}
+    for name in ("manager", "web"):
+        path = DATABASES / name / f"{name}.db"
+        files[str(path)] = file_identity(path)
+        if progress:
+            progress(f"pre-upgrade-{name}-identity-read")
+    return files
 
 
-def snapshot_stopped_database(source, destination, *, progress=None):
+def snapshot_stopped_database(source, destination, *, progress=None, phase="schema-manager"):
     info = source.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_mode & 0o077 == 0 and 0 < info.st_size <= 64 << 20,
             "unexpected stopped fixture database")
     if progress:
-        progress("schema-manager-source-verified")
+        progress(f"{phase}-source-verified")
     require(not any(os.path.lexists(str(source) + suffix) for suffix in ("-wal", "-shm", "-journal")),
             "database still has a recovery sidecar after stopping")
     if progress:
-        progress("schema-manager-sidecars-clear")
+        progress(f"{phase}-sidecars-clear")
     original = source.read_bytes()
     fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as file:
@@ -995,11 +1003,14 @@ def exercise(args, arch, host):
         exercise_stage("pre-upgrade-services-stopped")
         archive = state / "prior-data"
         archive.mkdir(mode=0o700)
+        exercise_stage("pre-upgrade-archive-created")
         prior_hashes = {}
-        stopped_data = data_files()
-        for source in stopped_data:
-            image = archive / Path(source).name
-            prior_hashes[image] = snapshot_stopped_database(Path(source), image)
+        stopped_data = data_files(progress=exercise_stage)
+        for source in map(Path, stopped_data):
+            image = archive / source.name
+            phase = f"pre-upgrade-{source.stem}"
+            prior_hashes[image] = snapshot_stopped_database(source, image, progress=exercise_stage, phase=phase)
+            exercise_stage(f"{phase}-snapshot-verified")
         exercise_stage("pre-upgrade-pair-snapshotted")
         versions = {image.name: checked_fixture_schema(image, checker) for image in prior_hashes}
         prior_schema = versions["manager.db"]
