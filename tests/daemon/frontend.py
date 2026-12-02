@@ -83,6 +83,7 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                        ('browser-user-password-admin', 'Administrator'), ('browser-user-password-target', 'Reader'),
                        ('browser-page-search', 'Reader'),
                        ('browser-operator-guide', 'Reader'),
+                       ('browser-management-network', 'Reader'), ('browser-management-backup', 'Administrator'),
                        ('browser-reader', 'Reader'), ('browser-auth-diagnostics', 'Reader'), ('browser-revoke', 'NetworkAdmin'),
                        ('browser-bridge', 'NetworkAdmin'), ('browser-bridge-delete', 'NetworkAdmin'),
                        ('browser-qinq', 'NetworkAdmin'), ('browser-interfaces', 'Reader'),
@@ -346,9 +347,11 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
         # The test runner prints test names and sanitized assertions only. No HAR,
         # network trace, storageState or fixture credentials are retained.
         env = dict(os.environ, OVS_FRONTEND_FIXTURE=str(path))
+        # The sequential suite took almost 11 minutes on both native runners.
+        # Playwright keeps its own per-test bounds while this cap leaves room for the full suite.
         result = subprocess.run([node, str(repo / 'node_modules/@playwright/test/cli.js'), 'test',
                                  '--config', str(repo / 'frontend/playwright.config.ts')],
-                                cwd=repo, env=env, timeout=660)
+                                cwd=repo, env=env, timeout=840)
         assert result.returncode == 0, 'formal frontend browser acceptance failed'
         return {'verified': True, 'network': network_metrics, 'backend': 'real ovs-webd / Unix IPC / ovs-mgrd / OVSDB / ovs-vswitchd',
                 'report': 'test-results/frontend.xml', 'screenshots': 'test-results/frontend-evidence',

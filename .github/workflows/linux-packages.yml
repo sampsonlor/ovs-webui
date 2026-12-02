@@ -8,11 +8,14 @@ on:
       - 'tests/packaging/**'
       - 'docs/implementation/PHASE1_OPERATOR_GUIDE_v0.1.md'
       - 'docs/implementation/MANAGEMENT_BACKUP_v0.1.md'
+      - 'docs/implementation/SECRETSTORE_TLS_v0.1.md'
       - '.github/workflows/linux-packages.yml'
       - 'cmd/ovs-mgrd/main_linux.go'
       - 'cmd/ovs-mgrd/offline_restore_linux.go'
       - 'cmd/ovs-mgrd/restore_reconciliation_linux.go'
       - 'cmd/ovs-webd/main_linux.go'
+      - 'cmd/ovs-webd/security_linux.go'
+      - 'internal/backupop/restore_fresh*_linux.go'
       - 'internal/backupop/restore_isolation_linux.go'
       - 'internal/backupop/restore_custody*_linux.go'
       - 'internal/backupop/restore_install*_linux.go'
@@ -27,11 +30,14 @@ on:
       - 'tests/packaging/**'
       - 'docs/implementation/PHASE1_OPERATOR_GUIDE_v0.1.md'
       - 'docs/implementation/MANAGEMENT_BACKUP_v0.1.md'
+      - 'docs/implementation/SECRETSTORE_TLS_v0.1.md'
       - '.github/workflows/linux-packages.yml'
       - 'cmd/ovs-mgrd/main_linux.go'
       - 'cmd/ovs-mgrd/offline_restore_linux.go'
       - 'cmd/ovs-mgrd/restore_reconciliation_linux.go'
       - 'cmd/ovs-webd/main_linux.go'
+      - 'cmd/ovs-webd/security_linux.go'
+      - 'internal/backupop/restore_fresh*_linux.go'
       - 'internal/backupop/restore_isolation_linux.go'
       - 'internal/backupop/restore_custody*_linux.go'
       - 'internal/backupop/restore_install*_linux.go'
@@ -321,5 +327,48 @@ jobs:
         with:
           name: ${{ matrix.distribution }}-${{ matrix.release }}-${{ matrix.arch }}-${{ matrix.format }}-pilot
           path: ${{ runner.temp }}/ovs-package-pilot/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Rehearse managed TLS restoration in a separate Noble amd64 guest
+        if: ${{ matrix.distribution == 'ubuntu' && matrix.arch == 'amd64' && matrix.format == 'deb' }}
+        timeout-minutes: 30
+        shell: bash
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = x86_64
+          . /etc/os-release
+          test "$ID:$VERSION_ID" = ubuntu:24.04
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_COMMIT"
+          report_dir="$RUNNER_TEMP/ovs-managed-tls-pilot"
+          mkdir -m 0700 "$report_dir"
+          python3 -B tests/packaging/ubuntu_qemu_pilot.py --distribution ubuntu --arch amd64 --format deb \
+            --pair "$RUNNER_TEMP/ovs-package-pair" --candidate "$CANDIDATE_COMMIT" \
+            --operator-guide-rehearsal --operator-guide-managed-tls > "$report_dir/pilot.tmp"
+          python3 -B - "$report_dir" "$RUNNER_TEMP/ovs-package-pilot" "$CANDIDATE_COMMIT" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+
+          sys.path.insert(0, str(Path("tests/packaging").resolve()))
+          from guide_restore import managed_guide_inputs
+
+          report_dir, static_dir = map(Path, sys.argv[1:3])
+          report = json.loads((report_dir / "pilot.tmp").read_bytes())
+          static = json.loads((static_dir / "pilot.json").read_bytes())
+          archived = managed_guide_inputs(report, static, sys.argv[3], Path("docs/implementation"))
+          guide_directory = report_dir / "operator-guide-inputs"
+          guide_directory.mkdir(mode=0o700)
+          for name, raw in archived.items():
+              (guide_directory / name).write_bytes(raw)
+          PY
+          mv "$report_dir/pilot.tmp" "$report_dir/pilot.json"
+          printf 'Verified managed HTTPS identity, owner key custody, renewed Local administrator authority and retained OVS forwarding after paired restoration.\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain the separate managed TLS restoration report and exact guide inputs
+        if: ${{ matrix.distribution == 'ubuntu' && matrix.arch == 'amd64' && matrix.format == 'deb' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ubuntu-24.04-amd64-deb-managed-tls-pilot
+          path: ${{ runner.temp }}/ovs-managed-tls-pilot/
           if-no-files-found: error
           retention-days: 7

@@ -32,3 +32,24 @@ ordinary topology guard for attaching an unused system interface and keep
 existing management IP and routes in place during this inspection.
 
 The kernel evidence follows the [Linux rtnetlink wire definitions](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/rtnetlink.h) and [routing rule wire definitions](https://github.com/torvalds/linux/blob/v6.8/include/uapi/linux/fib_rules.h).
+
+## Manager status for one approved interface
+
+The read-only `GET /api/v1/management-network` requires `state.read` and
+`inventory.read`. The host administrator can approve one exact Interface at
+Manager startup through `--observe-management-network-interface` with the
+Interface management ID, native OVS UUID and current instance generation, in
+that order, separated by commas. The default reports an unconfigured scope.
+
+The status reports an Interface reference only when the approved tuple matches
+one unambiguous, fresh OVS Interface. It reports the Linux device association
+and its own timestamp when the existing pinned-sysfs sample still matches the
+same local association. A changed generation, lost link evidence or expired
+sample clears the affected result. The HTTP read never starts a Linux probe
+or accepts a requested interface, endpoint or host path.
+
+Treat the management path as unbound until there is a separately verified link
+incarnation within the same Linux boot and namespace. The status read omits
+addresses, routes and Linux identifiers. A matched device sample does not
+provide address ownership, route ownership, reachability or migration
+authority. The manual console preview remains separately available.

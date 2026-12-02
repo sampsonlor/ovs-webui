@@ -141,6 +141,17 @@ export function interfaceCounterJobPortID(
     : null;
 }
 
+export function canCancelInterfaceCounter(
+  job: Record<string, unknown> | null,
+  session: Session | null,
+): job is Record<string, unknown> & { id: string } {
+  return !!job && canSampleInterfaceCounters(session) && has(session, 'jobs.read') && has(session, 'jobs.cancel') &&
+    job.resource_kind === 'job' && !!interfaceCounterJobPortID(job, session) && job.cancellable === true &&
+    (job.state === 'queued' || job.state === 'running') &&
+    Array.isArray(job.allowed_actions) && job.allowed_actions.includes('cancel') &&
+    typeof job.sequence === 'string' && /^[1-9][0-9]{0,19}$/.test(job.sequence);
+}
+
 export function interfaceCounterResultRoute(
   jobID: string,
   portID: string,

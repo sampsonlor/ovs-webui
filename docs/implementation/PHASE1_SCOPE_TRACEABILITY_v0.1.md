@@ -204,7 +204,7 @@ G1 = Domain/unit/lint/static/fuzz；G2 = 公共 API/兼容与客户端契约；G
 | Page ID | 批准页面和 route | main 原型 | 正式服务责任 | 议题 | 验收 |
 | --- | --- | --- | --- | --- | --- |
 | AD-01 | Capabilities `/admin/capabilities` | 独立 | field capability registry and evidence/maturity gates | [#45](https://github.com/sampsonlor/ovs-webui/issues/45)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G2 G3 G6 UX |
-| AD-02 | Management Network `/admin/management-network` | 未实现 | typed management-path migration with reachability | [#49](https://github.com/sampsonlor/ovs-webui/issues/49)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G3 G5 G6 UX |
+| AD-02 | Management Network `/admin/management-network` | 已接入主机批准的 OVS Interface 和 Linux 样本只读观测 | typed management-path migration with reachability | [#49](https://github.com/sampsonlor/ovs-webui/issues/49)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G3 G5 G6 UX |
 | AD-03 | OVS Lifecycle `/admin/ovs-lifecycle` | 局部 | OVS-only package/service lifecycle provider | [#49](https://github.com/sampsonlor/ovs-webui/issues/49)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G3 G4 G5 G6 UX |
 | AD-04 | Backup & Restore `/admin/backup-restore` | 未实现 | dual-DB management backup and generation reconciliation | [#48](https://github.com/sampsonlor/ovs-webui/issues/48)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G4 G5 G6 UX |
 | AD-05 | Configuration Export / Import `/admin/configuration` | 未实现 | deterministic OVS export, Merge and Exact Restore | [#48](https://github.com/sampsonlor/ovs-webui/issues/48)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G3 G5 G6 UX |
@@ -238,10 +238,12 @@ G1 = Domain/unit/lint/static/fuzz；G2 = 公共 API/兼容与客户端契约；G
 | --- | --- |
 | OV-01、SW-01–08、CH-01–04、AD-05 | Dashboard 在 `/overview`，根路径打开 Ports。Switching Overview 显示当前正式清单及覆盖状态，只有收到完整的新鲜原生证据才显示记录数。Bridge、Port、Interface、Candidate、Validation、Transaction 和配置传输的 IA 直接地址复用正式页面，现有短链接继续兼容。VLAN 概览按授权分页展示当前 Port 的显式与隐式集合、QinQ 及来源边界，跨端口编辑和完整 Drift 与 Conflict 汇总继续验收。 |
 | OV-02、VI-01 | 搜索使用正式 `/api/v1/search`，展示授权分组、匹配资源、分页与来源缺口。一跳路径使用带资源类型和管理 ID 的 `/api/v1/topology`，显示原生 Bridge、Port、Interface 直接关联和当前 Interface 的来源观测。跨设备推断无产品入口。收藏和固定入口仍待交付。 |
-| SW-09–19、VI-02–08、OP-01–07、CH-05、AD-01、AD-03 | 已有正式组件分别覆盖原生交换功能、观测、运维证据、Checkpoint 和能力状态，依赖各功能单的实机验收。Bonds & LACP 清单使用正式分页 API，关联现有 Bond Port、Bridge 和成员 Interface。Flows 与 Groups & Meters 的独立入口复用有界只读快照，后者显式请求和显示配置元数据。Controllers 依赖独立证据，条件型本地 Flow 写入依赖 #53。AD-03 已展示 OVS 生命周期证据，执行入口依赖 #49。 |
-| AD-02、AD-04–05、AD-07 | 管理网络、管理数据库备份恢复和 AAA 缺正式交互页面。VLAN 配置传输已连接共享 Candidate，全量配置传输缺相应页面与正式接口闭环。 |
+| SW-09–19、VI-02–08、OP-01–07、CH-05、AD-01、AD-03 | 已有正式组件分别覆盖原生交换功能、观测、运维证据、Checkpoint 和能力状态，依赖各功能单的实机验收。Bonds & LACP 清单使用正式分页 API，关联现有 Bond Port、Bridge 和成员 Interface。Flows 与 Groups & Meters 的独立入口复用有界只读快照，后者显式请求和显示配置元数据。Controllers 从当前 OVSDB 清单读取控制器连接和角色，并显示已核实的 Bridge 关联。配置的端点需配置读取权限。运行状态以 OVSDB 记录为准，其报告时间及与当前端点的对应关系仍待核实。流表归属仍未知，条件型本地 Flow 写入依赖 #53。AD-03 已展示 OVS 生命周期证据，执行入口依赖 #49。 |
+| AD-02 | 管理网络页面只读显示主机批准的精确 Interface、OVS 实例代际和独立 Linux 缓存样本。设备连续性、地址与路由归属、可达性及迁移继续验收。 |
+| AD-04–05 | 备份与恢复页面从当前库存区分管理库恢复待核对、其他待核对和过期观测，并链接封存双库的离线恢复手册。浏览器备份、校验和恢复执行继续验收。VLAN 配置传输已连接共享 Candidate，全量配置传输缺正式接口闭环。 |
+| AD-07 | AAA 认证页面显示 Manager 的 Local 认证顺序和受保护管理员记录。TACACS+ 提供方配置、验证与启用继续验收。 |
 | AD-06 | 用户与角色列表按当前会话权限读取。桌面管理员重新认证后可创建本地账户、调整其他账户的角色、启用或停用其他账户，以及重置其他账户的密码。角色调整保留账户状态，密码重置保留状态和角色。更新使用已审阅版本的 ETag，冲突时重新审阅。角色定义可在当前授权范围内创建和编辑。管理服务负责最后可用管理员保护，停用或重置密码会使该账户的会话和令牌失效。连接中断后依当前凭证和原请求回执判断结果。 |
-| AD-08–09 | 当前权限范围内的令牌和证书元数据可分页查看。令牌列表展示所有者和已记录的最后使用时间。直接地址同样依据当前会话权限，撤销授权后清除记录。令牌桌面操作使用重新认证和原请求回执核对，签发密钥仅在对应回执确认后单次显示。TLS 验证、启动和确认继续验收。 |
+| AD-08–09 | 当前权限范围内的令牌和证书元数据可分页查看。令牌列表展示所有者和已记录的最后使用时间。直接地址同样依据当前会话权限，撤销授权后清除记录。令牌桌面操作使用重新认证和原请求回执核对，签发密钥仅在对应回执确认后单次显示。桌面证书操作覆盖登记、启动限时 TLS 试切及重新连接后的明确确认。操作使用当前版本和原请求回执。托管证书场景的离线恢复继续验收。 |
 | AD-10–12 | Settings 按浏览器和账号保存语言、主题、详情级别，登录页和新增页面提供英中显示。管理服务级配置和全站本地化仍待补齐。Management Plane 复用 System Health 的授权、Debug 和服务重启门禁。About 从实际契约和运行接口读取版本、模式版本与就绪状态，构建、平台、许可证及版本化文档链接仍需对应的发布元数据。 |
 
 新增的客户端回归覆盖账号偏好隔离、列表授权撤销、搜索分组、拓扑实例与直接关系、批准路径与旧链接兼容。隔离 Go/OVS 浏览器用例 `approved-views.spec.ts` 覆盖管理员和 Reader、偏好重载、标准/专家、中文显示及移动端一跳视图。浏览器截图和对应的原生 CI 运行记录仍是 UX 验收证据。

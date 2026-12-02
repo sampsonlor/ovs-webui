@@ -120,6 +120,14 @@ GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
                                      "restore-install-mixed-boot-verified", "restore-install-terminal-verified",
                                      "restore-install-retained-ovs-reconciled", "restore-install-retained-auth-verified",
                                      "restore-install-fresh-confdb-started", "restore-install-fresh-ovs-reconciled")}
+MANAGED_TLS_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage for stage in (
+    "managed-tls-restore-preflight-started", "managed-tls-source-review-started", "managed-tls-guide-read-started",
+    "managed-tls-bootstrap-started", "managed-tls-public-certificate-started", "managed-tls-session-rotation-started",
+    "managed-tls-trust-file-started", "managed-tls-runtime-configuration-started", "managed-tls-key-custody-started",
+    "managed-tls-units-starting", "managed-tls-trust-readiness-started", "managed-tls-peer-identity-started",
+    "managed-tls-prior-session-started", "managed-tls-admin-authority-started",
+    "managed-tls-units-stopping", "managed-tls-units-stopped", "managed-tls-initialization-verified",
+)}
 GUEST_STAGE_MARKERS.update({f"alma native RPM stage: {stage}".encode("ascii"): stage
                             for stage in ("guest-guard", "staged-inputs", "vendor-units-masked",
                                           "transaction-review", "transaction-returned", "post-selinux", "post-vendor-units",
@@ -590,7 +598,10 @@ def guest_failure(action, stderr, *, transport_timeout=False, exit_status=None):
     if len(tail) < len(stderr):
         tail = tail.partition(b"\n")[2]
     lines = list(reversed(tail.rpartition(b"\n")[0].split(b"\n")))
-    stage = next((GUEST_STAGE_MARKERS[line] for line in lines if line in GUEST_STAGE_MARKERS), "unreported")
+    markers = GUEST_STAGE_MARKERS
+    if action == "prepare-restore-isolation":
+        markers = markers | MANAGED_TLS_STAGE_MARKERS
+    stage = next((markers[line] for line in lines if line in markers), "unreported")
     detail = f"last stage: {stage}"
     if transport_timeout:
         detail += ", deadline: host-ssh-command"
@@ -904,7 +915,10 @@ def guide_input(name):
 
 def reviewed_guide_digests(args):
     fresh = getattr(args, "operator_guide_fresh_install", False)
-    if not fresh and not getattr(args, "operator_guide_rehearsal", False):
+    rehearsal = getattr(args, "operator_guide_rehearsal", False)
+    managed_tls = getattr(args, "operator_guide_managed_tls", False)
+    require(not managed_tls or rehearsal and not fresh, "managed TLS requires the guided retained-OVS restoration")
+    if not fresh and not rehearsal:
         return {}
     from guide_rehearsal import GUIDES, MAX_GUIDE, OPERATOR_GUIDE
 
@@ -916,8 +930,13 @@ def reviewed_guide_digests(args):
             "fresh candidate requires reviewed offline Ubuntu OVS inputs")
     require(fresh or args.verify_restore_isolation and args.verify_restore_install,
             "operator guide preparation requires the restore trial")
+    names = (OPERATOR_GUIDE,) if fresh else GUIDES
+    if managed_tls:
+        from guide_restore import TLS_GUIDE
+
+        names = (*names, TLS_GUIDE)
     digests = {}
-    for name in (OPERATOR_GUIDE,) if fresh else GUIDES:
+    for name in names:
         path = guide_input(name)
         require(0 < path.stat().st_size <= MAX_GUIDE, "invalid checked-out operator guide size")
         digests[name] = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -1111,6 +1130,7 @@ def accept_restore_install(report, before, after, isolated, resumed):
 
 def qualification(args):
     guide_digests = reviewed_guide_digests(args)
+    managed_tls = getattr(args, "operator_guide_managed_tls", False)
     with tempfile.TemporaryDirectory(prefix="ovs-package-qemu-") as tmp:
         work = Path(tmp).resolve()
         require(work.stat().st_mode & 0o077 == 0, "work directory is not private")
@@ -1180,8 +1200,12 @@ def qualification(args):
                                                           reboot_report["prior"], reboot_report["operator_guide_initialization"]),
                     }
                 if args.verify_restore_isolation:
-                    guest(work, second, prefix + ["prepare-restore-isolation", "--nonce", nonce],
-                          action="prepare-restore-isolation", timeout=210)
+                    isolation = prefix + ["prepare-restore-isolation", "--nonce", nonce]
+                    if managed_tls:
+                        from guide_restore import TLS_GUIDE
+
+                        isolation.extend(("--operator-guide-tls-sha256", guide_digests[TLS_GUIDE]))
+                    guest(work, second, isolation, action="prepare-restore-isolation", timeout=270 if managed_tls else 210)
                     reboot_guest(work, second)
             if args.verify_restore_isolation:
                 with boot_endpoint(work, port, control_path=SERIAL_ISOLATION_BOOT) as third:
@@ -1217,6 +1241,13 @@ def qualification(args):
 
                         report["operator_guide_restoration"] = accept_restoration(
                             guide_digests[BACKUP_GUIDE], reboot_report["candidate"], restoration.pop("operator_guide_restoration"),
+                            managed_tls=managed_tls,
+                        )
+                    if managed_tls:
+                        from guide_restore import accept_managed_tls
+
+                        report["operator_guide_managed_tls"] = accept_managed_tls(
+                            guide_digests[TLS_GUIDE], reboot_report["candidate"], restoration.pop("operator_guide_managed_tls"),
                         )
                     report["restore_install"] = accept_restore_install(restoration, before, after, isolated, resumed)
             if offline_ovs:
@@ -1251,6 +1282,7 @@ def main():
     guide = parser.add_mutually_exclusive_group()
     guide.add_argument("--operator-guide-rehearsal", action="store_true", help="execute reviewed guide commands in the Noble amd64 DEB restore trial")
     guide.add_argument("--operator-guide-fresh-install", action="store_true", help="rehearse guide initialization in an independent clean Noble amd64 DEB guest")
+    parser.add_argument("--operator-guide-managed-tls", action="store_true", help="use managed TLS in the guided retained-OVS restore trial")
     parser.add_argument("--offline-ovs-debs", "--ubuntu-ovs-debs", type=Path,
                         help="reviewed Ubuntu 24.04 or Debian 13 OVS DEB manifest next to its exact packages")
     parser.add_argument("--offline-ovs-debs-sha256", "--ubuntu-ovs-debs-sha256",

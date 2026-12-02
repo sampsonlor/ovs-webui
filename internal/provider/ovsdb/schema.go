@@ -20,6 +20,7 @@ import (
 )
 
 var selected = map[string][]string{
+	"Controller":   {"target", "is_connected", "role"},
 	"QoS":          {"type", "queues", "other_config", "external_ids"},
 	"Queue":        {"dscp", "other_config", "external_ids"},
 	"Mirror":       {"name", "select_all", "select_src_port", "select_dst_port", "select_vlan", "output_port", "output_vlan", "snaplen", "statistics", "external_ids"},
@@ -66,6 +67,7 @@ func discover(data []byte) (discovered, error) {
 		}
 	}
 	d.public.QoSConfiguration = qosReadSchema(d, raw)
+	d.public.ControllerObservation = controllerObservationSchema(d.native)
 	discoverTelemetry(&d, raw)
 	discoverTelemetryWrites(&d, raw)
 	for t, table := range d.native.Tables {
@@ -89,6 +91,9 @@ func discover(data []byte) (discovered, error) {
 			c := inventory.Column{Name: name, Type: col.Type, NativeType: typ, Mutable: col.Mutable(), Ephemeral: col.Ephemeral(), References: []inventory.Reference{}, Monitored: slices.Contains(selected[t], name)}
 			c.TelemetryCompatible = d.telemetryColumns[t][name]
 			c.Monitored = c.Monitored || c.TelemetryCompatible
+			if t == "Controller" {
+				c.Monitored = c.Monitored && d.public.ControllerObservation
+			}
 			if t == "QoS" || t == "Queue" {
 				c.Monitored = c.Monitored && d.public.QoSConfiguration && (name != "external_ids" || qosPrivateColumn(t, name, col))
 			}
@@ -158,7 +163,8 @@ func discover(data []byte) (discovered, error) {
 		}
 		sort.Slice(tt.Columns, func(i, j int) bool { return tt.Columns[i].Name < tt.Columns[j].Name })
 		d.public.Tables = append(d.public.Tables, tt)
-		if _, ok := selected[t]; (ok || len(d.telemetryColumns[t]) > 0 || len(d.telemetryPrivate[t]) > 0) && (t != "QoS" && t != "Queue" || d.public.QoSConfiguration) {
+		if _, ok := selected[t]; (ok || len(d.telemetryColumns[t]) > 0 || len(d.telemetryPrivate[t]) > 0) &&
+			(t != "QoS" && t != "Queue" || d.public.QoSConfiguration) && (t != "Controller" || d.public.ControllerObservation) {
 			sort.Strings(names)
 			d.requests[t] = []any{map[string]any{"columns": names, "select": map[string]bool{"initial": true, "insert": true, "delete": true, "modify": true}}}
 		}
@@ -274,6 +280,31 @@ func normalize(v any, c *native.ColumnSchema) (any, error) {
 		return out, nil
 	}
 	return atom(v, c.TypeObj.Key.Type)
+}
+
+func normalizeInventoryColumn(table, name string, value any, column *native.ColumnSchema) (any, error) {
+	if table == "Controller" && name == "target" {
+		// The native schema does not bound target string length. Redact an
+		// unsupported target before testing it against the generic string limit.
+		if target, ok := value.(string); ok && target != "" && !inventory.SafeControllerTarget(target) {
+			return "withheld", nil
+		}
+	}
+	if telemetryTable(table) {
+		normalized, err := normalize(value, column)
+		if err != nil {
+			return nil, nil
+		}
+		return normalized, nil
+	}
+	if (table == "QoS" || table == "Queue") && column.Type == native.TypeMap {
+		if wire, ok := value.([]any); ok && len(wire) == 2 && wire[0] == "map" {
+			if pairs, ok := wire[1].([]any); ok && len(pairs) > 128 {
+				return nil, nil
+			}
+		}
+	}
+	return normalize(value, column)
 }
 
 type rowUpdate struct {
@@ -524,7 +555,10 @@ func validateRelations(rows inventory.Rows) error {
 		// records are legitimate, and Port or Queue sharing is observable.
 		// Exporters do not have names and IPFIX may be used only by a
 		// Flow_Sample_Collector_Set outside the Bridge-scoped projection.
-		if table == "Open_vSwitch" || table == "Datapath" || table == "QoS" || table == "Queue" || table == flowSampleCollectorTable || telemetryTable(table) {
+		// Controller rows have no name. Their projection separately proves
+		// the Bridge references and allows a row shared by multiple Bridges.
+		if table == "Open_vSwitch" || table == "Datapath" || table == "QoS" || table == "Queue" ||
+			table == "Controller" || table == flowSampleCollectorTable || telemetryTable(table) {
 			continue
 		}
 		for uuid, row := range objects {

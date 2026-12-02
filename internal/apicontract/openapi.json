@@ -3,7 +3,7 @@
   "jsonSchemaDialect": "https://spec.openapis.org/oas/3.1/dialect/base",
   "info": {
     "title": "OVS WebUI public API",
-    "version": "1.44.0",
+    "version": "1.45.0",
     "description": "Phase 1 typed VLAN, Bond/LACP and managed isolated Bridge creation/deletion through Candidate and durable Safe Apply. Deletion compensation uses fresh identities and shared evidence. Independent internal access Port creation and deletion on an explicitly authorized existing Bridge are also supported; deletion recovery preserves the parent and uses fresh child identities. QinQ and customer VLAN lists are supported on eligible existing single-interface system Ports with the native TPID preserved. Interface inventory exposes native field provenance, requested versus observed MTU and reported device status through list/detail pages. Explicit and proven automatic MTU transitions on authorized standalone non-local internal Interfaces use Candidate and Safe Apply with actual device MTU proof and sealed default dependencies. Interface detail adds bounded, independently sourced Linux device observations and exact sysfs hardware associations after matching the native name and ifindex. Interface configuration observes requested port allocation and four ingress policing parameters with explicit native units, unsupported schemas and configuration permissions; configuration does not prove runtime allocation or enforcement. Interface patch configuration resolves reciprocal peers within a fresh snapshot without inferring operational connectivity. Interface MTU lifecycle evidence carries bounded, server-derived immutable target references for shared object-scoped Events/Audit navigation; retained history is not complete history. Interface detail independently observes bounded Linux ingress tc police actions, with explicit kernel units, partial coverage and identity/configuration permission gates. Installed rules are not measured traffic effectiveness or installer ownership. Core system/internal graph creation, deletion, attachment, explicit Bond membership, ofport allocation and paired internal/patch transitions use independent topology authority and High-risk Safe Apply. Tunnel configuration, DPDK/offload activation and host network provisioning retain separate domain gates. Controlled ingress policing supports one bandwidth or packet rate, or disable, on independently authorized standalone internal Interfaces with native default bursts preserved. A root policy declares exclusive software ingress management. Dispatch, Applied and compensation require qualified kernel and guarded native configuration evidence; neither proves measured traffic effectiveness. Spanning-tree observation uses a coherent Bridge/Port snapshot, separates configured protocol and unset parameters from daemon-reported state/role, preserves withheld/unknown/stale/unsupported states, and exposes mutual-enable conflicts without resolving them. Native Bond/internal exclusions and unresolved mirror output/type participation remain explicit. Observation never grants write authority. A separate opt-in bridge.spanning-tree.configure intent requires explicit capability/root grants, a qualified native witness, whole-graph CAS and durable Safe Apply. Applied requires actual exclusive protocol/local installation, and compensation preserves raw/unset originals; network convergence is not inferred. Preparation stays non-executable. Native static VXLAN/Geneve/GRE Port lifecycle uses independent root object/name policy and capability, whole-graph CAS, explicit runtime type support and shared Safe Apply. Dynamic/controller-owned/advanced tunnels remain observable and read-only. No underlay or host network provisioning is performed. Native Mirror sessions retain source/destination direction, independent VLAN selection, a reserved output Port or RSPAN VLAN and optional snap length. Shared Safe Apply requires independent Mirror policy, exact native graph/reference checks and fresh deletion recovery identities. Statistics remain observations and private advanced filter expressions are not exposed or adopted. Endpoints combines the view of FDB, ARP/NDP and LLDP while preserving independent scope, provenance and coverage. Native FDB observation is opt-in with a qualified bounded OVS witness. Filters, paging and bounded export operate on cached observations."
   },
   "servers": [
@@ -11425,7 +11425,7 @@
         "summary": "listOpenflowControllers",
         "x-capability": "state.read",
         "x-service-issue": 47,
-        "x-service-state": "service-pending",
+        "x-service-state": "implemented",
         "x-resource-kind": "controller",
         "parameters": [
           {
@@ -11621,7 +11621,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Read controller observations from one fresh, reconciled OVSDB snapshot. Requires state.read and inventory.read. Connection and role are OVSDB row reports with unknown report age. runtime_association is endpoint-unverified. valid_for_ms is the server freshness budget for this snapshot. Bridge references describe current configuration. Flow ownership remains unknown. Configured active TCP or SSL targets require configuration.read. Passive and Unix targets have unknown connection and role in this view. No action is offered."
       }
     },
     "/openflow/controllers/{controller_id}": {
@@ -11630,7 +11631,7 @@
         "summary": "readController",
         "x-capability": "state.read",
         "x-service-issue": 47,
-        "x-service-state": "service-pending",
+        "x-service-state": "implemented",
         "x-resource-kind": "controller",
         "parameters": [
           {
@@ -11803,7 +11804,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Read controller observations from one fresh, reconciled OVSDB snapshot. Requires state.read and inventory.read. Connection and role are OVSDB row reports with unknown report age. runtime_association is endpoint-unverified. valid_for_ms is the server freshness budget for this snapshot. Bridge references describe current configuration. Flow ownership remains unknown. Configured active TCP or SSL targets require configuration.read. Passive and Unix targets have unknown connection and role in this view. No action is offered."
       }
     },
     "/endpoints": {
@@ -22745,7 +22747,7 @@
         "summary": "readManagementNetwork",
         "x-capability": "state.read",
         "x-service-issue": 49,
-        "x-service-state": "service-pending",
+        "x-service-state": "implemented",
         "x-resource-kind": "",
         "parameters": [],
         "responses": {
@@ -22909,7 +22911,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Requires state.read and inventory.read. The Resource includes the ManagementNetworkObservation projection for one host-approved, current OVS Interface and a separately timestamped Linux device-cache sample. Unscoped observations omit interface_ref. The valid_for_ms budget is bounded by the oldest applicable evidence. Management path lifetime, address and route ownership, and reachability remain unbound. Provides no management network write action."
       }
     },
     "/ovs-lifecycle": {
@@ -34600,6 +34603,19 @@
           "health_change": {
             "$ref": "#/components/schemas/HealthChange"
           },
+          "valid_for_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 6000,
+            "description": "Remaining server freshness budget for a scoped OVS observation. Clients can conservatively count it from GET dispatch using a monotonic clock."
+          },
+          "runtime_association": {
+            "type": "string",
+            "enum": [
+              "endpoint-unverified"
+            ],
+            "description": "Controller report boundary. OVSDB publishes connection and role on the native row without an associated endpoint revision or report timestamp."
+          },
           "related_object_refs": {
             "type": "array",
             "items": {
@@ -34657,6 +34673,12 @@
           },
           "truncated": {
             "type": "boolean"
+          },
+          "valid_for_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 6000,
+            "description": "Remaining server freshness budget for a scoped OVS observation. Clients can conservatively count it from GET dispatch using a monotonic clock."
           }
         },
         "required": [
@@ -41363,6 +41385,101 @@
           "password"
         ],
         "additionalProperties": false
+      },
+      "ManagementNetworkObservation": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "unconfigured",
+              "unavailable",
+              "stale",
+              "unbound"
+            ]
+          },
+          "sequence": {
+            "$ref": "#/components/schemas/Sequence"
+          },
+          "resource_kind": {
+            "type": "string",
+            "enum": [
+              "management_network"
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "allowed_actions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "minItems": 0,
+            "maxItems": 64
+          },
+          "valid_for_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 6000
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "instance_generation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Id"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "linux_association": {
+            "type": "string",
+            "enum": [
+              "unavailable",
+              "stale",
+              "observed"
+            ]
+          },
+          "linux_observed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "interface_ref": {
+            "$ref": "#/components/schemas/ResourceRef"
+          }
+        },
+        "required": [
+          "id",
+          "state",
+          "sequence",
+          "resource_kind",
+          "source",
+          "allowed_actions",
+          "valid_for_ms",
+          "reason",
+          "instance_generation",
+          "linux_association",
+          "linux_observed_at"
+        ],
+        "additionalProperties": true
       },
       "AAACommand": {
         "type": "object",

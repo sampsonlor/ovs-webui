@@ -13,6 +13,7 @@ import platform
 import re
 import secrets
 import signal
+import socket
 import sqlite3
 import ssl
 import stat
@@ -584,9 +585,9 @@ def verify_daemons():
 
 
 def reviewed_guide(name, sha256):
-    from guide_rehearsal import GUIDES, MAX_GUIDE
+    from guide_rehearsal import GUIDES, MAX_GUIDE, TLS_GUIDE
 
-    require(name in GUIDES and re.fullmatch(r"[0-9a-f]{64}", sha256), "invalid guide identity")
+    require(name in (*GUIDES, TLS_GUIDE) and re.fullmatch(r"[0-9a-f]{64}", sha256), "invalid guide identity")
     path = SCRIPT_DIR / name
     require(path.resolve() == path and 0 < path.stat().st_size <= MAX_GUIDE and private_file(path),
             "untrusted guide input in the disposable guest")
@@ -661,7 +662,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def api(path, method="GET", body=None, cookie="", bearer="", csrf="", extra=None, *, timeout=5):
+def api(path, method="GET", body=None, cookie="", bearer="", csrf="", extra=None, *, timeout=5, trusted_cert=None):
     headers = {"Accept": "application/json", **(extra or {})}
     if body is not None:
         headers.update({"Content-Type": "application/json", "Origin": ORIGIN})
@@ -673,7 +674,7 @@ def api(path, method="GET", body=None, cookie="", bearer="", csrf="", extra=None
         headers["X-OVS-CSRF-Token"] = csrf
     payload = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(ORIGIN + path, headers=headers, method=method, data=payload)
-    tls = ssl.create_default_context(cafile=str(CONFIG / "tls/server.crt"))
+    tls = ssl.create_default_context(cafile=str(CONFIG / "tls/server.crt" if trusted_cert is None else trusted_cert))
     client = urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=tls))
     try:
         response = client.open(request, timeout=timeout)
@@ -683,10 +684,10 @@ def api(path, method="GET", body=None, cookie="", bearer="", csrf="", extra=None
         return response.status, json.loads(response.read()), response.headers
 
 
-def verify_ready():
+def verify_ready(trusted_cert=None):
     def probe():
         try:
-            status, runtime, _ = api("/readyz")
+            status, runtime, _ = api("/readyz", trusted_cert=trusted_cert)
             return status == 200 and runtime.get("authentication_ready") is True
         except (OSError, ValueError):
             return False
@@ -769,12 +770,12 @@ def seed_management(password):
             "bearer": token["secret"], "request": request, "epoch": epoch}
 
 
-def verify_management(credentials):
-    status, session, _ = api("/api/v1/session", cookie=credentials["cookie"])
+def verify_management(credentials, trusted_cert=None):
+    status, session, _ = api("/api/v1/session", cookie=credentials["cookie"], trusted_cert=trusted_cert)
     require(status == 200 and session["principal_id"] == credentials["principal"] and
             session["expires_at"] == credentials["session_expires"], "sealed web session or original expiry was lost")
     path = f"/api/v1/requests/{credentials['request']}?domain=management&epoch={credentials['epoch']}"
-    status, receipt, _ = api(path, bearer=credentials["bearer"])
+    status, receipt, _ = api(path, bearer=credentials["bearer"], trusted_cert=trusted_cert)
     require(status == 200 and receipt["request_id"] == credentials["request"] and
             receipt["request_epoch"] == credentials["epoch"] and receipt["resource_ref"], "original token or receipt was lost")
     return receipt["resource_ref"]
@@ -1178,7 +1179,148 @@ def check_restore_custody(action, identity, expected, *, refused=False):
         raise RuntimeError("offline restore directory custody result differs")
 
 
-def prepare_restore_isolation_trial(nonce, arch, host):
+def managed_manager_key_state(web_group):
+    manager_key = DATABASES / "manager/auth.key"
+    metadata = manager_key.lstat()
+    require(metadata.st_size == 32 and metadata.st_nlink == 1, "Manager authentication key file identity changed")
+    identity = file_identity(manager_key)
+    # The packaged unit owns its StateDirectory as root:ovs-webui-web.
+    require(web_group > 0 and identity[:3] == [0, web_group, 0o600], "Manager authentication key custody changed")
+    require(run("runuser", "-u", ACCOUNT, "--", "/usr/bin/test", "-r", manager_key, check=False).returncode == 1,
+            "Web account could access the Manager authentication key")
+    return identity
+
+
+def managed_key_state():
+    import pwd
+
+    account = pwd.getpwnam(ACCOUNT)
+    identities = {"manager_auth_key": managed_manager_key_state(account.pw_gid)}
+    for name, files in (("tls-keys", ("active", "key-01")),
+                        ("session-keys", ("active", "key-01", "key-02"))):
+        directory = DATABASES / "web" / name
+        meta = directory.lstat()
+        require(stat.S_ISDIR(meta.st_mode) and (meta.st_uid, meta.st_gid, stat.S_IMODE(meta.st_mode)) ==
+                (account.pw_uid, account.pw_gid, 0o700) and sorted(os.listdir(directory)) == list(files),
+                "Web owner key ring layout changed")
+        require(all((directory / file).lstat().st_size == (2 if file == "active" else 32) for file in files),
+                "Web owner key ring file size changed")
+        pairs = {file: file_identity(directory / file) for file in files}
+        require(all(identity[:3] == [account.pw_uid, account.pw_gid, 0o600] for identity in pairs.values()),
+                "Web owner key ring file metadata changed")
+        identities[name] = pairs
+    return identities
+
+
+def require_managed_keys_held():
+    for name in ("tls-keys", "session-keys"):
+        key = DATABASES / "web" / name / "active"
+        require(run("runuser", "-u", ACCOUNT, "--", "/usr/bin/test", "-r", key, check=False).returncode == 1,
+                "Web owner could open a key ring during root custody")
+
+
+def managed_trust(state, plan):
+    trust = state / "restore-managed-cert.pem"
+    require(private_file(trust) and file_identity(trust)[3] == plan["console_certificate_sha256"] and
+            file_identity(CONFIG / "runtime.env") == plan["runtime"] and managed_key_state() == plan["keys"],
+            "managed TLS trust, configuration or owner key custody changed")
+    return trust
+
+
+def verify_managed_peer(trust, expected_sha256):
+    context = ssl.create_default_context(cafile=str(trust))
+    with socket.create_connection(("127.0.0.1", 18443), timeout=5) as connection:
+        with context.wrap_socket(connection, server_hostname="127.0.0.1") as secured:
+            require(secured.version() == "TLSv1.3" and digest(secured.getpeercert(binary_form=True)) == expected_sha256,
+                    "managed HTTPS did not serve the exact verified identity")
+
+
+def managed_admin_authority(cookie, principal, session, trust):
+    from guide_rehearsal import UUID4
+
+    require(isinstance(principal, str) and re.fullmatch(UUID4, principal) and session.get("principal_id") == principal,
+            "managed TLS session has a different administrator identity")
+    status, user, _ = api(f"/api/v1/users/{principal}", cookie=cookie, trusted_cert=trust)
+    roles, capabilities = user.get("role_ids"), session.get("effective_capabilities")
+    epoch = session.get("request_epochs", {}).get("management")
+    require(status == 200 and user.get("id") == principal and user.get("username") == "admin" and user.get("disabled") is False and
+            isinstance(roles, list) and roles and all(isinstance(role, str) and re.fullmatch(UUID4, role) for role in roles) and
+            isinstance(capabilities, list) and all(isinstance(capability, str) for capability in capabilities) and
+            {"access.users.manage", "access.roles.manage", "access.tls.manage", "inventory.read"}.issubset(capabilities) and
+            isinstance(epoch, str) and re.fullmatch(UUID4, epoch), "managed TLS administrator authority is unproven")
+    return {"roles": sorted(roles), "capabilities": sorted(capabilities), "epoch": epoch}
+
+
+def verify_renewed_admin(original, current):
+    require(current == {**original, "epoch": current["epoch"]} and current["epoch"] != original["epoch"],
+            "restored administrator roles, effective capabilities or management epoch differ")
+
+
+def managed_tls_stage(stage):
+    print(f"package fixture stage: {stage}", file=sys.stderr, flush=True)
+
+
+def prepare_managed_guide_tls(state, host, lifecycle, guide_sha256):
+    from guide_restore import TLS_GUIDE, initialize_managed_tls
+
+    managed_tls_stage("managed-tls-source-review-started")
+    require(configuration_files() == lifecycle["configuration"], "managed guide source configuration changed")
+    candidate = installed_guide_candidate(state, host)
+    with watch_forwarding():
+        managed_tls_stage("managed-tls-guide-read-started")
+        witness, certificate = initialize_managed_tls(
+            reviewed_guide(TLS_GUIDE, guide_sha256), candidate, ORIGIN, run, progress=managed_tls_stage,
+        )
+        managed_tls_stage("managed-tls-trust-file-started")
+        certificate_sha256 = digest(ssl.PEM_cert_to_DER_cert(certificate.decode("ascii")))
+        trust = state / "restore-managed-cert.pem"
+        fd = os.open(trust, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as output:
+            output.write(certificate)
+            output.flush()
+            os.fsync(output.fileno())
+        managed_tls_stage("managed-tls-runtime-configuration-started")
+        runtime = CONFIG / "runtime.env"
+        text = runtime.read_text()
+        for option, fixture_file in (("TLS_CERT", "server.crt"), ("TLS_KEY", "server.key")):
+            original = f"{option}={CONFIG / 'tls' / fixture_file}\n"
+            require(text.count(original) == 1, "unexpected static TLS setting in the fixture")
+            text = text.replace(original, f"{option}=\n")
+        runtime.write_text(text)
+        managed_tls_stage("managed-tls-key-custody-started")
+        keys = managed_key_state()
+        managed_tls_stage("managed-tls-units-starting")
+        run("systemctl", "start", *UNITS, timeout=45)
+        try:
+            managed_tls_stage("managed-tls-trust-readiness-started")
+            verify_ready(trust)
+            managed_tls_stage("managed-tls-peer-identity-started")
+            verify_managed_peer(trust, certificate_sha256)
+            managed_tls_stage("managed-tls-prior-session-started")
+            secrets_file = state / "restore-install-login.json"
+            require(private_file(secrets_file), "missing prior verified credentials")
+            prior = json.loads(secrets_file.read_bytes())["previous"]
+            require(verify_management(prior, trust) == lifecycle["original_token_ref"],
+                    "switching the disposable guest to managed TLS changed the previously verified token")
+            managed_tls_stage("managed-tls-admin-authority-started")
+            status, session, _ = api("/api/v1/session", cookie=prior["cookie"], trusted_cert=trust)
+            require(status == 200, "managed TLS administrator session unavailable")
+            authority = managed_admin_authority(prior["cookie"], prior["principal"], session, trust)
+            require(authority["epoch"] == prior["epoch"], "managed TLS changed the original management epoch")
+            managed_tls_stage("managed-tls-units-stopping")
+        finally:
+            run("systemctl", "stop", *reversed(UNITS))
+        require_inactive_units()
+        managed_tls_stage("managed-tls-units-stopped")
+        require(managed_key_state() == keys and ovs_config() == lifecycle["ovs_config_sha256"],
+                "managed TLS initialization changed owner keys or OVS configuration")
+    managed_tls_stage("managed-tls-initialization-verified")
+    witness["certificate_sha256"] = certificate_sha256
+    return {"witness": witness, "runtime": file_identity(runtime), "keys": keys,
+            "console_certificate_sha256": digest(certificate), "authority": authority}
+
+
+def prepare_restore_isolation_trial(nonce, arch, host, tls_guide_sha256=None):
     import fcntl
 
     state = ROOT / nonce
@@ -1191,9 +1333,14 @@ def prepare_restore_isolation_trial(nonce, arch, host):
             lifecycle["boot_forwarding"] is True and not os.path.lexists(RESTORE_PENDING),
             "restore trial must follow the exact completed DEB lifecycle")
 
+    if tls_guide_sha256 is not None:
+        managed_tls_stage("managed-tls-restore-preflight-started")
     check_restore_isolation("RESTORE_SERVICE_EXCLUSION_UNPROVEN")
     run("systemctl", "stop", *reversed(UNITS))
     require_inactive_units()
+    managed = None
+    if tls_guide_sha256 is not None:
+        managed = prepare_managed_guide_tls(state, host, lifecycle, tls_guide_sha256)
     stores = restore_slot_state()
     # Only the override made by this VM's lifecycle harness is moved; the
     # package's original unit files are the objects qualified by the preflight.
@@ -1228,6 +1375,8 @@ def prepare_restore_isolation_trial(nonce, arch, host):
     check_restore_custody("hold", custody, "held")
     expect_web_database_access(False)
     require(restore_web_directory() == {**original_web, "uid": 0, "gid": 0}, "Web directory custody altered recorded metadata")
+    if managed is not None:
+        require_managed_keys_held()
     print("package fixture stage: restore-custody-held", file=sys.stderr, flush=True)
     check_restore_isolation(True)
     require(restore_slot_state() == stores and ovs_config() == lifecycle["ovs_config_sha256"], "isolation trial altered live state")
@@ -1235,7 +1384,7 @@ def prepare_restore_isolation_trial(nonce, arch, host):
     write_json(state / "restore-isolation-trial.json",
                {"before_boot_id": boot, "state_inode": DATABASES.stat().st_ino, "masks": masks, "stores": stores,
                 "pending": file_identity(RESTORE_PENDING), "ovs_config": lifecycle["ovs_config_sha256"],
-                "custody": custody, "original_web": original_web})
+                "custody": custody, "original_web": original_web, **({"managed_tls": managed} if managed is not None else {})})
     os.sync()
     print("package fixture stage: restore-isolation-prepared", file=sys.stderr, flush=True)
 
@@ -1257,6 +1406,8 @@ def verify_restore_isolation_trial(nonce, host):
     check_restore_custody("verify", custody, "held")
     require(restore_web_directory() == {**original_web, "uid": 0, "gid": 0}, "Web directory custody changed across reboot")
     expect_web_database_access(False)
+    if "managed_tls" in planned:
+        require_managed_keys_held()
     print("package fixture stage: restore-custody-reopened", file=sys.stderr, flush=True)
     require(ovs_config() == planned["ovs_config"], "OVS configuration changed across the isolation reboot")
     forwarding()
@@ -1340,7 +1491,7 @@ def require_fixture_ovs_file_handle():
     raise RuntimeError("real OVSDB service does not hold the expected conf.db inode")
 
 
-def prepared_install_source(state, nonce, stage_id, label, web_gid, guide=None):
+def prepared_install_source(state, nonce, stage_id, label, web_gid, guide=None, *, managed_tls=False):
     prepared = Path("/var/tmp") / f"ovs-webui-restore-{nonce}-{label}"
     prepared.mkdir(mode=0o700)
     os.chown(prepared, 0, web_gid)
@@ -1348,8 +1499,13 @@ def prepared_install_source(state, nonce, stage_id, label, web_gid, guide=None):
     common = ["--restore-stage-root", str(state / "restore-sealed"), "--restore-destination-root", str(prepared)]
     for kind, daemon in (("manager", "ovs-mgrd"), ("web", "ovs-webd")):
         common.extend((f"--restore-{kind}-sha256", file_identity(Path("/usr/libexec") / daemon)[3]))
-    keys = ("--restore-manager-auth-key", DATABASES / "manager/auth.key",
-            "--restore-web-session-key", DATABASES / "web/session.key", "--restore-public-origin", ORIGIN)
+    keys = ["--restore-manager-auth-key", str(DATABASES / "manager/auth.key")]
+    if managed_tls:
+        keys.extend(("--restore-web-session-keys", str(DATABASES / "web/session-keys"),
+                     "--restore-web-tls-keys", str(DATABASES / "web/tls-keys")))
+    else:
+        keys.extend(("--restore-web-session-key", str(DATABASES / "web/session.key")))
+    keys.extend(("--restore-public-origin", ORIGIN))
     verify = ["--verify-fresh-restore-stage", stage_id, *common]
     if guide is None:
         manifest = restore_install_action("--prepare-fresh-restore-stage", stage_id, *common, *keys, timeout=195)
@@ -1357,8 +1513,9 @@ def prepared_install_source(state, nonce, stage_id, label, web_gid, guide=None):
         from guide_restore import SOURCE
 
         values = dict(zip(SOURCE[1::2], common[1::2]))
-        values.update({"$stage_id": stage_id, "$manager_auth_key": str(keys[1]), "$web_session_key": str(keys[3]),
-                       "$public_origin": ORIGIN})
+        values.update({"$" + flag.removeprefix("--restore-").replace("-", "_"): value
+                       for flag, value in zip(keys[::2], keys[1::2])})
+        values["$stage_id"] = stage_id
         manifest = guide.run("prepare", values, restore_install_action, timeout=195)
     require(manifest["stage_id"] == stage_id and manifest["state"] == "offline-prepared" and
             manifest["ovs_reconciliation_required"] is True,
@@ -1449,6 +1606,10 @@ def prepare_restore_install_trial(nonce, host, guide_sha256):
     require((host["distribution"], host["release"]) == ("ubuntu", "24.04") and private_file(previous) and private_file(login),
             "restore install requires the reviewed Ubuntu DEB isolation trial")
     plan = json.loads(previous.read_bytes())
+    managed = plan.get("managed_tls")
+    if managed is not None:
+        require(guide_sha256 is not None, "managed TLS requires the guided restoration")
+        managed_trust(state, managed)
     boot = BOOT_ID.read_text().strip()
     require(boot != plan["before_boot_id"] and persistent_restore_masks() == plan["masks"],
             "restore install does not follow the isolated recovery boot")
@@ -1474,7 +1635,7 @@ def prepare_restore_install_trial(nonce, host, guide_sha256):
 
             candidate = installed_guide_candidate(state, host)
             guide = reviewed_guide(BACKUP_GUIDE, guide_sha256)
-            replay = Replay(guide)
+            replay = Replay(guide, managed_tls=managed is not None)
             stage, guide_witness = execute_preparation(
                 guide, candidate, state, archive, sealed, account.pw_uid, account.pw_gid, restore_install_action,
             )
@@ -1487,7 +1648,8 @@ def prepare_restore_install_trial(nonce, host, guide_sha256):
             require(restore_install_action("--verify-offline-restore-stage", stage["id"], "--restore-stage-root", sealed) == stage,
                     "the stopped pair did not publish and verify its sealed restore source")
         restore_install_stage("backup-sealed")
-        source, desired = prepared_install_source(state, nonce, stage["id"], "retained", account.pw_gid, guide=replay)
+        source, desired = prepared_install_source(state, nonce, stage["id"], "retained", account.pw_gid, guide=replay,
+                                                  managed_tls=managed is not None)
         restore_install_stage("candidate-prepared")
         abort = begin_restore_install(source, original, desired)
         advance_restore_install(abort, "advance", "installing")
@@ -1499,6 +1661,8 @@ def prepare_restore_install_trial(nonce, host, guide_sha256):
         expect_web_database_access(True)
         restore_install_stage("abort-verified")
         options = begin_restore_install(source, original, desired, guide=replay)
+        if managed is not None:
+            require_managed_keys_held()
         advance_with_lost_restore_report(options)
         mixed = prove_installed_slots(original, desired, 1)
         check_restore_isolation(True)
@@ -1507,6 +1671,8 @@ def prepare_restore_install_trial(nonce, host, guide_sha256):
              "stage": stage["id"], "masks": plan["masks"], "original": original, "original_web": plan["original_web"],
              "mixed": mixed, "pending": file_identity(RESTORE_PENDING), "options": options,
              "desired": desired, "generation": previous_generation, "previous_epoch": previous_epoch}
+    if managed is not None:
+        trial["managed_tls"] = managed
     if replay is not None:
         trial["operator_guide"] = {"sha256": replay.digest, "completed": replay.completed, "candidate": candidate}
     write_json(state / "restore-install-trial.json", trial)
@@ -1552,26 +1718,33 @@ def reconcile_installed_ovs(expected_previous, expected_root, bad_digest, prior_
             "review_sha256": checksum, "wrong_review_refused": True, "forwarding_verified": True}, epoch
 
 
-def start_reconciled_application(state, login, expected_ovs_config, guided_inventory=None):
+def start_reconciled_application(state, login, expected_ovs_config, guided_inventory=None, *, managed=None):
+    trust = managed_trust(state, managed) if managed is not None else None
     saved = state / "restore-isolation-lifecycle-override.conf"
     saved.rename(OVERRIDE)
     run("systemctl", "unmask", *UNITS)
     run("systemctl", "daemon-reload")
     run("systemctl", "start", *UNITS, timeout=45)
-    verify_ready()
+    verify_ready(trust)
+    if managed is not None:
+        verify_managed_peer(trust, managed["witness"]["certificate_sha256"])
     previous = login["previous"]
-    require(api("/api/v1/session", cookie=previous["cookie"])[0] == 401, "old browser session survived the installed backup")
+    require(api("/api/v1/session", cookie=previous["cookie"], trusted_cert=trust)[0] == 401, "old browser session survived the installed backup")
     path = f"/api/v1/requests/{previous['request']}?domain=management&epoch={previous['epoch']}"
-    require(api(path, bearer=previous["bearer"])[0] == 401, "old API token survived the installed backup")
+    require(api(path, bearer=previous["bearer"], trusted_cert=trust)[0] == 401, "old API token survived the installed backup")
     status, session, headers = api("/api/v1/sessions", "POST",
-                                   {"provider": "local", "username": "admin", "password": login["password"]}, timeout=25)
+                                   {"provider": "local", "username": "admin", "password": login["password"]}, timeout=25, trusted_cert=trust)
     require(status == 201 and session["principal_id"] == previous["principal"], "restored operator could not authenticate")
     cookie = headers["Set-Cookie"].split(";", 1)[0]
-    require(cookie != previous["cookie"] and api("/api/v1/session", cookie=cookie)[0] == 200 and ovs_config() == expected_ovs_config,
+    status, current_session, _ = api("/api/v1/session", cookie=cookie, trusted_cert=trust)
+    require(cookie != previous["cookie"] and status == 200 and ovs_config() == expected_ovs_config,
             "new restored session or exact OVS configuration verification failed")
+    if managed is not None:
+        current_authority = managed_admin_authority(cookie, previous["principal"], current_session, trust)
+        verify_renewed_admin(managed["authority"], current_authority)
     if guided_inventory is not None:
         def current():
-            status, inventory, _ = api("/api/v1/inventory", cookie=cookie)
+            status, inventory, _ = api("/api/v1/inventory", cookie=cookie, trusted_cert=trust)
             if status != 200 or inventory.get("reconciliation_state") != "confirmed":
                 return False
             return (inventory["instance_generation"], inventory["continuity_evidence"]["root_uuid"]) == guided_inventory and (
@@ -1593,6 +1766,8 @@ def verify_restore_install_trial(nonce, host, guide_sha256):
     require((host["distribution"], host["release"]) == ("ubuntu", "24.04") and private_file(witness) and private_file(secret),
             "restore completion must consume the private Ubuntu DEB install trial")
     plan, login = (json.loads(path.read_bytes()) for path in (witness, secret))
+    managed = plan.get("managed_tls")
+    require(managed is None or guide_sha256 is not None, "managed TLS requires the guided restoration")
     replay = None
     if guide_sha256 is not None:
         from guide_rehearsal import BACKUP_GUIDE
@@ -1602,7 +1777,7 @@ def verify_restore_install_trial(nonce, host, guide_sha256):
         candidate = installed_guide_candidate(state, host)
         require(prefix == {"sha256": guide_sha256, "completed": list(PRE_REBOOT), "candidate": candidate},
                 "exact guided restore prefix or installed package changed across the boot")
-        replay = Replay(reviewed_guide(BACKUP_GUIDE, guide_sha256), prefix["completed"])
+        replay = Replay(reviewed_guide(BACKUP_GUIDE, guide_sha256), prefix["completed"], managed_tls=managed is not None)
     boot = BOOT_ID.read_text().strip()
     require(boot != plan["boot"] and persistent_restore_masks() == plan["masks"] and
             file_identity(RESTORE_PENDING) == plan["pending"] and restore_slot_state() == plan["mixed"],
@@ -1611,6 +1786,9 @@ def verify_restore_install_trial(nonce, host, guide_sha256):
             "retained conf.db or its forwarding configuration changed across reboot")
     check_restore_isolation(True)
     expect_web_database_access(False)
+    if managed is not None:
+        managed_trust(state, managed)
+        require_managed_keys_held()
     values = {"$restore_id": plan["options"][1], "$review_sha256": plan["options"][-1]}
     if replay is None:
         advance_restore_install(plan["options"], "verify", "installing")
@@ -1648,7 +1826,7 @@ def verify_restore_install_trial(nonce, host, guide_sha256):
                                                        (plan["previous_epoch"],), guide=replay)
     restore_install_stage("retained-ovs-reconciled")
     guided_inventory = (retained["generation"], plan["ovs_root"]) if replay is not None else None
-    start_reconciled_application(state, login, plan["ovs_config"], guided_inventory=guided_inventory)
+    start_reconciled_application(state, login, plan["ovs_config"], guided_inventory=guided_inventory, managed=managed)
     guided = replay.finish(candidate) if replay is not None else None
     restore_install_stage("retained-auth-verified")
 
@@ -1658,7 +1836,8 @@ def verify_restore_install_trial(nonce, host, guide_sha256):
     OVERRIDE.rename(state / "restore-isolation-lifecycle-override.conf")
     run("systemctl", "mask", *UNITS)
     persistent_restore_masks()
-    source, desired = prepared_install_source(state, nonce, plan["stage"], "fresh", pwd.getpwnam(ACCOUNT).pw_gid)
+    source, desired = prepared_install_source(state, nonce, plan["stage"], "fresh", pwd.getpwnam(ACCOUNT).pw_gid,
+                                              managed_tls=managed is not None)
     previous = restore_slot_state()
     options = begin_restore_install(source, previous, desired)
     with watch_forwarding():
@@ -1683,7 +1862,7 @@ def verify_restore_install_trial(nonce, host, guide_sha256):
     fresh, _ = reconcile_installed_ovs(plan["generation"], new_root, retained["review_sha256"], (plan["previous_epoch"], retained_epoch))
     require(fresh["generation"] != retained["generation"], "fresh conf.db reused the retained accepted generation")
     restore_install_stage("fresh-ovs-reconciled")
-    start_reconciled_application(state, login, new_config)
+    start_reconciled_application(state, login, new_config, managed=managed)
     secret.unlink()
     report = {
         "before_boot_id": plan["boot"], "after_boot_id": boot, "mixed_pair_survived_reboot": True,
@@ -1695,6 +1874,10 @@ def verify_restore_install_trial(nonce, host, guide_sha256):
     }
     if guided is not None:
         report["operator_guide_restoration"] = guided
+    if managed is not None:
+        from guide_restore import TLS_PROOF
+
+        report["operator_guide_managed_tls"] = {**managed["witness"], "post_restart": TLS_PROOF}
     print(json.dumps(report))
 
 
@@ -1728,8 +1911,10 @@ def main():
     worker.add_argument("--candidate-sha256", required=True)
     reboot = modes.add_parser("verify-reboot", help="verify after a harness-initiated VM reboot")
     reboot.add_argument("--nonce", required=True)
-    for mode in ("prepare-restore-isolation", "verify-restore-isolation"):
-        modes.add_parser(mode).add_argument("--nonce", required=True)
+    isolation = modes.add_parser("prepare-restore-isolation")
+    isolation.add_argument("--nonce", required=True)
+    isolation.add_argument("--operator-guide-tls-sha256", help="execute reviewed managed TLS steps in the Noble amd64 DEB guest")
+    modes.add_parser("verify-restore-isolation").add_argument("--nonce", required=True)
     preparation = modes.add_parser("prepare-restore-install")
     preparation.add_argument("--nonce", required=True)
     preparation.add_argument("--operator-guide-sha256", help="rehearse the exact backup guide in the disposable Ubuntu amd64 DEB trial")
@@ -1761,7 +1946,11 @@ def main():
             require(native == "deb", "the upgrade worker requires a native Deb cell")
             upgrade_worker(args.nonce, arch, args.candidate, args.candidate_sha256)
         elif args.mode == "prepare-restore-isolation":
-            prepare_restore_isolation_trial(args.nonce, arch, host)
+            if args.operator_guide_tls_sha256 is not None:
+                require((host["distribution"], host["release"], native, arch) == ("ubuntu", "24.04", "deb", "amd64") and
+                        re.fullmatch(r"[0-9a-f]{64}", args.operator_guide_tls_sha256),
+                        "managed TLS guide requires the exact Noble amd64 DEB guest")
+            prepare_restore_isolation_trial(args.nonce, arch, host, args.operator_guide_tls_sha256)
         elif args.mode == "verify-restore-isolation":
             verify_restore_isolation_trial(args.nonce, host)
         elif args.mode == "prepare-restore-install":

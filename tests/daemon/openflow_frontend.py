@@ -5,10 +5,117 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
+import struct
 import subprocess
+import uuid
 
 from authentication import run
 from spanning_tree_prepare import reconfigure_draft_fixture, set_unit_option
+
+
+def verify_management_network_observation(call, vsctl, eventually, unit_path, unit, bridge):
+    route = '/management-network'
+    code, initial, _ = call(route)
+    assert code == 200 and initial['state'] == 'unconfigured' and 'interface_ref' not in initial
+    native = vsctl('get', 'Interface', bridge, '_uuid').strip()
+
+    def interface_binding():
+        code, page, _ = call('/interfaces?filter=' + bridge)
+        if code == 503:
+            return None
+        assert code == 200
+        return next((row for row in page['items'] if row['name'] == bridge and row['ovs_uuid'] == native), None)
+
+    binding = eventually(interface_binding)
+    interface, generation = binding['management_id'], binding['instance_generation']
+    assert all(str(uuid.UUID(value)) == value for value in (interface, native, generation))
+    scope = ','.join((interface, native, generation))
+    original = unit_path.read_text()
+    needle = '--database=${MANAGER_DATABASE}'
+    assert original.count(needle) == 1 and '--observe-management-network-interface=' not in original
+    updated = original.replace(needle, needle + ' --observe-management-network-interface=' + scope, 1)
+    reconfigure_draft_fixture(unit_path, unit, updated)
+    try:
+        def observed():
+            # The existing Interface read schedules a scoped sysfs sample.
+            code, link, _ = call('/interfaces/' + interface)
+            if code == 503:
+                return None
+            assert code == 200 and link['ovs_uuid'] == native and link['instance_generation'] == generation
+            status, report, _ = call(route)
+            if status == 503:
+                return None
+            assert status == 200
+            return report if report['linux_association'] == 'observed' else None
+
+        report = eventually(observed)
+        assert report['interface_ref'] == {'kind': 'interface', 'id': interface}
+        assert report['instance_generation'] == generation and report['state'] == 'unbound'
+        assert report['reason'] == 'MANAGEMENT_NETWORK_LINK_INCARNATION_UNPROVEN'
+        assert report['allowed_actions'] == [] and report['source']['freshness'] == 'fresh'
+        assert report['source']['observed_at'] and report['linux_observed_at']
+        assert type(report['valid_for_ms']) is int and 0 < report['valid_for_ms'] <= 6000
+        assert not {'ifindex', 'addresses', 'routes', 'gateway', 'native_uuid'} & report.keys()
+        assert call(route + '?interface=' + interface)[0] in (400, 422)
+    finally:
+        reconfigure_draft_fixture(unit_path, unit, original)
+    return {'configured_interface_verified': True, 'linux_association': 'observed',
+            'management_path': 'unbound', 'active_probe': False}
+
+
+def verify_controller_observation(call, vsctl, eventually, ovs, bridge, bridge_id, generation):
+    route = '/openflow/controllers'
+    bridge_ref = {'kind': 'bridge', 'id': bridge_id}
+
+    def observed_connection(state, role, endpoint_state, target=None):
+        def read():
+            code, page, _ = call(route + '?limit=25')
+            if code == 503:
+                return None
+            assert code == 200, 'controller observation read failed'
+            assert page['instance_generation'] == generation
+            return next((item for item in page['items'] if item['bridge_refs'] == [bridge_ref]
+                         and item['connection_state'] == state and item['reported_role'] == role
+                         and item['endpoint_state'] == endpoint_state and item.get('controller_target') == target), None)
+        return eventually(read)
+
+    # The endpoint listens only on loopback in the disposable OVS test
+    # environment. A standard OpenFlow hello lets OVS publish its initial role.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(1)
+        listener.settimeout(8)
+        target = 'tcp:127.0.0.1:' + str(listener.getsockname()[1])
+        vsctl('set-controller', bridge, target)
+        try:
+            connection, peer = listener.accept()
+            with connection:
+                assert peer[0] == '127.0.0.1'
+                connection.settimeout(5)
+                connection.sendall(struct.pack('!BBHI', 4, 0, 8, 1))
+                active = observed_connection('connected', 'equal', 'reported', target)
+                code, detail, _ = call(route + '/' + active['id'])
+                assert code == 200 and detail['id'] == active['id']
+                assert detail['controller_target'] == target and detail['bridge_refs'] == [bridge_ref]
+                assert detail['ownership'] == active['ownership'] == 'unknown'
+                assert detail['runtime_association'] == active['runtime_association'] == 'endpoint-unverified'
+                assert detail['allowed_actions'] == active['allowed_actions'] == []
+        finally:
+            vsctl('del-controller', bridge)
+
+    local = ovs / (bridge + '.controller-state.mgmt')
+    vsctl('set-controller', bridge, 'punix:' + str(local))
+    try:
+        eventually(local.is_socket)
+        passive = observed_connection('unknown', 'unknown', 'withheld')
+        assert passive['ownership'] == 'unknown' and passive['allowed_actions'] == []
+        assert passive['runtime_association'] == 'endpoint-unverified'
+        assert passive['id'] != active['id'] and 'controller_target' not in passive
+    finally:
+        vsctl('del-controller', bridge)
+    return {'active_reported_role': 'equal', 'passive_connection': 'unknown',
+            'flow_ownership': 'unknown', 'same_instance_generation': True}
 
 
 def verify_openflow_frontend(repo, fixture, node, origin, accounts, call, vsctl, units, ovs, eventually):
@@ -98,6 +205,10 @@ def verify_openflow_frontend(repo, fixture, node, origin, accounts, call, vsctl,
                                 timeout=100)
         assert result.returncode == 0, 'qualified native OpenFlow browser acceptance failed'
         assert vsctl('get', 'Bridge', bridge, '_uuid').strip() == binding['ovs_uuid']
+        controllers = verify_controller_observation(call, vsctl, eventually, ovs, bridge, bridge_id,
+                                                    binding['instance_generation'])
+        management_network = verify_management_network_observation(call, vsctl, eventually, unit_path, units['mgrd'], bridge)
         return {'verified': True, 'backend': 'qualified local OpenFlow 1.3 / HTTPS / Unix IPC',
                 'report': 'test-results/ovs-witness/openflow.xml',
-                'default_source_disabled': True, 'credentials_persisted_in_artifacts': False}
+                'default_source_disabled': True, 'credentials_persisted_in_artifacts': False,
+                'controller_observation': controllers, 'management_network_observation': management_network}

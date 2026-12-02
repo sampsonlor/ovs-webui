@@ -179,7 +179,7 @@
   {/if}
 {/if}
 
-{#each fields.filter(field => field.field === 'native_topology') as field}<TopologyDiff {field} {expert}/>{/each}
+{#each fields.filter(field => field.field === 'native_topology') as field}<TopologyDiff {field} {expert} {locale} />{/each}
 {#if fields.some(field => field.field !== 'native_topology') || fields.length === 0}
 <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users must be able to scroll a wide Diff.) -->
 <div class="table-scroll diff-scroll" tabindex="0" role="region" aria-label={t('Configuration Diff', '配置差异')}>

@@ -590,6 +590,8 @@ type Resource struct {
 	AuthenticationReady bool                       `json:"authentication_ready,omitempty"`
 	ConfigurationReady  bool                       `json:"configuration_ready,omitempty"`
 	HealthChange        HealthChange               `json:"health_change,omitempty"`
+	ValidForMs          int64                      `json:"valid_for_ms,omitempty"`
+	RuntimeAssociation  string                     `json:"runtime_association,omitempty"`
 	RelatedObjectRefs   []ResourceRef              `json:"related_object_refs,omitempty"`
 	ExtraFields         map[string]json.RawMessage `json:"-"`
 }
@@ -609,6 +611,7 @@ type ResourcePage struct {
 	Items              []Resource                 `json:"items"`
 	NextCursor         json.RawMessage            `json:"next_cursor"`
 	Truncated          bool                       `json:"truncated"`
+	ValidForMs         int64                      `json:"valid_for_ms,omitempty"`
 	ExtraFields        map[string]json.RawMessage `json:"-"`
 }
 
@@ -2060,6 +2063,31 @@ type EmptyCommand struct {
 type Reauthentication struct {
 	Password string `json:"password"`
 }
+type ManagementNetworkObservation struct {
+	Id                 Id                         `json:"id"`
+	State              string                     `json:"state"`
+	Sequence           Sequence                   `json:"sequence"`
+	ResourceKind       string                     `json:"resource_kind"`
+	Source             Source                     `json:"source"`
+	AllowedActions     []string                   `json:"allowed_actions"`
+	ValidForMs         int64                      `json:"valid_for_ms"`
+	Reason             string                     `json:"reason"`
+	InstanceGeneration json.RawMessage            `json:"instance_generation"`
+	LinuxAssociation   string                     `json:"linux_association"`
+	LinuxObservedAt    json.RawMessage            `json:"linux_observed_at"`
+	InterfaceRef       ResourceRef                `json:"interface_ref,omitempty"`
+	ExtraFields        map[string]json.RawMessage `json:"-"`
+}
+
+func (v *ManagementNetworkObservation) UnmarshalJSON(data []byte) error {
+	type plain ManagementNetworkObservation
+	return decodeOpen(data, (*plain)(v), &v.ExtraFields)
+}
+func (v ManagementNetworkObservation) MarshalJSON() ([]byte, error) {
+	type plain ManagementNetworkObservation
+	return encodeOpen(plain(v), v.ExtraFields)
+}
+
 type AAACommand struct {
 	RequestId     RequestId                    `json:"request_id"`
 	Servers       []map[string]json.RawMessage `json:"servers"`

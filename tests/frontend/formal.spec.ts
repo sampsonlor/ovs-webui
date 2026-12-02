@@ -1561,6 +1561,18 @@ test('native topology stages immutable creation, compares native images and reco
         () => document.documentElement.scrollWidth <= innerWidth + 1,
       ),
     ).toBe(true);
+    const comparison = diff.getByRole('region', { name: 'Topology original current and yours' });
+    const objectHeader = comparison.getByRole('columnheader', { name: 'Object', exact: true });
+    await expect(objectHeader).toBeVisible();
+    expect((await objectHeader.boundingBox())?.width).toBeGreaterThanOrEqual(144);
+    if (device === 'mobile') {
+      expect(await comparison.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+      await comparison.focus();
+      await expect(comparison).toBeFocused();
+      await page.keyboard.press('ArrowRight');
+      await expect.poll(() => comparison.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+      await comparison.evaluate((el) => { el.scrollLeft = 0; });
+    }
     await screen(page, `topology-${device}-review`);
   }
   await page.setViewportSize({ width: 1280, height: 1000 });

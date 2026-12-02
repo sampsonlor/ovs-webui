@@ -196,6 +196,10 @@ retained managed Web identity, use this command:
 
 Use `--restore-web-session-key` for a legacy session key file.
 Supply `--restore-web-tls-keys` if the Web store retains a managed identity.
+When the installed Web service uses a private CA through `--tls-trust-file`,
+also supply the same owner-readable PEM trust file with
+`--restore-web-trust-file`. Keep verified client HTTPS trust for the original
+identity available independently of the backup and its key rings.
 Use `--restore-manager-secret-keys` when the restored
 Manager store retains encrypted records. The command requires the installed
 schema and a settled native configuration checkpoint. It verifies the two

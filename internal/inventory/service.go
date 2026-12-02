@@ -28,6 +28,7 @@ type view struct {
 	sequence      uint64
 }
 type Service struct {
+	managementNetworkScope         candidate.Binding
 	fdb                            fdbCache
 	lldp                           lldpCache
 	neighbors                      neighborCache
@@ -230,6 +231,15 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 		return nil, apitypes.Fail(503, "INSTANCE_RECONCILIATION_REQUIRED")
 	}
 	allowedConfig := slices.Contains(c.Capabilities, "configuration.read")
+	bindingIndex := v.decision.Bindings
+	var controllers map[string]controllerObservation
+	if op == "listOpenflowControllers" || op == "readController" {
+		var err error
+		bindingIndex, controllers, err = readControllerObservations(ctx, v, fresh, allowedConfig)
+		if err != nil {
+			return nil, err
+		}
+	}
 	qos := op == "listQos" || op == "readQos"
 	telemetry := op == "listTelemetry" || op == "readTelemetry"
 	if (qos || telemetry || slices.Contains([]string{"listTunnels", "readTunnel", "listMirrors", "readMirror"}, op)) && !allowedConfig {
@@ -399,6 +409,9 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 		return mirrorSnapshot.Topology
 	}
 	project := func(b Binding, kind string) (map[string]any, error) {
+		if kind == "controller" {
+			return controllers[b.ManagementID].resource(v, b, observationValidityMS(now, v.observation.Evidence.ObservedAt)), nil
+		}
 		if kind == "telemetry" {
 			item, err := telemetryResource(v, b, fresh, op == "readTelemetry")
 			if err == nil && op == "readTelemetry" {
@@ -572,8 +585,8 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 		return item, nil
 	}
 	if len(path) > 0 {
-		kind := map[string]string{"readPort": "port", "readBridge": "bridge", "readInterface": "interface", "readBond": "bond", "readSpanningTreeObservation": "spanning_tree", "readTunnel": "tunnel", "readMirror": "mirror", "readQos": "qos", "readTelemetry": "telemetry"}[op]
-		for _, b := range v.decision.Bindings {
+		kind := map[string]string{"readPort": "port", "readBridge": "bridge", "readInterface": "interface", "readBond": "bond", "readSpanningTreeObservation": "spanning_tree", "readTunnel": "tunnel", "readMirror": "mirror", "readQos": "qos", "readTelemetry": "telemetry", "readController": "controller"}[op]
+		for _, b := range bindingIndex {
 			for _, id := range path {
 				if b.ManagementID == id && kindFor(b.Table) == tableKind(kind) {
 					item, err := project(b, kind)
@@ -631,7 +644,7 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 		cur = old
 	}
 	items := []map[string]any{}
-	kind := map[string]string{"listPorts": "port", "listBridges": "bridge", "listInterfaces": "interface", "listBonds": "bond", "listSpanningTreeObservations": "spanning_tree", "listTunnels": "tunnel", "listMirrors": "mirror", "listQos": "qos", "listTelemetry": "telemetry"}[op]
+	kind := map[string]string{"listPorts": "port", "listBridges": "bridge", "listInterfaces": "interface", "listBonds": "bond", "listSpanningTreeObservations": "spanning_tree", "listTunnels": "tunnel", "listMirrors": "mirror", "listQos": "qos", "listTelemetry": "telemetry", "listOpenflowControllers": "controller"}[op]
 	ids := []string{}
 	bindings := map[string]Binding{}
 	if op == "readInventorySchema" {
@@ -641,7 +654,7 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 			}
 		}
 	} else {
-		for _, b := range v.decision.Bindings {
+		for _, b := range bindingIndex {
 			if kindFor(b.Table) != tableKind(kind) {
 				continue
 			}
@@ -655,6 +668,9 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 			name := textValue(row.Values["name"])
 			if qos {
 				name = qosProfileAlias(row) + " " + textValue(row.Values["type"]) + " " + b.ManagementID
+			}
+			if kind == "controller" {
+				name = controllers[b.ManagementID].target + " " + b.ManagementID
 			}
 			if !strings.Contains(strings.ToLower(name), strings.ToLower(filter)) {
 				continue
@@ -740,6 +756,9 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 		next = base64.RawURLEncoding.EncodeToString(sealed)
 	}
 	page := map[string]any{"snapshot_id": v.id, "instance_generation": v.decision.Generation, "source": source(v, fresh, "ovsdb"), "availability": availability, "reason": reason, "items": items, "next_cursor": next, "truncated": more, "coverage": coverage(v)}
+	if op == "listOpenflowControllers" {
+		page["valid_for_ms"] = observationValidityMS(now, v.observation.Evidence.ObservedAt)
+	}
 	if op == "listQos" {
 		page["qos_create"] = qosCreateStatus(v, localQoSCreateNames, fresh, c)
 	}
@@ -797,7 +816,7 @@ func base(id, kind, fresh string, v *view) map[string]any {
 	return map[string]any{"id": id, "resource_kind": kind, "state": fresh, "sequence": seq, "source": source(v, fresh, "ovsdb"), "allowed_actions": []string{}}
 }
 func kindFor(t string) string {
-	return map[string]string{"Bridge": "bridge", "Port": "port", "Interface": "interface", "Mirror": "mirror", "QoS": "qos"}[t]
+	return map[string]string{"Bridge": "bridge", "Port": "port", "Interface": "interface", "Mirror": "mirror", "QoS": "qos", "Controller": "controller"}[t]
 }
 func tableKind(k string) string {
 	if k == "spanning_tree" || k == "telemetry" {

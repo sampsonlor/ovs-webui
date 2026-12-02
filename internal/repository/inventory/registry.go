@@ -239,9 +239,10 @@ func (r *Registry) reconcile(ctx context.Context, o domain.Observation, accepted
 				return err
 			}
 			for table, objects := range o.Rows {
-				// Telemetry observations use the Bridge identity. The exporter
-				// rows are provider data and do not carry management IDs.
-				if table == "Open_vSwitch" || table == "Datapath" || table == "sFlow" || table == "NetFlow" || table == "IPFIX" || table == "Flow_Sample_Collector_Set" {
+				// Keep Controller and exporter rows outside the durable
+				// inventory identity registry. Their read views scope them to Bridges.
+				if table == "Open_vSwitch" || table == "Datapath" || table == "Controller" ||
+					table == "sFlow" || table == "NetFlow" || table == "IPFIX" || table == "Flow_Sample_Collector_Set" {
 					continue
 				}
 				for uuid := range objects {

@@ -124,7 +124,7 @@ func TestProductionDefaultsAndContract(t *testing.T) {
 	assertProblem(t, h, call(h, "PATCH", "/api/v1/bridges", "{}", nil), 405, "METHOD_NOT_ALLOWED")
 }
 
-func TestOpenFlowSnapshotReadsResolveScopeInManager(t *testing.T) {
+func TestOpenFlowObservationReadsResolveScopeInManager(t *testing.T) {
 	for _, tc := range []struct {
 		path, operation, pathKey string
 		refs                     []apitypes.Ref
@@ -132,6 +132,7 @@ func TestOpenFlowSnapshotReadsResolveScopeInManager(t *testing.T) {
 		{"/api/v1/openflow/snapshots/" + resource + "?offset=0&page_size=25", "readOpenFlowSnapshot", "snapshot_id", nil},
 		{"/api/v1/openflow/snapshots/" + resource + "?export=true", "readOpenFlowSnapshot", "snapshot_id", nil},
 		{"/api/v1/openflow/bridges/" + resource + "/snapshots?table=7", "observeOpenFlowSnapshot", "bridge_id", []apitypes.Ref{{Kind: "bridge", ID: resource}}},
+		{"/api/v1/openflow/controllers/" + resource, "readController", "controller_id", nil},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			authority := &testAuthority{check: func(capability string, refs []apitypes.Ref) error {

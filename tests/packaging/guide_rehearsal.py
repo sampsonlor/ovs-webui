@@ -17,6 +17,7 @@ ACCOUNT = "ovs-webui-web"
 PACKAGE_GUEST_ROOT = PurePosixPath("/var/lib/ovs-webui-package-ci")
 OPERATOR_GUIDE = "PHASE1_OPERATOR_GUIDE_v0.1.md"
 BACKUP_GUIDE = "MANAGEMENT_BACKUP_v0.1.md"
+TLS_GUIDE = "SECRETSTORE_TLS_v0.1.md"
 GUIDES = (OPERATOR_GUIDE, BACKUP_GUIDE)
 MAX_GUIDE = 128 * 1024
 INITIALIZATION_PHASE = "prior-package-manual-initialization"

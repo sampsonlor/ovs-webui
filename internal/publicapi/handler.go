@@ -235,7 +235,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		refs := []apitypes.Ref{}
 		switch op.ID {
-		case "readRequestReceipt", "readNeighbor", "readLldpNeighbor", "readFdbEntry", "readEndpoint", "readOpenFlowSnapshot":
+		case "readRequestReceipt", "readNeighbor", "readLldpNeighbor", "readFdbEntry", "readEndpoint", "readOpenFlowSnapshot", "readController":
 			// These domains resolve their own resource identities. A retained
 			// OpenFlow snapshot also rechecks its original grant and live Bridge.
 		default:

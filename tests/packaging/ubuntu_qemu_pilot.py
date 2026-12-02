@@ -354,13 +354,15 @@ def package_pair(root, commit, arch, kind):
 
 
 def pilot(pair_root, commit, temp, arch, kind, distribution="ubuntu", *, virtio_serial_ssh=False,
-          readonly_inputs=False, operator_guide_rehearsal=False, operator_guide_fresh_install=False):
+          readonly_inputs=False, operator_guide_rehearsal=False, operator_guide_fresh_install=False,
+          operator_guide_managed_tls=False):
     require(distribution in RELEASES and kind in {"deb", "tar"},
             "unsupported package pilot distribution or format")
     require(not virtio_serial_ssh or (distribution, arch) == ("ubuntu", "arm64"), "serial SSH requires Ubuntu arm64")
     require(not readonly_inputs or virtio_serial_ssh, "read-only inputs require Ubuntu arm64 serial SSH")
     require(not operator_guide_rehearsal or (distribution, arch, kind) == ("ubuntu", "amd64", "deb"),
             "operator guide rehearsal requires the Noble amd64 DEB pilot")
+    require(not operator_guide_managed_tls or operator_guide_rehearsal, "managed TLS requires the guided restore trial")
     require(not operator_guide_fresh_install or (distribution, arch, kind) == ("ubuntu", "amd64", "deb"),
             "fresh candidate guide rehearsal requires the Noble amd64 DEB pilot")
     pair = package_pair(pair_root.resolve(strict=True), commit, arch, kind)
@@ -393,6 +395,8 @@ def pilot(pair_root, commit, temp, arch, kind, distribution="ubuntu", *, virtio_
             lifecycle.extend(("--verify-restore-isolation", "--verify-restore-install"))
         if operator_guide_rehearsal:
             lifecycle.append("--operator-guide-rehearsal")
+        if operator_guide_managed_tls:
+            lifecycle.append("--operator-guide-managed-tls")
         report = json.loads(command([*args, *lifecycle], work, timeout=2280 if (distribution, kind) == ("ubuntu", "deb") else 1800, env=env))
         require(report[f"{distribution}_ovs_debs_sha256"] == manifest_sha, "QEMU OVS provenance differs")
         require(report.get("ssh_transport") == ("qemu-virtio-serial" if virtio_serial_ssh else None),
@@ -408,6 +412,7 @@ def pilot(pair_root, commit, temp, arch, kind, distribution="ubuntu", *, virtio_
         require(report["lifecycle"]["format"] == kind, "QEMU package format differs")
         require(("operator_guide_preparation" in report) == operator_guide_rehearsal, "QEMU guide evidence differs")
         require(("operator_guide_restoration" in report) == operator_guide_rehearsal, "QEMU guided restoration evidence differs")
+        require(("operator_guide_managed_tls" in report) == operator_guide_managed_tls, "QEMU managed TLS evidence differs")
         for slot, metadata in pair.items():
             observed = report["lifecycle"][slot]
             require(all(observed[key] == metadata[key] for key in ("version", "commit", "sha256")),
@@ -446,6 +451,7 @@ def main():
     parser.add_argument("--virtio-serial-ssh", action="store_true")
     parser.add_argument("--readonly-inputs", action="store_true")
     parser.add_argument("--operator-guide-rehearsal", action="store_true")
+    parser.add_argument("--operator-guide-managed-tls", action="store_true")
     parser.add_argument("--operator-guide-fresh-install", action="store_true")
     args = parser.parse_args()
     host = platform.freedesktop_os_release() if sys.platform == "linux" else {}
@@ -457,7 +463,8 @@ def main():
     print(json.dumps(pilot(args.pair, args.candidate, temp, args.arch, args.format, args.distribution,
                            virtio_serial_ssh=args.virtio_serial_ssh, readonly_inputs=args.readonly_inputs,
                            operator_guide_rehearsal=args.operator_guide_rehearsal,
-                           operator_guide_fresh_install=args.operator_guide_fresh_install), indent=2))
+                           operator_guide_fresh_install=args.operator_guide_fresh_install,
+                           operator_guide_managed_tls=args.operator_guide_managed_tls), indent=2))
 
 
 if __name__ == "__main__":

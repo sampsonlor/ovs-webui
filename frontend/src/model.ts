@@ -38,13 +38,21 @@ import {
 import { accelerationKind } from './acceleration.ts';
 import { ovsLifecycleEvidencePath, ovsLifecycleRoute } from './ovs-lifecycle.ts';
 import { isOpenFlowRoute, openFlowBridgePage, openFlowLocation, openFlowSnapshotPath, validOpenFlowPage } from './openflow.ts';
+import { openFlowControllerCursor, openFlowControllerPath, openFlowControllersRoute } from './openflow-controllers.ts';
 import { API, APIError } from './api.ts';
 import type { Pending } from './api';
 import { has } from './policy.ts';
+import {
+  canReadPortFavorites, currentFavoritePortPage, isPortFavorite, verifiedFavoritePort,
+  type PortFavorite, type PortFavoriteVerification,
+} from './port-favorites.ts';
 import { interfaceListPath, readInterfaceQuery } from './interface-query.ts';
+import { backupRestoreRoute, canReadBackupRestore } from './backup-restore.ts';
 import type { InterfaceScope } from './interface-query';
 import { telemetryMessage } from './telemetry.ts';
+import { jobListLocation, jobListPath, jobsRoute } from './jobs-page.ts';
 import { capabilitiesRoute, isManagementHealthRoute } from './management-observation.ts';
+import { checkedManagementNetwork, managementNetworkRoute, type ManagementNetworkView } from './management-network.ts';
 import {
   aaaCapability,
   aaaRoute,
@@ -87,6 +95,7 @@ import {
 } from './checkpoint-restore.ts';
 import {
   canObserveDiagnostics,
+  canCancelInterfaceCounter,
   canSampleInterfaceCounters,
   diagnosticResultID,
   diagnosticResultRoute,
@@ -195,6 +204,7 @@ export type Model = {
   vlanTransferPorts: Load<PortsPage>;
   security: Load<SecurityPage>;
   aaa: Load<LocalAAAStatus>;
+  managementNetwork: Load<ManagementNetworkView>;
   aboutContract: Load<ContractInfo>;
   aboutRuntime: Load<Runtime>;
   search: Load<SearchPage>;
@@ -204,7 +214,8 @@ export type Model = {
   switchingVlans: Load<VlanPortPage>;
 };
 function route(value: string) {
-  const [path, query = ''] = value.split('?', 2);
+  const [path, ...queryParts] = value.split('?');
+  const query = queryParts.join('?');
   return { path: existingPage(path), query: query ? `?${query}` : '' };
 }
 function existingPage(path: string) {
@@ -250,6 +261,7 @@ function initial(path: string): Model {
     vlanTransferPorts: empty(),
     security: empty(),
     aaa: empty(),
+    managementNetwork: empty(),
     aboutContract: empty(),
     aboutRuntime: empty(),
     search: empty(),
@@ -409,6 +421,7 @@ export class Controller {
       vlanTransferPorts: empty(),
       security: empty(),
       aaa: empty(),
+      managementNetwork: empty(),
       aboutContract: empty(),
       aboutRuntime: empty(),
       search: empty(),
@@ -528,6 +541,13 @@ export class Controller {
       if (path === aaaRoute) {
         tasks.push(read<LocalAAAStatus>('/aaa', aaaCapability).then((load) => {
           changes.aaa = checkedRead(load, checkedLocalAAA);
+        }));
+      }
+      if (path === managementNetworkRoute && !query) {
+        const required = has(session, 'state.read') ? 'inventory.read' : 'state.read';
+        const started = performance.now();
+        tasks.push(read<ManagementNetworkView>('/management-network', required).then((load) => {
+          changes.managementNetwork = checkedRead({ ...load, received: started }, checkedManagementNetwork);
         }));
       }
       if (path === aboutRoute) {
@@ -658,6 +678,10 @@ export class Controller {
             changes.vlanTransferPorts = ports;
           }));
         }
+      } else if (path === openFlowControllersRoute) {
+        const cursor = openFlowControllerCursor(query);
+        capability = has(session, 'state.read') ? 'inventory.read' : 'state.read';
+        if (cursor !== null) resourceURL = openFlowControllerPath(cursor);
       } else if (isOpenFlowRoute(path)) {
         const location = openFlowLocation(query);
         capability = has(session, 'state.read') ? 'inventory.read' : 'state.read';
@@ -680,6 +704,11 @@ export class Controller {
         tasks.push(read<OVSLifecycleEvidence>(ovsLifecycleEvidencePath, required).then((evidence) => {
           changes.ovsLifecycle = evidence;
         }));
+      } else if (path === backupRestoreRoute) {
+        if (canReadBackupRestore(session)) {
+          resourceURL = '/inventory';
+          capability = 'inventory.read';
+        }
       } else if (isManagementHealthRoute(path)) {
         resourceURL = '/health';
         capability = 'state.read';
@@ -766,6 +795,10 @@ export class Controller {
         capability = has(session, 'state.read')
           ? 'capabilities.read'
           : 'state.read';
+      } else if (path === jobsRoute) {
+        const location = jobListLocation(query);
+        if (location) resourceURL = jobListPath(location);
+        capability = 'jobs.read';
       } else if (parts[0] === 'operations') {
         resourceURL =
           `/${parts.slice(1).join('/')}` + (parts.length === 2 ? query : '');
@@ -931,10 +964,13 @@ export class Controller {
         resourceURL = '/transactions';
         capability = 'configuration.read';
       } else if (path === '/overview') resourceURL = '/runtime';
+      // The server reports remaining Controller evidence life when it reads the snapshot.
+      // Counting from our GET start includes transport and processing time.
+      const resourceReadStarted = performance.now();
       if (resourceURL)
         tasks.push(
           read<RecordValue>(resourceURL, capability).then(async (resource) => {
-            changes.resource = resource;
+            changes.resource = path === openFlowControllersRoute ? { ...resource, received: resourceReadStarted } : resource;
             if (
               parts[0] !== 'operations' ||
               parts[1] !== 'jobs' ||
@@ -1022,6 +1058,7 @@ export class Controller {
           vlanTransferPorts: empty(),
           security: empty(),
           aaa: empty(),
+          managementNetwork: empty(),
           aboutContract: empty(),
           aboutRuntime: empty(),
           search: empty(),
@@ -1040,6 +1077,40 @@ export class Controller {
     }
   }
   private portCursor = '';
+  private readingPortFavorite = false;
+  async verifyFavoritePort(favorite: PortFavorite): Promise<PortFavoriteVerification> {
+    const { session, query } = this.state;
+    const context = this.context;
+    const routeGeneration = this.routeGeneration;
+    const cursor = this.portCursor;
+    const active = () => {
+      const current = this.state;
+      const page = currentFavoritePortPage(current.ports, performance.now());
+      return context === this.context && routeGeneration === this.routeGeneration && cursor === this.portCursor &&
+        current.path === '/ports' && current.query === query && current.sessionReady &&
+        canReadPortFavorites(current.session) && current.session?.principal_id === session?.principal_id &&
+        current.session?.csrf_token === session?.csrf_token &&
+        current.session?.request_epochs.management === session?.request_epochs.management &&
+        (!page || page.instance_generation === favorite.generation);
+    };
+    if (!isPortFavorite(favorite) || !active()) return 'changed';
+    if (this.readingPortFavorite) return 'busy';
+    this.readingPortFavorite = true;
+    try {
+      const port = await this.api.read<unknown>(`/ports/${favorite.id}`);
+      if (!active()) return 'changed';
+      return verifiedFavoritePort(port, favorite) ? 'verified' : 'unavailable';
+    } catch (error) {
+      if (!active()) return 'changed';
+      if (error instanceof APIError && (error.status === 401 || error.status === 403)) {
+        void this.refresh();
+        return 'withheld';
+      }
+      return error instanceof APIError && error.status === 404 ? 'missing' : 'unavailable';
+    } finally {
+      this.readingPortFavorite = false;
+    }
+  }
   interfacePage(
     filter = this.state.interfaceFilter,
     limit = this.state.interfaceLimit,
@@ -1297,6 +1368,32 @@ export class Controller {
               this.state.session,
             )
           : null,
+    );
+  }
+  cancelInterfaceCounter(id: string, stillDesktop: () => boolean) {
+    const reviewed = this.state.resource.value;
+    const session = this.state.session;
+    const routeGeneration = this.routeGeneration;
+    const jobPath = `/operations/jobs/${id}`;
+    const approved = () => {
+      const current = this.state;
+      const job = current.resource.value;
+      return stillDesktop() && current.sessionReady && routeGeneration === this.routeGeneration &&
+        current.path === jobPath && current.resource.status === 'ready' &&
+        current.session?.principal_id === session?.principal_id &&
+        current.session?.request_epochs.management === session?.request_epochs.management &&
+        current.session?.csrf_token === session?.csrf_token &&
+        job?.id === id && job.sequence === reviewed?.sequence &&
+        canCancelInterfaceCounter(job, current.session);
+    };
+    if (!reviewed || !approved()) return;
+    return this.mutate(
+      () => this.api.cancelInterfaceCounter(reviewed, approved),
+      () => {
+        if (routeGeneration === this.routeGeneration && this.state.path === jobPath)
+          this.update({ resource: empty() });
+        return null;
+      },
     );
   }
   cancelCapture(id: string) {

@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mkdirSync, readFileSync } from 'node:fs';
+import type { Port, PortsPage } from '../../clients/typescript/public-v1.generated';
 
 const fixturePath = process.env.OVS_FRONTEND_FIXTURE;
 if (!fixturePath) throw new Error('Requires actual isolated Go/OVS services.');
@@ -35,6 +36,12 @@ test('approved administration views preserve account permissions, locale and dep
   await expect(page.getByRole('rowheader', { name: 'Administrator', exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'About & Support', exact: true }).click();
   await expect(page.getByText('Contract endpoint version', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Administrator and API guide', exact: true }))
+    .toHaveAttribute('href', /\/PHASE1_OPERATOR_GUIDE_v0\.1\.md$/);
+  await expect(page.getByRole('link', { name: 'Support matrix and release checks', exact: true }))
+    .toHaveAttribute('href', /\/PHASE1_RELEASE_GATE_v0\.1\.md$/);
+  await expect(page.getByRole('link', { name: 'Project license status', exact: true }))
+    .toHaveAttribute('href', /\/README\.md#license$/);
   await page.getByRole('link', { name: 'System Settings', exact: true }).click();
   await page.getByLabel('Color theme', { exact: true }).selectOption('dark');
   await page.getByLabel('View depth', { exact: true }).selectOption('expert');
@@ -143,4 +150,40 @@ test('approved VLAN view reads paginated Ports and keeps exact filtering scoped 
   await expect(page.getByText('No explicit VLAN matches on this page.', { exact: true })).toBeVisible();
   const indexed = page.getByRole('link', { name: 'Search VLAN entries across inventory', exact: true });
   expect(new URL(await indexed.getAttribute('href') ?? '', fixture.origin).searchParams.get('kind')).toBe('vlan');
+});
+
+test('favorite Ports open only the exact current native identity', async ({ page }) => {
+  const inventoryRead = page.waitForResponse((reply) =>
+    reply.request().method() === 'GET' && reply.ok() &&
+    new URL(reply.url()).pathname === '/api/v1/ports');
+  expect((await page.goto(fixture.origin + '/'))?.status()).toBe(200);
+  await signIn(page, 'browser-page-reader');
+  const inventory: PortsPage = await (await inventoryRead).json();
+  const pinned = inventory.items[0];
+  expect(inventory.source.freshness).toBe('fresh');
+  expect(pinned?.management_id).toBeTruthy();
+  expect(pinned.instance_generation).toBe(inventory.instance_generation);
+  await expect(page.getByRole('heading', { name: 'Ports', exact: true })).toBeVisible();
+
+  const portURL = '/ports/' + pinned.management_id;
+  const row = page.getByRole('row').filter({
+    has: page.locator('a[href="' + portURL + '"]'),
+  });
+  await row.getByRole('button', { name: 'Favorite ' + pinned.name, exact: true }).click();
+  const panel = page.getByRole('region', { name: 'Favorite Ports', exact: true });
+  await expect(panel).toContainText('On this inventory page');
+  await page.reload();
+  await expect(panel).toContainText(pinned.name);
+
+  const proof = page.waitForResponse((reply) =>
+    reply.request().method() === 'GET' && reply.ok() &&
+    new URL(reply.url()).pathname === '/api/v1' + portURL);
+  await panel.getByRole('button', {
+    name: 'Verify and open favorite Port ' + pinned.name, exact: true,
+  }).click();
+  const port: Port = await (await proof).json();
+  expect(port.management_id).toBe(pinned.management_id);
+  expect(port.instance_generation).toBe(pinned.instance_generation);
+  await expect(page).toHaveURL(fixture.origin + portURL);
+  await expect(page.getByRole('heading', { name: pinned.name, exact: true })).toBeVisible();
 });
