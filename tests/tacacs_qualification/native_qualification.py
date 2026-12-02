@@ -25,6 +25,7 @@ PROTOTYPES = {
     "pap.go": ("tacacspreview", "865866277b6af87c9bf856525d2a2d9fa8d0c65b0596120d23d44443d109f80c"),
     "trust.go": ("tacacstrustpreview", "7cf1245db8a9c6d4957172a58c0b3ec149ae2ba331193d8a8a9625651c6a9107"),
 }
+CONFIG_REJECTED = "pinned tac_plus-ng TLS configuration rejected"
 CASE_RESULTS = {
     "pass": "pap-pass",
     "fail": "pap-fail",
@@ -111,7 +112,7 @@ def build_pinned_daemon(source):
                            if any(marker in line for marker in ("error:", "Error ", "No rule to make target", "No such file"))]
             for line in diagnostics[-8:]:
                 print("TACACS build: " + re.sub(r"[^ -~]", "?", line), file=sys.stderr)
-            raise RuntimeError("pinned upstream serial compilation failed")
+            raise ValueError("pinned upstream serial compilation failed")
 
 
 def build(work, archive):
@@ -164,7 +165,7 @@ id = tac_plus-ng {{
     tls cert-file = "{directory / 'server.pem'}"
     tls key-file = "{directory / 'server.key'}"
     tls ca-file = "{directory / 'client-ca.pem'}"
-    tls crldir = "{directory / 'revocation-markers'}"
+    tls crl-dir = "{directory / 'revocation-markers'}"
     tls accept expired = no
     tls auto-detect = no
     tls psk = no
@@ -211,6 +212,19 @@ def mark_fixture_client(fixture):
     os.close(fd)
 
 
+def validate_fixture_config(daemon, config):
+    # The vendor parser can echo the configuration around an error. Keep
+    # that output private and propagate only a line number for this file.
+    with tempfile.TemporaryFile() as transcript:
+        result = subprocess.run([daemon, "-P", config], timeout=10, stdin=subprocess.DEVNULL,
+                                stdout=transcript, stderr=subprocess.STDOUT)
+        if result.returncode:
+            transcript.seek(max(0, transcript.tell() - 4096))
+            diagnostic = re.search(re.escape(os.fsencode(config)) + rb":([1-9][0-9]{0,2}): ", transcript.read())
+            suffix = f" at line {int(diagnostic[1])}" if diagnostic else ""
+            raise ValueError(CONFIG_REJECTED + suffix)
+
+
 def dispatch_fixture(daemon, client, work, outer):
     assert_namespace(outer)
     require(work.resolve() == work and stat.S_IMODE(work.stat().st_mode) == 0o700 and work.stat().st_uid == os.getuid() and
@@ -224,7 +238,7 @@ def dispatch_fixture(daemon, client, work, outer):
     descriptor = os.open(config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w") as file:
         file.write(render_config(fixture, password))
-    quiet([daemon, "-P", config], timeout=10, stage="pinned tac_plus-ng TLS configuration rejected")
+    validate_fixture_config(daemon, config)
     with subprocess.Popen([daemon, config], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                           stderr=subprocess.DEVNULL) as server:
         try:
@@ -315,13 +329,15 @@ def approved_worker_failure(stderr):
     match = re.fullmatch(rb"TACACS_LAB_FAILED: (.*?)\n", stderr)
     safe = {"managed interop requires the isolated hosted namespace", "namespace is not private or already has a listener",
             "unexpected private fixture paths", "ephemeral certificate provisioning failed",
-            "pinned tac_plus-ng TLS configuration rejected", "exact TLS loopback listener did not become ready",
+            CONFIG_REJECTED, "exact TLS loopback listener did not become ready",
             "timeout fixture did not accept exactly one connection", "unexpected extra listener on completion",
             "invalid fixture revocation marker identity", "fixture marker control did not authenticate"}
     safe.update(f"{prefix}{name}" for name in CASE_RESULTS
                 for prefix in ("unexpected verified TACACS+ result for ", "fixture client failed: "))
     message = match[1].decode("ascii", errors="replace") if match else ""
-    return message if message in safe else "private TACACS+ worker failed"
+    if message in safe or re.fullmatch(re.escape(CONFIG_REJECTED) + r" at line [1-9][0-9]{0,2}", message):
+        return message
+    return "private TACACS+ worker failed"
 
 
 def main():

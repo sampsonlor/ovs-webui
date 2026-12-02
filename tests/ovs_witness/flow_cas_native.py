@@ -122,17 +122,18 @@ def exercise(f, cases, mode):
     refuse(f, params_for(drop, expected_present=False))
     assert observed_result(drop, snapshot(f, identity)) == "pre-image-observed"
     cases.append("stale_table_revision_and_wrong_pre_image_refused")
-    for i in range(5):
-        wrong_identity = params_for(drop)
-        wrong_identity[i] = WRONG_UUID if i < 4 else "0000000000000001"
-        refuse(f, wrong_identity, expected="FLOW_SOURCE_UNAVAILABLE")
-    for i in range(8, 12):
-        wrong_epoch = params_for(drop)
-        wrong_epoch[i] = str(int(wrong_epoch[i]) + 1)
-        refuse(f, wrong_epoch)
-    wrong_epoch_encoding = params_for(drop)
-    wrong_epoch_encoding[12] = "0" + wrong_epoch_encoding[12]
-    refuse(f, wrong_epoch_encoding, expected="INVALID_LAB_FLOW_CAS_ARGUMENT")
+    for field in EXACT_IDENTITIES:
+        replacement = "0000000000000001" if field == "datapath_id" else WRONG_UUID
+        wrong_identity = {**drop, field: replacement}
+        refuse(f, params_for(wrong_identity), expected="FLOW_SOURCE_UNAVAILABLE")
+    for field in EPOCHS:
+        wrong_epoch = {**drop, field: str(int(drop[field]) + 1)}
+        refuse(f, params_for(wrong_epoch))
+    connection = drop["connection_context"]
+    wrong_connection = {**connection, "epoch": str(int(connection["epoch"]) + 1)}
+    refuse(f, params_for({**drop, "connection_context": wrong_connection}))
+    wrong_encoding = {**drop, "tables_version": "0" + drop["tables_version"]}
+    refuse(f, params_for(wrong_encoding), expected="INVALID_LAB_FLOW_CAS_ARGUMENT")
     assert observed_result(drop, snapshot(f, identity)) == "pre-image-observed"
     cases.append("single_identity_or_epoch_change_refused_at_current_table_revision")
     cas(f, drop)
