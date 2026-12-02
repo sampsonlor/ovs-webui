@@ -262,7 +262,10 @@ def qualification(f, mode, cases):
 
     def denied(ids, nonce=None, reason="FLOW_SOURCE_UNAVAILABLE"):
         reply = f.control(COMMAND, [*ids, nonce if nonce is not None else secrets.token_hex(32)])
-        assert reply["error"] == reason and reply["result"] is None
+        # The pinned OVS unixctl server terminates every nonempty error with LF.
+        assert reply["error"] == reason + "\n" and reply["result"] is None, (
+            f"Expected unixctl error {reason}, received {reply['error']!r}"
+        )
 
     f.seed("198.51.100.43", COOKIE, "drop")
     f.unchanged(lambda: observed("empty", None), cases, "exact_empty_with_nearby_drop")
