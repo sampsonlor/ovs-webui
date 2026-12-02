@@ -31,6 +31,15 @@ It uses a fresh local GnuPG keyring containing the expected primary signers.
 The result has scope `reviewed-assets-only`. Runtime libraries and SELinux
 policy behavior still require qualification with the exact image.
 
+The automated stock VM and native RPM pilot use the frozen architecture-specific
+`CHECKSUM` and `CHECKSUM.asc` files in `fixtures/alma9-stock/`. AlmaLinux signed
+both on 2026-12-01 after publishing the original 20261116 cloud build. The signed
+rows list the same checked-in QCOW2 names and SHA-256 digests. The fixture
+verifies the exact manifest and signature bytes, the original AlmaLinux 9
+signer, and the downloaded QCOW2 digest before boot. The standalone verifier
+above and historical VM reports retain support for the original 2026-11-16
+signature. [x86_64 source](https://repo.almalinux.org/almalinux/9/cloud/x86_64/images/) · [aarch64 source](https://repo.almalinux.org/almalinux/9/cloud/aarch64/images/)
+
 ## Qualify a disposable guest
 
 1. Use the verified cloud image and the existing private QEMU overlay and

@@ -30,6 +30,18 @@ REPORT_FORMAT = "ovs-webui.alma-stock-preflight.v2"
 KEY_NAME = "RPM-GPG-KEY-AlmaLinux-9"
 KEY_MEMBER = f"etc/pki/rpm-gpg/{KEY_NAME}"
 KEY_SHA256 = "387a8be6b70ecff4949d28778bf8abd06231654283b6e9515afc9305a1391458"  # gitleaks:allow SHA-256 of the public AlmaLinux signing key.
+CLOUD_SIGNATURE_DATE = "2026-12-01"
+CLOUD_FIXTURES = Path(__file__).resolve().parent / "fixtures" / "alma9-stock"
+CLOUD_METADATA_SHA256 = {
+    "amd64": {
+        "CHECKSUM": "1aec634ed6e2c2d81678e09a4a9a5f769d411a203c2e012f5daaecf9171a837e",
+        "CHECKSUM.asc": "811b538364cf4c551bf58e93328cbe6466ad86e5c40f27e8dc6e9727f0f7d23d",
+    },
+    "arm64": {
+        "CHECKSUM": "9413cee80e38513d80b974940829c6371a6baebb104d3d94802cc70c3cff968f",
+        "CHECKSUM.asc": "5f764f25405bdd441a25eaf48e8e667d223f78b48c598014e519cfc214b08f49",
+    },
+}
 PROBE_RPM_SHA256 = {
     "amd64": "a5d61553ed99ab9beb20b7007f32e7e64f4f242694c7d5a02a427007adb4b566",
     "arm64": "5604df8a86bbc35f815d45430226d3570f1667e2b602c2014bf9d2a4b3b335a2",
@@ -112,19 +124,27 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def stage_cloud_metadata(work, arch):
+    fixture = CLOUD_FIXTURES / assets.NATIVE_ARCH[arch]
+    for name, expected in CLOUD_METADATA_SHA256[arch].items():
+        payload = assets.read_asset(fixture / name, assets.MAX_METADATA)
+        require(hashlib.sha256(payload).hexdigest() == expected, "reviewed Alma cloud metadata bytes differ")
+        (work / name).write_bytes(payload)
+    return work / "CHECKSUM", work / "CHECKSUM.asc"
+
+
 def prepare_base(work, arch):
     native = assets.NATIVE_ARCH[arch]
     image_base = f"{ALMA_REPO}/9/cloud/{native}/images"
     keys = work / "gnupg"
     keys.mkdir(mode=0o700)
-    key, checksum, signature = (work / name for name in (KEY_NAME, "CHECKSUM", "CHECKSUM.asc"))
+    key = work / KEY_NAME
+    checksum, signature = stage_cloud_metadata(work, arch)
     fetch(f"{ALMA_REPO}/{KEY_NAME}", key, assets.MAX_METADATA)
     assets.verify_key(assets.gpg(keys, "--with-colons", "--show-keys", str(key)), assets.ALMA_KEY)
     assets.gpg(keys, "--import", str(key))
-    fetch(f"{image_base}/CHECKSUM", checksum, assets.MAX_METADATA)
-    fetch(f"{image_base}/CHECKSUM.asc", signature, assets.MAX_METADATA)
     assets.verify_signature_status(assets.gpg(keys, "--status-fd", "1", "--verify", str(signature), str(checksum)),
-                                   assets.ALMA_KEY, assets.SIGNATURE_DATE)
+                                   assets.ALMA_KEY, CLOUD_SIGNATURE_DATE)
     assets.verify_cloud_metadata(checksum.read_text(encoding="ascii"), arch)
     name = assets.image_name(arch)
     qcow = work / name
@@ -152,7 +172,7 @@ def prepare_base(work, arch):
     signed_path.write_bytes(signed)
     assets.verify_signature_status(assets.gpg(keys, "--status-fd", "1", "--verify", str(sig_path), str(signed_path)), pin.signer)
     return ({"filename": name, "sha256": assets.IMAGE_SHA256[arch], "signer": assets.ALMA_KEY,
-             "signature_date": assets.SIGNATURE_DATE, "raw_sha256": digest(raw)},
+             "signature_date": CLOUD_SIGNATURE_DATE, "raw_sha256": digest(raw)},
             probe, {"filename": pin.filename, "sha256": pin.sha256, "signer": pin.signer})
 
 
@@ -419,8 +439,9 @@ def validate_report(report, arch, commit):
             "stock preflight report scope or revision differs")
     image = report["image"]
     require(set(image) == {"filename", "sha256", "signer", "signature_date", "raw_sha256"} and
-            (image["filename"], image["sha256"], image["signer"], image["signature_date"]) ==
-            (assets.image_name(arch), assets.IMAGE_SHA256[arch], assets.ALMA_KEY, assets.SIGNATURE_DATE) and
+            (image["filename"], image["sha256"], image["signer"]) ==
+            (assets.image_name(arch), assets.IMAGE_SHA256[arch], assets.ALMA_KEY) and
+            image["signature_date"] in (assets.SIGNATURE_DATE, CLOUD_SIGNATURE_DATE) and
             vm.HASH.fullmatch(image["raw_sha256"]), "stock image report provenance differs")
     require(report["probe_rpm"] == {"filename": f"almalinux-gpg-keys-9.9-1.el9.{assets.NATIVE_ARCH[arch]}.rpm",
                                    "sha256": PROBE_RPM_SHA256[arch], "signer": assets.ALMA_KEY}, "stock RPM probe provenance differs")

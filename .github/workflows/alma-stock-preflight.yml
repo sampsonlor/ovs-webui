@@ -28,6 +28,7 @@ on:
       - tests/packaging/test_alma9_stock_preflight.py
       - tests/packaging/test_alma9_stock_rpmdb.py
       - tests/packaging/alma9_asset_verify.py
+      - tests/packaging/fixtures/alma9-stock/**
       - tests/packaging/qemu_lifecycle.py
       - tests/packaging/guest_os_release.py
       - tests/packaging/ubuntu_qemu_pilot.py
