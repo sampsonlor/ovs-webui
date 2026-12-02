@@ -117,11 +117,13 @@ def build_pinned_daemon(source):
 
 def build(work, archive):
     source = extract_reviewed_source(small_file(archive, 8 << 20), work)
+    runtime_lib = work / "runtime-lib"
+    runtime_lib.mkdir(mode=0o700)
     for tool in ("perl", "make", "cc", "pkg-config", "go"):
         require(shutil.which(tool), "hosted build dependencies unavailable")
     quiet(["pkg-config", "--exists", "openssl", "libpcre2-8"], timeout=10, stage="required TLS or PCRE2 headers unavailable")
     quiet(["pkg-config", "--atleast-version=3.0", "openssl"], timeout=10, stage="requires OpenSSL 3.x")
-    quiet(["perl", "configure", "--with-cc=cc", "--without-doc", "--without-pam", "--without-curl",
+    quiet(["perl", "configure", "--with-cc=cc", f"--libarchdir={runtime_lib}", "--without-doc", "--without-pam", "--without-curl",
            "--without-ldap", "--without-sctp", "tac_plus-ng"], cwd=source, timeout=45, stage="pinned upstream configure failed")
     configs = list((source / "build").glob("Makefile.inc.*"))
     require(len(configs) == 1 and b"WITH_SSL=1\n" in small_file(configs[0], 64 << 10),
@@ -130,6 +132,10 @@ def build(work, archive):
     executables = list((source / "build").glob("*/tac_plus-ng/tac_plus-ng"))
     require(len(executables) == 1 and executables[0].is_file() and not executables[0].is_symlink(), "unexpected upstream binary layout")
     daemon = executables[0]
+    # Link-time MAVIS lives under the build tree. Stage only the reviewed
+    # library in the private runpath instead of installing it on the host.
+    library = daemon.parent.parent / "mavis" / "libmavis.so"
+    (runtime_lib / library.name).write_bytes(small_file(library, 16 << 20))
     cdir = work / "client-source"
     cdir.mkdir(mode=0o700)
     for name in ("client.go", "client_test.go"):
@@ -213,22 +219,23 @@ def mark_fixture_client(fixture):
 
 
 def validate_fixture_config(daemon, config):
-    # The vendor parser can echo the configuration around an error. Keep
-    # that output private and propagate only a line number for this file.
+    # Enable diagnostics without a terminal. The parser can echo the
+    # configuration around an error, so keep the transcript private.
     with tempfile.TemporaryFile() as transcript:
-        result = subprocess.run([daemon, "-P", config], timeout=10, stdin=subprocess.DEVNULL,
+        result = subprocess.run([daemon, "-D", "-P", config], timeout=10, stdin=subprocess.DEVNULL,
                                 stdout=transcript, stderr=subprocess.STDOUT)
         if result.returncode:
             transcript.seek(max(0, transcript.tell() - 4096))
             diagnostic = re.search(re.escape(os.fsencode(config)) + rb":([1-9][0-9]{0,2}): ", transcript.read())
-            suffix = f" at line {int(diagnostic[1])}" if diagnostic else ""
-            raise ValueError(CONFIG_REJECTED + suffix)
+            location = f" at line {int(diagnostic[1])}" if diagnostic else ""
+            raise ValueError(f"{CONFIG_REJECTED}{location} (exit {result.returncode})")
 
 
 def dispatch_fixture(daemon, client, work, outer):
     assert_namespace(outer)
     require(work.resolve() == work and stat.S_IMODE(work.stat().st_mode) == 0o700 and work.stat().st_uid == os.getuid() and
             daemon.is_relative_to(work) and client == work / "client", "unexpected private fixture paths")
+    quiet([daemon, "-v"], timeout=10, stage="pinned tac_plus-ng runtime startup failed")
     fixture = work / "native-private"
     fixture.mkdir(mode=0o700)
     (fixture / "revocation-markers").mkdir(mode=0o700)
@@ -319,6 +326,7 @@ exec /usr/bin/setpriv --reuid "$2" --regid "$3" --clear-groups --no-new-privs \
         require(cases == CASE_RESULTS, "private worker evidence differs")
         return {"source_commit": SOURCE_COMMIT, "source_sha256": SOURCE_SHA256,
                 "daemon_sha256": digest(small_file(daemon, 32 << 20)),
+                "mavis_sha256": digest(small_file(work / "runtime-lib" / "libmavis.so", 16 << 20)),
                 "prototype_sha256": {name: info[1] for name, info in PROTOTYPES.items()}, "arch": platform.machine(),
                 "tls": "1.3", "address_boundary": "private-loopback", "cases": cases,
                 "server_side_client_crl": "signed-client-revocation-not-qualified"}
@@ -329,13 +337,14 @@ def approved_worker_failure(stderr):
     match = re.fullmatch(rb"TACACS_LAB_FAILED: (.*?)\n", stderr)
     safe = {"managed interop requires the isolated hosted namespace", "namespace is not private or already has a listener",
             "unexpected private fixture paths", "ephemeral certificate provisioning failed",
-            CONFIG_REJECTED, "exact TLS loopback listener did not become ready",
+            "pinned tac_plus-ng runtime startup failed", "exact TLS loopback listener did not become ready",
             "timeout fixture did not accept exactly one connection", "unexpected extra listener on completion",
             "invalid fixture revocation marker identity", "fixture marker control did not authenticate"}
     safe.update(f"{prefix}{name}" for name in CASE_RESULTS
                 for prefix in ("unexpected verified TACACS+ result for ", "fixture client failed: "))
     message = match[1].decode("ascii", errors="replace") if match else ""
-    if message in safe or re.fullmatch(re.escape(CONFIG_REJECTED) + r" at line [1-9][0-9]{0,2}", message):
+    if message in safe or re.fullmatch(re.escape(CONFIG_REJECTED) +
+                                       r"(?: at line [1-9][0-9]{0,2})? \(exit -?[1-9][0-9]{0,2}\)", message):
         return message
     return "private TACACS+ worker failed"
 
