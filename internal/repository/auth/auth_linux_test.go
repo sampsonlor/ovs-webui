@@ -419,11 +419,38 @@ func TestForgedIdentityModeAndUnsupportedObjectAuthority(t *testing.T) {
 	}
 	_, err := r.CheckAuth(testContext, admin.Grant, authn.Check{Capability: "state.read", Resources: []apitypes.Ref{{Kind: "interface", ID: repository.NewID()}}})
 	wantCode(t, err, "OBJECT_AUTHORITY_UNAVAILABLE")
-	_, err = r.ReadAuth(testContext, admin.Grant, authn.Query{Method: "GET", URI: "/api/v1/aaa"})
-	wantCode(t, err, "DOMAIN_SERVICE_UNAVAILABLE")
 	if !r.store.Status().Writable {
 		t.Fatal("rejected request damaged DB")
 	}
+}
+
+func TestLocalAAAReadHasManagerAuthorityAndKeepsWritesPending(t *testing.T) {
+	r, _ := fixture(t)
+	admin := login(t, r, "admin", true)
+	query := authn.Query{Method: "GET", URI: "/api/v1/aaa"}
+	reply, err := r.ReadAuth(testContext, admin.Grant, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var view map[string]any
+	if err := json.Unmarshal(reply.Body, &view); err != nil {
+		t.Fatal(err)
+	}
+	chain, _ := view["active_chain"].([]any)
+	actions, _ := view["allowed_actions"].([]any)
+	if reply.Status != 200 || reply.ETag != "" || len(view) != 12 || len(chain) != 1 || chain[0] != "local" ||
+		actions == nil || len(actions) != 0 || view["state"] != "local-only" || view["local_administrator"] != "present" ||
+		view["tacacs_status"] != "unavailable" || view["tacacs_reason"] != "AUTH_PROVIDER_UNAVAILABLE" ||
+		view["fallback_mode"] != "manual-local-sign-in" || view["provider_test"] != "not-supported" {
+		t.Fatal("unexpected Local AAA admission evidence")
+	}
+	createUser(t, r, admin, "network-aaa-reader", roleID(t, r, admin, "NetworkAdmin"))
+	network := login(t, r, "network-aaa-reader", false)
+	_, err = r.ReadAuth(testContext, network.Grant, query)
+	wantCode(t, err, "CAPABILITY_DENIED")
+	_, err = r.ExecuteAuth(testContext, admin.Grant, request(t, r, "PATCH", "/aaa",
+		map[string]any{"servers": []any{}, "local_fallback": true}, "reviewed-revision"))
+	wantCode(t, err, "DOMAIN_SERVICE_UNAVAILABLE")
 }
 func TestCursorIsBoundToPrincipalPolicyAndScope(t *testing.T) {
 	r, _ := fixture(t)

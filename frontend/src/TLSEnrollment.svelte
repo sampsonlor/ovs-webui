@@ -4,6 +4,7 @@
   import { securityURL, tlsRoute } from './administration';
   import { APIError } from './api';
   import Link from './Link.svelte';
+  import TLSLifecycle from './TLSLifecycle.svelte';
   import { controller, type Model } from './model';
   import { label, type Locale } from './preferences';
   import { tokenElevationRemaining } from './token-actions';
@@ -202,3 +203,5 @@
     <Link href={securityURL('certificates', resultID)}>{t('Review certificate record', '审阅证书记录')}</Link>
   {/if}
 </section>
+
+<TLSLifecycle {model} {locale} {page} {elevated} />

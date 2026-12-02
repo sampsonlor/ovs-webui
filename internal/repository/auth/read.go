@@ -74,6 +74,8 @@ func (r *Repository) ReadAuth(ctx context.Context, credential string, input auth
 		switch op.ID {
 		case "readSession":
 			value = c // Private claims; webd adds its CSRF and workspace epoch.
+		case "readAAA":
+			value, err = r.localAAAStatus(ctx, tx)
 		case "readRuntimeAcceleration":
 			value, err = r.readAcceleration(ctx, c)
 		case "readVLANConfigurationExport":

@@ -10,6 +10,7 @@ import type {
   Login,
   LinkLACPDiagnosticCommand,
   LinkLACPDiagnosticResult,
+  LocalAAAStatus,
   ManagementDebugCommand,
   ManagementServiceRestartCommand,
   Interface,
@@ -45,8 +46,11 @@ import type { InterfaceScope } from './interface-query';
 import { telemetryMessage } from './telemetry.ts';
 import { capabilitiesRoute, isManagementHealthRoute } from './management-observation.ts';
 import {
+  aaaCapability,
+  aaaRoute,
   aboutRoute,
   checkedContract,
+  checkedLocalAAA,
   checkedRuntime,
   checkedSecurityPage,
   securityCapability,
@@ -190,6 +194,7 @@ export type Model = {
   openFlowSnapshot: Load<OpenFlowReadPage>;
   vlanTransferPorts: Load<PortsPage>;
   security: Load<SecurityPage>;
+  aaa: Load<LocalAAAStatus>;
   aboutContract: Load<ContractInfo>;
   aboutRuntime: Load<Runtime>;
   search: Load<SearchPage>;
@@ -244,6 +249,7 @@ function initial(path: string): Model {
     openFlowSnapshot: empty(),
     vlanTransferPorts: empty(),
     security: empty(),
+    aaa: empty(),
     aboutContract: empty(),
     aboutRuntime: empty(),
     search: empty(),
@@ -402,6 +408,7 @@ export class Controller {
       openFlowSnapshot: empty(),
       vlanTransferPorts: empty(),
       security: empty(),
+      aaa: empty(),
       aboutContract: empty(),
       aboutRuntime: empty(),
       search: empty(),
@@ -517,6 +524,11 @@ export class Controller {
             changes.security = checkedRead(load, (value) => checkedSecurityPage(access, value));
           }),
         );
+      }
+      if (path === aaaRoute) {
+        tasks.push(read<LocalAAAStatus>('/aaa', aaaCapability).then((load) => {
+          changes.aaa = checkedRead(load, checkedLocalAAA);
+        }));
       }
       if (path === aboutRoute) {
         tasks.push(
@@ -1009,6 +1021,7 @@ export class Controller {
           openFlowSnapshot: empty(),
           vlanTransferPorts: empty(),
           security: empty(),
+          aaa: empty(),
           aboutContract: empty(),
           aboutRuntime: empty(),
           search: empty(),

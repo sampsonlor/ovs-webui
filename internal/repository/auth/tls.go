@@ -280,12 +280,14 @@ func (r *Repository) certificate(ctx context.Context, q querier, id string) (map
 		actions = append(actions, "confirmCertificate")
 	}
 	var deadline any
+	var activationJob *apitypes.Ref
 	s, err := tlsState(ctx, q)
 	if err != nil {
 		return nil, err
 	}
 	if s.TrialID == id {
 		deadline = time.Unix(s.DeadlineWall, 0).UTC()
+		activationJob = &apitypes.Ref{Kind: "job", ID: s.JobID}
 	}
-	return map[string]any{"id": id, "revision": revision, "state": state, "sequence": strconv.FormatInt(sequence, 10), "resource_kind": "certificate", "source": map[string]any{"provider_id": "local-tls", "authority": "mgrd", "observed_at": nil, "freshness": "fresh", "confidence": "proven"}, "allowed_actions": actions, "fingerprint": d.Fingerprint, "hostname": d.Hostname, "not_before": d.NotBefore, "not_after": d.NotAfter, "private_key_configured": true, "confirmation_deadline": deadline}, nil
+	return map[string]any{"id": id, "revision": revision, "state": state, "sequence": strconv.FormatInt(sequence, 10), "resource_kind": "certificate", "source": map[string]any{"provider_id": "local-tls", "authority": "mgrd", "observed_at": nil, "freshness": "fresh", "confidence": "proven"}, "allowed_actions": actions, "fingerprint": d.Fingerprint, "hostname": d.Hostname, "not_before": d.NotBefore, "not_after": d.NotAfter, "private_key_configured": true, "confirmation_deadline": deadline, "tls_activation_job_ref": activationJob}, nil
 }

@@ -1674,6 +1674,26 @@ test('topology drift requires a fresh review and preserves the external change',
       vsctl('get', 'Port', port.name, 'other_config:synthetic-topology-drift'),
     ).toBe('external');
     await screen(page, 'topology-drift-restage');
+
+    const workspace = page.waitForResponse(
+      (reply) =>
+        reply.request().method() === 'GET' && reply.ok() &&
+        new URL(reply.url()).pathname === '/api/v1/workspace',
+    );
+    const deepLink = await page.goto(fixture.origin + '/changes/drift');
+    expect(deepLink?.status()).toBe(200);
+    const { candidate } = await (await workspace).json();
+    expect(candidate.state).toBe('reconciliation-required');
+    expect(candidate.conflict_snapshot_id).toMatch(/^[0-9a-f-]{36}$/);
+    await expect(page.getByRole('heading', { name: 'Drift & Conflicts' })).toBeVisible();
+    const conflicts = page.getByRole('region', { name: 'Candidate conflicts' });
+    await expect(conflicts.getByRole('status')).toHaveText('Candidate reconciliation required.');
+    await expect(conflicts.getByText(candidate.conflict_snapshot_id, { exact: true })).toBeVisible();
+    await expect(conflicts.getByRole('list', { name: 'Comparison checks' })).toBeVisible();
+    await expect(conflicts.getByRole('button')).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Profile drift' })).toContainText(
+      'Independent Profile drift evidence is unavailable on this service.',
+    );
   } finally {
     await clean(context);
     vsctl(

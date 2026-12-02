@@ -266,25 +266,26 @@ def main():
             db = 'sql:' + str(nss)
             run('certutil', '-N', '--empty-password', '-d', db)
             run('certutil', '-A', '-t', 'C,,', '-n', 'isolated TLS fixture CA', '-i', str(ca), '-d', db)
-            inputs = {'origin': origin, 'username': username, 'password': browser_password,
+            inputs = {'origin': origin, 'username': username, 'password': browser_password, 'active_certificate': cert_id,
                       'chain': str(fixture / 'browser-enrollment.crt'), 'key': str(fixture / 'browser-enrollment.key'),
                       'trusted_home': str(trusted), 'untrusted_home': str(untrusted)}
             env = {key: os.environ[key] for key in ('PATH', 'PLAYWRIGHT_BROWSERS_PATH') if key in os.environ}
             env['HOME'] = str(browser)
             try:
                 attempt = subprocess.run([str(browser_node), str(repo / 'tests/daemon/tls_enrollment_browser.mjs')],
-                                         cwd=repo, env=env, text=True, input=json.dumps(inputs), capture_output=True, timeout=80)
+                                         cwd=repo, env=env, text=True, input=json.dumps(inputs), capture_output=True, timeout=105)
             except subprocess.TimeoutExpired:
                 raise AssertionError('trusted Chromium TLS fixture timed out') from None
             if attempt.returncode:
                 stage = attempt.stderr.strip().split('=')[-1]
                 names = {'untrusted-profile', 'trusted-profile', 'sign-in', 'reauthentication',
-                         'enrollment', 'evidence', 'review'}
+                         'enrollment', 'evidence', 'review', 'activate', 'fresh-confirmation', 'terminal-evidence'}
                 raise AssertionError('trusted Chromium TLS fixture failed: ' + (stage if stage in names else 'runner'))
             enrolled = json.loads(attempt.stdout)['certificate_id']
-            assert certificate(enrolled, cookie)['state'] == 'validated'
-            assert fingerprint() == confirmed_fingerprint
-            checks.append('default browser trust rejects the empty NSS profile and allows validated candidate enrollment with the fixture CA')
+            actual = certificate(enrolled, cookie)
+            assert actual['state'] == 'active' and fingerprint() == actual['fingerprint'] != confirmed_fingerprint
+            confirmed_fingerprint = actual['fingerprint']
+            checks.append('trusted Chromium enrolls without switching, activates exact TLS trial and confirms after reconnect using the fixture CA')
 
         _, (code, imported, _) = command('/certificates', {'certificate_pem': second_cert, 'private_key_pem': second_key}, cookie, session)
         assert code == 202

@@ -159,6 +159,17 @@ func (a *Authentication) withTLSEnrollment(ctx context.Context, body json.RawMes
 	return json.Marshal(page)
 }
 
+func certificateConnectionEvidence(body json.RawMessage, id, served string) (json.RawMessage, error) {
+	var row map[string]json.RawMessage
+	if json.Unmarshal(body, &row) != nil || row == nil {
+		return nil, apitypes.Fail(503, "TLS_METADATA_INVALID")
+	}
+	// Evidence belongs to this read on the actual webd connection. A later
+	// confirmation must independently prove its own handshake in the manager.
+	row["tls_served_on_connection"], _ = json.Marshal(served != "" && id == served)
+	return json.Marshal(row)
+}
+
 func (m *ManagedTLS) Execute(ctx context.Context, s publicapi.Subject, q publicapi.Query, c requests.Command) (apitypes.Result, error) {
 	var result apitypes.Result
 	input := tlscontrol.Command{Method: c.Method, URI: c.URI, Epoch: c.Epoch, RequestID: c.ID, Precondition: c.Precondition}
@@ -191,8 +202,7 @@ func (m *ManagedTLS) Execute(ctx context.Context, s publicapi.Subject, q publica
 	result, err := m.manager.ExecuteTLS(ctx, s.Credential, input)
 	if err != nil {
 		problem := authError(err)
-		if refusal, ok := problem.(*apitypes.Problem); ok && q.Operation.ID == "confirmCertificate" &&
-			refusal.Status == 409 && refusal.Code == "TLS_FRESH_CONNECTION_REQUIRED" {
+		if refusal, ok := problem.(*apitypes.Problem); ok && tlsAdmissionRefusal(q.Operation.ID, refusal) {
 			// TLS IPC carries the status and code. This exact manager refusal
 			// occurs after replay lookup and before a confirmation can mutate.
 			definitive := *refusal
@@ -205,4 +215,20 @@ func (m *ManagedTLS) Execute(ctx context.Context, s publicapi.Subject, q publica
 	// nonterminal Job and deadline accurately expose pending/rollback recovery.
 	_ = m.Sync(ctx)
 	return result, nil
+}
+
+// These codes come from the Manager after original receipt lookup and
+// before a certificate mutation. Lost and post-admission errors stay unknown.
+func tlsAdmissionRefusal(op string, p *apitypes.Problem) bool {
+	if op != "activateCertificate" && op != "confirmCertificate" {
+		return false
+	}
+	if p.Status == 412 && p.Code == "PRECONDITION_FAILED" {
+		return true
+	}
+	if op == "confirmCertificate" {
+		return p.Status == 409 && p.Code == "TLS_FRESH_CONNECTION_REQUIRED"
+	}
+	return p.Status == 409 && (p.Code == "TLS_ACTIVATION_CONFLICT" || p.Code == "MANAGEMENT_RESTART_IN_PROGRESS") ||
+		p.Status == 422 && p.Code == "TLS_CANDIDATE_EXPIRED"
 }

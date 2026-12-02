@@ -1,0 +1,56 @@
+import { expect, test, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import type { LocalAAAStatus } from '../../clients/typescript/public-v1.generated';
+
+const fixturePath = process.env.OVS_FRONTEND_FIXTURE;
+if (!fixturePath) throw new Error('Requires the isolated native Go/OVS frontend fixture.');
+const fixture: { origin: string; accounts: Record<string, string> } =
+  JSON.parse(readFileSync(fixturePath, 'utf8'));
+const route = '/admin/access/aaa';
+const endpoint = '/api/v1/aaa';
+
+test.use({ screenshot: 'off', trace: 'off', video: 'off' });
+
+async function localSignIn(page: Page, account: string) {
+  try {
+    await page.getByLabel('Username', { exact: true }).fill(account);
+    await page.getByLabel('Password', { exact: true }).fill(fixture.accounts[account]);
+    const response = page.waitForResponse((reply) =>
+      reply.request().method() === 'POST' && new URL(reply.url()).pathname === '/api/v1/sessions');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    expect((await response).status()).toBe(201);
+  } catch {
+    throw new Error('Fixture Local sign-in failed.');
+  }
+}
+
+test('opens the formal AAA route with real Manager Local admission evidence', async ({ page }) => {
+  expect((await page.goto(fixture.origin + route))?.status()).toBe(200);
+  const read = page.waitForResponse((reply) =>
+    reply.request().method() === 'GET' && new URL(reply.url()).pathname === endpoint);
+  await localSignIn(page, 'browser-page-admin');
+  const response = await read;
+  expect(response.status()).toBe(200);
+  const status: LocalAAAStatus = await response.json();
+  expect(status.active_chain).toEqual(['local']);
+  expect(status.allowed_actions).toEqual([]);
+  expect(status.local_administrator).toBe('present');
+  expect(status.tacacs_reason).toBe('AUTH_PROVIDER_UNAVAILABLE');
+  await expect(page.getByRole('heading', { name: 'Authentication chain', exact: true })).toBeVisible();
+  await expect(page.getByText('Choose Local explicitly on the sign-in page.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'AAA', exact: true })).toHaveAttribute('href', route);
+});
+
+test('Reader opens the formal link without acquiring AAA read authority', async ({ page }) => {
+  let policyRead = false;
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === endpoint) policyRead = true;
+  });
+  expect((await page.goto(fixture.origin + route))?.status()).toBe(200);
+  await localSignIn(page, 'browser-page-reader');
+  await expect(page.getByText('You do not have permission to read AAA policy.', { exact: true })).toBeVisible();
+  expect(policyRead).toBe(false);
+  await expect(page.getByRole('link', { name: 'AAA', exact: true })).toHaveCount(0);
+  const denied = await page.request.get(fixture.origin + endpoint);
+  expect(denied.status()).toBe(403);
+});

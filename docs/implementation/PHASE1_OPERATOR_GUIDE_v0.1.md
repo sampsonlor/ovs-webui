@@ -83,6 +83,11 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
   local break-glass administrator. The login contract contains a TACACS+
   provider value. The current authentication service returns
   `503 AUTH_PROVIDER_UNAVAILABLE` for that provider.
+  Open **Administration → AAA** with the `access.aaa.manage` capability to
+  read the active Local-only chain, Local administrator record status and
+  explicit Local sign-in path. Verify emergency access by signing in through
+  a separate browser session. The policy page observes the protected account
+  record. It does not run a credential test or automatically fall back.
   In the desktop Users & Roles page, reauthenticate and review the exact
   account before making administrative changes. Review the current role
   assignments and the proposed set before saving. A password reset keeps the
