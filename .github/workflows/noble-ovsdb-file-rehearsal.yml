@@ -6,12 +6,14 @@ on:
     paths:
       - .github/workflows/noble-ovsdb-file-rehearsal.yml
       - tests/packaging/NOBLE_OVSDB_REHEARSAL.md
+      - tests/packaging/noble_apt_candidate.py
       - tests/packaging/noble_ovs_boot_rehearsal.py
       - tests/packaging/noble_ovs_conversion_rehearsal.py
       - tests/packaging/noble_ovs_daemon_rehearsal.py
       - tests/packaging/noble_ovs_transition_inputs.py
       - tests/packaging/qemu_lifecycle.py
       - tests/packaging/qemu_readonly_inputs.py
+      - tests/packaging/test_noble_apt_candidate.py
       - tests/packaging/test_noble_ovs_boot_rehearsal.py
       - tests/packaging/test_noble_ovs_conversion_rehearsal.py
       - tests/packaging/test_noble_ovs_daemon_rehearsal.py
@@ -59,7 +61,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$FIXTURE_REVISION"
           PYTHONPATH=tests/packaging python3 -B -m unittest \
             test_noble_ovs_transition_inputs test_noble_ovs_conversion_rehearsal \
-            test_noble_ovs_daemon_rehearsal test_noble_ovs_boot_rehearsal
+            test_noble_ovs_daemon_rehearsal test_noble_ovs_boot_rehearsal test_noble_apt_candidate
       - name: Prepare QEMU tools on the disposable runner
         shell: bash
         env:
@@ -157,7 +159,16 @@ jobs:
             and all(.[]; .Action != "skip" and .Action != "fail")' "$report/package-preflight.json" >/dev/null
           python3 -B tests/packaging/noble_ovs_boot_rehearsal.py run --arch "$FIXTURE_ARCH" \
             --inputs "$work/signed" --libraries "$work/libraries" --manifest-sha256 "$input_sha" \
-            > "$report/two-boot-rollback.json"
+            --candidate-apt-preflight > "$report/two-boot-rollback.json"
+          jq -e --arg arch "$FIXTURE_ARCH" --arg daemon_sha "$input_sha" '
+            . as $boot
+            | .candidate_apt_setup
+            | select(.scope == "isolated-noble-candidate-apt-setup-plan" and .simulated_only
+              and .architecture == $arch and .daemon_manifest_sha256 == $daemon_sha
+              and .input_media_sha256 == $boot.input_media_sha256 and .boot_id == $boot.boot_ids.before
+              and .dpkg_status_sha256 == .dpkg_status_after_sha256
+              and (.actions | length) == 14 and (.inputs | length) == 7)
+          ' "$report/two-boot-rollback.json" > "$report/candidate-apt-setup.json"
           jq -e --arg input_sha "$input_sha" --arg arch "$FIXTURE_ARCH" '
             .scope == "isolated-noble-ovs-two-boot-rollback" and
             .input_manifest_sha256 == $input_sha and .architecture == $arch and

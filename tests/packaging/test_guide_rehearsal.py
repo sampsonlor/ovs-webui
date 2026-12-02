@@ -149,3 +149,69 @@ class GuideRehearsalTest(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "incomplete or noncanonical"):
                 rehearsal.accept_evidence(phase, sha256, PACKAGE, changed)
+
+    def test_fresh_inventory_requires_exact_native_generation_and_parent_relationships(self):
+        def identity(number):
+            return f"00000000-0000-4000-8000-{number:012d}"
+
+        root, generation = identity(8), identity(9)
+        source = {"provider_id": "ovsdb", "freshness": "fresh"}
+        inventory = {"instance_generation": generation, "reconciliation_state": "confirmed", "availability": "complete",
+                     "source": source, "continuity_evidence": {"root_uuid": root}}
+        bridge_ref, port_ref, iface_ref = ({"kind": kind, "id": identity(number)} for number, kind in
+                                          ((1, "bridge"), (2, "port"), (3, "interface")))
+        rows = {
+            "Bridge": {"name": "ci-pkg", "ovs_uuid": identity(4), "management_id": bridge_ref["id"], "port_refs": [port_ref]},
+            "Port": {"name": "ci-pkg-in", "ovs_uuid": identity(5), "management_id": port_ref["id"],
+                     "bridge_ref": bridge_ref, "interface_refs": [iface_ref]},
+            "Interface": {"name": "ci-pkg-in", "ovs_uuid": identity(6), "management_id": iface_ref["id"], "port_ref": port_ref},
+        }
+        native = {table: {row["name"]: row["ovs_uuid"]} for table, row in rows.items()}
+        pages = {table: {"items": [{**row, "instance_generation": generation, "source": source}],
+                         "instance_generation": generation, "next_cursor": None, "truncated": False}
+                 for table, row in rows.items()}
+        self.assertEqual(rehearsal.verify_fresh_inventory(inventory, pages, native, root)["ovsdb_root"], root)
+        for replacement, reason in (
+            ({"instance_generation": identity(10)}, "incomplete"),
+            ({"items": [{**pages["Port"]["items"][0], "ovs_uuid": identity(10)}]}, "identity"),
+            ({"items": [{**pages["Port"]["items"][0], "interface_refs": []}]}, "relationships"),
+        ):
+            changed = {**pages, "Port": {**pages["Port"], **replacement}}
+            with self.assertRaisesRegex(RuntimeError, reason):
+                rehearsal.verify_fresh_inventory(inventory, changed, native, root)
+
+    def test_fresh_trial_uploads_only_candidate_and_operator_guide_and_requires_candidate_phase(self):
+        args = SimpleNamespace(
+            operator_guide_fresh_install=True, distribution="ubuntu", release="24.04", arch="amd64", format="deb",
+            virtio_serial_ssh=False, readonly_inputs=False, verify_restore_isolation=False, verify_restore_install=False,
+            verify_post_upgrade_recovery=False, guest_python="python3", offline_ovs_debs=Path("ovs.json"),
+            offline_ovs_debs_sha256="5" * 64, candidate_sha256=PACKAGE["sha256"],
+        )
+        digests = launcher.reviewed_guide_digests(args)
+        self.assertEqual(digests, {rehearsal.OPERATOR_GUIDE: hashlib.sha256(OPERATOR).hexdigest()})
+        host = {"distribution": "ubuntu", "release": "24.04", "arch": "amd64", "kernel": "fixture-kernel"}
+        before = {**host, "machine_id": "fixture-machine", "boot_id": "fixture-boot"}
+        initialized = rehearsal.initialize_from_guide(
+            OPERATOR, PACKAGE, b"password", lambda *_args, **_options: SimpleNamespace(returncode=0), lambda _phase: None,
+            phase=rehearsal.FRESH_INITIALIZATION_PHASE,
+        )
+        report = {
+            "host": host, "format": "deb", "boot_id": "fixture-boot", "candidate": PACKAGE, "candidate_initialization": initialized,
+            "package_absent_before_install": True, "tls_verified": True, "healthz": 200, "readyz": 200, "runtime": 200,
+            "local_login": 201, "current_session": 200, "ovs_version": "ovs-vswitchd (Open vSwitch) 3.3.0",
+            "ovs_config_sha256": "6" * 64, "forwarding_samples": 3,
+            "current_inventory": {"source": "ovsdb", "freshness": "fresh", "bridges": 1, "ports": 3, "interfaces": 3,
+                                  "instance_generation": PAIR["id"], "ovsdb_root": STAGE["id"]},
+        }
+        with patch.object(launcher, "guest") as guest, patch.object(launcher, "upload") as upload:
+            guest.return_value = SimpleNamespace(stdout=json.dumps(report).encode(), returncode=0)
+            result = launcher.fresh_candidate_trial(Path("work"), 15500, args, "5" * 32, before, None, digests)
+            self.assertEqual(result, report)
+            targets = [call.args[4] for call in upload.call_args_list]
+            self.assertIn(launcher.GUEST_ROOT + "/artifacts/candidate.deb", targets)
+            self.assertFalse(any("/artifacts/prior." in name or rehearsal.BACKUP_GUIDE in name for name in targets))
+            self.assertEqual(guest.call_args.kwargs["action"], "candidate-fresh-install")
+            initialized["phase"] = rehearsal.INITIALIZATION_PHASE
+            guest.return_value.stdout = json.dumps(report).encode()
+            with self.assertRaisesRegex(RuntimeError, "candidate-package-fresh-initialization"):
+                launcher.fresh_candidate_trial(Path("work"), 15500, args, "5" * 32, before, None, digests)

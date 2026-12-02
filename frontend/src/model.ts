@@ -482,10 +482,11 @@ export class Controller {
       };
       const workspace = await read<Workspace>('/workspace', 'workspace.read');
       const candidate = workspace.value?.candidate;
-      let validationID = workspace.value?.latest_validation?.id;
       let transactionID = workspace.value?.latest_transaction?.id;
       const parts = path.split('/').filter(Boolean);
-      if (parts[1] === 'validations') validationID = parts[2];
+      const validationView = parts[0] === 'changes' && parts[1] === 'validations';
+      const workspaceDiff = validationView && !parts[2];
+      const validationID = validationView && parts[2] ? parts[2] : workspace.value?.latest_validation?.id;
       if (parts[1] === 'transactions') transactionID = parts[2];
       const tasks: Promise<void>[] = [];
       const changes: Partial<Model> = { workspace };
@@ -586,7 +587,7 @@ export class Controller {
           );
         }
       }
-      if (validationID && has(session, 'configuration.validate'))
+      if (validationID && (validationView || has(session, 'configuration.validate')))
         tasks.push(
           read<Validation>(
             `/validations/${validationID}`,
@@ -595,7 +596,7 @@ export class Controller {
             changes.validation = validation;
           }),
         );
-      else changes.validation = empty();
+      else changes.validation = workspaceDiff ? { ...workspace, value: null } : empty();
       if (transactionID)
         tasks.push(
           read<Transaction>(

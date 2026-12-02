@@ -314,7 +314,7 @@ class LifecyclePreflightMarkers(unittest.TestCase):
                 patch.object(lifecycle, "run") as service, patch.object(Path, "exists", return_value=False):
             stderr = io.StringIO()
             with redirect_stderr(stderr), self.assertRaisesRegex(RuntimeError, "wrong installed release binary"):
-                lifecycle.install_prior("deb", package)
+                lifecycle.install_clean("deb", package)
             self.assertEqual(stderr.getvalue().splitlines(), [
                 "package fixture stage: prior-install-started", "package fixture stage: prior-installed-files-verified",
             ])
@@ -323,7 +323,7 @@ class LifecyclePreflightMarkers(unittest.TestCase):
             service.side_effect = [SimpleNamespace(returncode=2), SimpleNamespace(returncode=3), SimpleNamespace(stdout=b"enabled")]
             stderr = io.StringIO()
             with redirect_stderr(stderr), self.assertRaisesRegex(RuntimeError, "package started or enabled application services"):
-                lifecycle.install_prior("deb", package)
+                lifecycle.install_clean("deb", package)
             self.assertEqual(stderr.getvalue().splitlines(), [
                 "package fixture stage: prior-install-started", "package fixture stage: prior-installed-files-verified",
                 "package fixture stage: prior-installed-versions-verified", "package fixture stage: prior-application-state-absent",

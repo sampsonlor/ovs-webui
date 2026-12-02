@@ -247,6 +247,12 @@ def approved_package(path):
     return path
 
 
+def ovs_rows(table, columns):
+    value = json.loads(output("ovs-vsctl", "--timeout=5", f"--db=unix:{OVS_RUN}/db.sock",
+                              "--format=json", f"--columns={columns}", "list", table))
+    return [dict(zip(value["headings"], row)) for row in value["data"]]
+
+
 def ovs_config():
     tables = {
         "Open_vSwitch": "_uuid,bridges,external_ids,other_config",
@@ -256,10 +262,7 @@ def ovs_config():
     }
     results = {}
     for table, columns in tables.items():
-        value = json.loads(output("ovs-vsctl", "--timeout=5", f"--db=unix:{OVS_RUN}/db.sock",
-                                  "--format=json", f"--columns={columns}", "list", table))
-        rows = [dict(zip(value["headings"], row)) for row in value["data"]]
-        results[table] = sorted(rows, key=lambda row: json.dumps(row["_uuid"]))
+        results[table] = sorted(ovs_rows(table, columns), key=lambda row: json.dumps(row["_uuid"]))
     require(len(results["Bridge"]) == 1 and results["Bridge"][0]["name"] == "ci-pkg" and
             results["Bridge"][0]["datapath_type"] == "dummy", "OVS fixture must contain only the dedicated dummy bridge")
     interfaces = {row["name"]: row for row in results["Interface"]}
@@ -592,13 +595,13 @@ def reviewed_guide(name, sha256):
     return raw
 
 
-def configure_application(guide_sha256, prior):
+def configure_application(guide_sha256, package, *, guide_phase=None, progress=exercise_stage):
     import pwd
 
     run("useradd", "--system", "--user-group", "--no-create-home", "--home-dir", "/nonexistent",
         "--shell", "/usr/sbin/nologin", ACCOUNT)
     account = pwd.getpwnam(ACCOUNT)
-    exercise_stage("prior-app-account-ready")
+    progress("prior-app-account-ready")
     (CONFIG / "tls").mkdir(parents=True, mode=0o750)
     for directory in (CONFIG, CONFIG / "tls"):
         directory.chmod(0o750)
@@ -609,7 +612,7 @@ def configure_application(guide_sha256, prior):
     os.chown(key, 0, account.pw_gid)
     key.chmod(0o640)
     cert.chmod(0o644)
-    exercise_stage("prior-app-tls-created")
+    progress("prior-app-tls-created")
     runtime = CONFIG / "runtime.env"
     runtime.write_text(f"WEBD_UID={account.pw_uid}\nWEBD_GID={account.pw_gid}\nMANAGER_SOCKET={IPC}\n"
                        f"MANAGER_DATABASE={DATABASES}/manager/manager.db\nWEB_DATABASE={DATABASES}/web/web.db\n"
@@ -620,7 +623,7 @@ def configure_application(guide_sha256, prior):
     start = next(line for line in mgr_unit.splitlines() if line.startswith("ExecStart="))
     OVERRIDE.write_text(f"[Service]\nExecStart=\n{start} --ovsdb-socket={OVS_RUN}/db.sock --ovsdb-file={OVS_DB}\n")
     run("systemctl", "daemon-reload")
-    exercise_stage("prior-app-unit-configured")
+    progress("prior-app-unit-configured")
     manager, web = DATABASES / "manager", DATABASES / "web"
     manager.mkdir(parents=True, mode=0o700)
     web.mkdir(mode=0o700)
@@ -631,9 +634,10 @@ def configure_application(guide_sha256, prior):
     if guide_sha256 is not None:
         from guide_rehearsal import INITIALIZATION_PHASE, OPERATOR_GUIDE, accept_evidence, initialize_from_guide
 
+        phase = guide_phase or INITIALIZATION_PHASE
         raw = reviewed_guide(OPERATOR_GUIDE, guide_sha256)
-        witness = initialize_from_guide(raw, prior, password_input, run, exercise_stage)
-        accept_evidence(INITIALIZATION_PHASE, guide_sha256, prior, witness)
+        witness = initialize_from_guide(raw, package, password_input, run, progress, phase=phase)
+        accept_evidence(phase, guide_sha256, package, witness)
     else:
         mgrd = "/usr/libexec/ovs-mgrd"
         webd = ("runuser", "-u", ACCOUNT, "--", "/usr/libexec/ovs-webd")
@@ -642,13 +646,13 @@ def configure_application(guide_sha256, prior):
                 (webd, web / "web.db", "--init-session-key", "prior-app-web-data-initialized")):
             run(*cli, "--init-database", "--database", database)
             run(*cli, keys, "--database", database)
-            exercise_stage(milestone)
+            progress(milestone)
         bootstrap_started = time.monotonic()
         run(mgrd, "--bootstrap-admin", "admin", "--database", manager / "manager.db", input_data=password_input)
         print(f"package fixture bootstrap elapsed ms: {int((time.monotonic() - bootstrap_started) * 1000)}", file=sys.stderr, flush=True)
-        exercise_stage("prior-app-admin-initialized")
+        progress("prior-app-admin-initialized")
     run("systemctl", "enable", "--now", *UNITS)
-    exercise_stage("prior-app-services-started")
+    progress("prior-app-services-started")
     return password, witness
 
 
@@ -847,17 +851,85 @@ def require_clean_application(state):
                 "application unit or override already present")
 
 
-def install_prior(kind, prior):
-    exercise_stage("prior-install-started")
-    package_change(kind, "install", prior, progress=exercise_stage)
-    installed_package(prior, progress=exercise_stage)
+def install_clean(kind, package, *, progress=exercise_stage):
+    progress("prior-install-started")
+    package_change(kind, "install", package, progress=progress)
+    installed_package(package, progress=progress)
     require(not CONFIG.exists() and not DATABASES.exists(), "package created mutable app state")
     require(run("getent", "passwd", ACCOUNT, check=False).returncode != 0, "package created application account")
-    exercise_stage("prior-application-state-absent")
+    progress("prior-application-state-absent")
     require(all(run("systemctl", "is-active", unit, check=False).returncode != 0 and
                 run("systemctl", "is-enabled", unit, check=False).stdout.strip() == b"disabled" for unit in UNITS),
             "package started or enabled application services")
-    exercise_stage("prior-services-disabled")
+    progress("prior-services-disabled")
+
+
+def candidate_fresh_install(args, host):
+    from guide_rehearsal import FRESH_INITIALIZATION_PHASE, verify_fresh_inventory
+
+    require_clean_application(ROOT / args.nonce)
+    package_query = ("dpkg-query", "--show", "--showformat=${db:Status-Abbrev} ${Version}", NAME)
+    prior_record = run(*package_query, check=False)
+    require(prior_record.returncode == 1 and not prior_record.stdout, "clean guest already has a native package record")
+    candidate = inspect_package("deb", approved_package(args.candidate), args.candidate_sha256, host["arch"])
+    package = package_summary(candidate)
+    configuration, processes = ovs_config(), ovs_identity()
+    native_root = fixture_ovs_root()
+
+    def progress(stage):
+        print(f"package fixture stage: candidate-fresh-{stage.removeprefix('prior-')}", file=sys.stderr, flush=True)
+
+    progress("clean-state-verified")
+    with watch_forwarding() as witness:
+        install_clean("deb", candidate, progress=progress)
+        require(output(*package_query).split() == ["ii", candidate["package_version"]], "fresh native package record differs")
+        password, initialization = configure_application(args.operator_guide_sha256, package,
+                                                         guide_phase=FRESH_INITIALIZATION_PHASE, progress=progress)
+        verify_ready()
+        live_status, live, _ = api("/healthz")
+        ready_status, ready, _ = api("/readyz")
+        runtime_status, runtime, _ = api("/api/v1/runtime")
+        require(live_status == ready_status == runtime_status == 200 and live.get("state") == "alive" and
+                all(value.get("state") == "ready" and value.get("authentication_ready") is True for value in (ready, runtime)),
+                "fresh candidate did not expose trusted HTTPS liveness, readiness and runtime")
+        progress("https-verified")
+
+        _, session, headers = auth_fixture_request("login", 201, "/api/v1/sessions",
+                                                   {"provider": "local", "username": "admin", "password": password})
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        status, current, _ = api("/api/v1/session", cookie=cookie)
+        require(status == 200 and current.get("principal_id") == session["principal_id"] and
+                "inventory.read" in current.get("effective_capabilities", []), "fresh Local administrator identity differs")
+        progress("session-verified")
+
+        inventory = {}
+
+        def current_inventory():
+            status, result, _ = api("/api/v1/inventory", cookie=cookie)
+            if status != 200 or result.get("reconciliation_state") != "confirmed" or result["source"]["freshness"] != "fresh":
+                return False
+            inventory.update(result)
+            return True
+
+        wait_until(current_inventory, "fresh candidate OVS inventory did not become current")
+        pages, native = {}, {}
+        for table, route in (("Bridge", "bridges"), ("Port", "ports"), ("Interface", "interfaces")):
+            status, page, _ = api(f"/api/v1/{route}?limit=20", cookie=cookie)
+            require(status == 200, f"fresh candidate could not read {table} inventory")
+            pages[table] = page
+            native[table] = {row["name"]: row["_uuid"][1] for row in ovs_rows(table, "_uuid,name")}
+        topology = verify_fresh_inventory(inventory, pages, native, native_root)
+        require(ovs_config() == configuration and ovs_identity() == processes and fixture_ovs_root() == native_root,
+                "fresh candidate installation changed the isolated OVS instance")
+        progress("inventory-verified")
+
+    print(json.dumps({
+        "host": host, "boot_id": BOOT_ID.read_text().strip(), "format": "deb", "candidate": package,
+        "candidate_initialization": initialization, "package_absent_before_install": True,
+        "tls_verified": True, "healthz": 200, "readyz": 200, "runtime": 200, "local_login": 201, "current_session": 200,
+        "current_inventory": topology, "ovs_version": output("ovs-vswitchd", "--version").splitlines()[0],
+        "ovs_config_sha256": configuration, "forwarding_samples": witness["samples"],
+    }))
 
 
 def exercise(args, arch, host):
@@ -903,7 +975,7 @@ def exercise(args, arch, host):
 
     state.mkdir(mode=0o700)
     with watch_forwarding() as witness:
-        install_prior(kind, prior)
+        install_clean(kind, prior)
         checkpoint("prior-installed", witness)
 
         password, guide_witness = configure_application(args.operator_guide_sha256, report["prior"])
@@ -1268,7 +1340,7 @@ def require_fixture_ovs_file_handle():
     raise RuntimeError("real OVSDB service does not hold the expected conf.db inode")
 
 
-def prepared_install_source(state, nonce, stage_id, label, web_gid):
+def prepared_install_source(state, nonce, stage_id, label, web_gid, guide=None):
     prepared = Path("/var/tmp") / f"ovs-webui-restore-{nonce}-{label}"
     prepared.mkdir(mode=0o700)
     os.chown(prepared, 0, web_gid)
@@ -1278,19 +1350,40 @@ def prepared_install_source(state, nonce, stage_id, label, web_gid):
         common.extend((f"--restore-{kind}-sha256", file_identity(Path("/usr/libexec") / daemon)[3]))
     keys = ("--restore-manager-auth-key", DATABASES / "manager/auth.key",
             "--restore-web-session-key", DATABASES / "web/session.key", "--restore-public-origin", ORIGIN)
-    manifest = restore_install_action("--prepare-fresh-restore-stage", stage_id, *common, *keys, timeout=195)
     verify = ["--verify-fresh-restore-stage", stage_id, *common]
+    if guide is None:
+        manifest = restore_install_action("--prepare-fresh-restore-stage", stage_id, *common, *keys, timeout=195)
+    else:
+        from guide_restore import SOURCE
+
+        values = dict(zip(SOURCE[1::2], common[1::2]))
+        values.update({"$stage_id": stage_id, "$manager_auth_key": str(keys[1]), "$web_session_key": str(keys[3]),
+                       "$public_origin": ORIGIN})
+        manifest = guide.run("prepare", values, restore_install_action, timeout=195)
     require(manifest["stage_id"] == stage_id and manifest["state"] == "offline-prepared" and
-            manifest["ovs_reconciliation_required"] is True and restore_install_action(*verify) == manifest,
+            manifest["ovs_reconciliation_required"] is True,
+            "prepared restore did not bind the sealed stage and future OVS reconciliation")
+    observed = restore_install_action(*verify) if guide is None else guide.run("verify-source", values, restore_install_action)
+    require(observed == manifest,
             "prepared restore did not pass independent verification")
     return verify, {kind: manifest[kind]["sha256"] for kind in ("manager", "web")}
 
 
-def begin_restore_install(source, current, desired):
+def begin_restore_install(source, current, desired, guide=None):
     identity = str(uuid.uuid4())
-    check_restore_custody("hold", identity, "held")
+    if guide is None:
+        check_restore_custody("hold", identity, "held")
+    else:
+        from guide_restore import SOURCE
+
+        values = {"$restore_id": identity, "$stage_id": source[1], **dict(zip(SOURCE[1::2], source[3::2]))}
+        guide.run("hold", values, restore_install_action, timeout=130)
+        guide.run("verify-held", values, restore_install_action, timeout=130)
     expect_web_database_access(False)
-    review = restore_install_action("--offline-restore-install", "review", "--restore-custody-id", identity, *source)
+    if guide is None:
+        review = restore_install_action("--offline-restore-install", "review", "--restore-custody-id", identity, *source)
+    else:
+        review = guide.run("review", values, restore_install_action)
     checksum = review["review_sha256"]
     require(review["id"] == identity and review["status"] == "reviewed" and re.fullmatch(r"[a-f0-9]{64}", checksum),
             "in-place restore review does not match directory custody")
@@ -1336,6 +1429,17 @@ def prove_installed_slots(original, desired, count):
     return live
 
 
+def installed_guide_candidate(state, host):
+    package_report = state / "after-reboot.json"
+    require(private_file(package_report), "reviewed post-reboot package evidence missing")
+    evidence = json.loads(package_report.read_bytes())
+    package = approved_package(ROOT / "artifacts" / evidence["candidate_file"])
+    candidate = inspect_package("deb", package, evidence["candidate"]["sha256"], host["arch"])
+    require(package_summary(candidate) == evidence["candidate"], "installed guide candidate identity changed")
+    installed_package(candidate)
+    return evidence["candidate"]
+
+
 def prepare_restore_install_trial(nonce, host, guide_sha256):
     import pwd
 
@@ -1362,23 +1466,19 @@ def prepare_restore_install_trial(nonce, host, guide_sha256):
     for directory in (archive, sealed):
         directory.mkdir(mode=0o700)
     processes = ovs_identity()
-    guide_witness = None
+    guide_witness, replay = None, None
     with watch_forwarding():
         if guide_sha256 is not None:
             from guide_rehearsal import BACKUP_GUIDE, PREPARATION_PHASE, accept_evidence, execute_preparation
+            from guide_restore import Replay
 
-            package_report = state / "after-reboot.json"
-            require(private_file(package_report), "reviewed post-reboot package evidence missing")
-            evidence = json.loads(package_report.read_bytes())
-            package = approved_package(ROOT / "artifacts" / evidence["candidate_file"])
-            candidate = inspect_package("deb", package, evidence["candidate"]["sha256"], host["arch"])
-            require(package_summary(candidate) == evidence["candidate"], "installed guide candidate identity changed")
-            installed_package(candidate)
+            candidate = installed_guide_candidate(state, host)
             guide = reviewed_guide(BACKUP_GUIDE, guide_sha256)
+            replay = Replay(guide)
             stage, guide_witness = execute_preparation(
-                guide, evidence["candidate"], state, archive, sealed, account.pw_uid, account.pw_gid, restore_install_action,
+                guide, candidate, state, archive, sealed, account.pw_uid, account.pw_gid, restore_install_action,
             )
-            accept_evidence(PREPARATION_PHASE, guide_sha256, evidence["candidate"], guide_witness)
+            accept_evidence(PREPARATION_PHASE, guide_sha256, candidate, guide_witness)
         else:
             pair = restore_install_action("--create-offline-backup-pair", "--backup-pair-root", archive,
                                           "--webd-uid", account.pw_uid, "--webd-gid", account.pw_gid)
@@ -1387,7 +1487,7 @@ def prepare_restore_install_trial(nonce, host, guide_sha256):
             require(restore_install_action("--verify-offline-restore-stage", stage["id"], "--restore-stage-root", sealed) == stage,
                     "the stopped pair did not publish and verify its sealed restore source")
         restore_install_stage("backup-sealed")
-        source, desired = prepared_install_source(state, nonce, stage["id"], "retained", account.pw_gid)
+        source, desired = prepared_install_source(state, nonce, stage["id"], "retained", account.pw_gid, guide=replay)
         restore_install_stage("candidate-prepared")
         abort = begin_restore_install(source, original, desired)
         advance_restore_install(abort, "advance", "installing")
@@ -1398,23 +1498,25 @@ def prepare_restore_install_trial(nonce, host, guide_sha256):
         check_restore_isolation(False)
         expect_web_database_access(True)
         restore_install_stage("abort-verified")
-        options = begin_restore_install(source, original, desired)
+        options = begin_restore_install(source, original, desired, guide=replay)
         advance_with_lost_restore_report(options)
         mixed = prove_installed_slots(original, desired, 1)
         check_restore_isolation(True)
         require(ovs_identity() == processes and ovs_config() == plan["ovs_config"], "install staging altered the active OVS configuration")
-    write_json(state / "restore-install-trial.json",
-               {"boot": boot, "ovs_config": plan["ovs_config"], "ovs_root": fixture_ovs_root(), "ovs_inode": OVS_DB.stat().st_ino,
-                "stage": stage["id"], "masks": plan["masks"], "original": original, "original_web": plan["original_web"],
-                "mixed": mixed, "pending": file_identity(RESTORE_PENDING), "options": options,
-                "desired": desired, "generation": previous_generation, "previous_epoch": previous_epoch})
+    trial = {"boot": boot, "ovs_config": plan["ovs_config"], "ovs_root": fixture_ovs_root(), "ovs_inode": OVS_DB.stat().st_ino,
+             "stage": stage["id"], "masks": plan["masks"], "original": original, "original_web": plan["original_web"],
+             "mixed": mixed, "pending": file_identity(RESTORE_PENDING), "options": options,
+             "desired": desired, "generation": previous_generation, "previous_epoch": previous_epoch}
+    if replay is not None:
+        trial["operator_guide"] = {"sha256": replay.digest, "completed": replay.completed, "candidate": candidate}
+    write_json(state / "restore-install-trial.json", trial)
     os.sync()
     restore_install_stage("mixed-pair")
     if guide_witness is not None:
         print(json.dumps(guide_witness))
 
 
-def reconcile_installed_ovs(expected_previous, expected_root, bad_digest, prior_epochs):
+def reconcile_installed_ovs(expected_previous, expected_root, bad_digest, prior_epochs, guide=None):
     options = ["--ovsdb-socket", f"{OVS_RUN}/db.sock", "--ovsdb-file", str(OVS_DB)]
     before = restore_inventory()
     epoch = before[3]
@@ -1422,7 +1524,11 @@ def reconcile_installed_ovs(expected_previous, expected_root, bad_digest, prior_
             "installed pair did not rotate authority and require OVS reconciliation")
     require_fixture_ovs_file_handle()
     processes, configuration = ovs_identity(), ovs_config()
-    review = restore_install_action("--review-offline-restore-ovsdb", *options)
+    values = {"$ovsdb_socket": options[1], "$ovsdb_file": options[3]}
+    if guide is None:
+        review = restore_install_action("--review-offline-restore-ovsdb", *options)
+    else:
+        review = guide.run("ovs-review", values, restore_install_action)
     checksum = review["review_sha256"]
     require(review["status"] == "review-required" and review["previous_generation"] == review["generation"] == expected_previous and
             review["ovsdb_root"] == expected_root == fixture_ovs_root() and
@@ -1432,7 +1538,11 @@ def reconcile_installed_ovs(expected_previous, expected_root, bad_digest, prior_
     restore_install_action("--accept-offline-restore-ovsdb", bad_digest, *reason, *options, refused="RECONCILIATION_EVIDENCE_CHANGED")
     require(restore_inventory() == before, "refused OVS review changed the pending inventory generation")
     with watch_forwarding():
-        receipt = restore_install_action("--accept-offline-restore-ovsdb", checksum, *reason, *options)
+        if guide is None:
+            receipt = restore_install_action("--accept-offline-restore-ovsdb", checksum, *reason, *options)
+        else:
+            values.update({"$ovs_review_sha256": checksum, "$review_reason": reason[1]})
+            receipt = guide.run("ovs-accept", values, restore_install_action)
     generation = receipt["generation"]
     require(receipt == {**review, "status": "reconciled", "generation": generation} and generation != expected_previous and
             restore_inventory() == (generation, "confirmed", 0, epoch), "accepted OVS review did not establish the exact new generation")
@@ -1442,7 +1552,7 @@ def reconcile_installed_ovs(expected_previous, expected_root, bad_digest, prior_
             "review_sha256": checksum, "wrong_review_refused": True, "forwarding_verified": True}, epoch
 
 
-def start_reconciled_application(state, login, expected_ovs_config):
+def start_reconciled_application(state, login, expected_ovs_config, guided_inventory=None):
     saved = state / "restore-isolation-lifecycle-override.conf"
     saved.rename(OVERRIDE)
     run("systemctl", "unmask", *UNITS)
@@ -1459,10 +1569,21 @@ def start_reconciled_application(state, login, expected_ovs_config):
     cookie = headers["Set-Cookie"].split(";", 1)[0]
     require(cookie != previous["cookie"] and api("/api/v1/session", cookie=cookie)[0] == 200 and ovs_config() == expected_ovs_config,
             "new restored session or exact OVS configuration verification failed")
+    if guided_inventory is not None:
+        def current():
+            status, inventory, _ = api("/api/v1/inventory", cookie=cookie)
+            if status != 200 or inventory.get("reconciliation_state") != "confirmed":
+                return False
+            return (inventory["instance_generation"], inventory["continuity_evidence"]["root_uuid"]) == guided_inventory and (
+                inventory["source"]["provider_id"] == "ovsdb" and
+                inventory["source"]["freshness"] == "fresh" and inventory["availability"] == "complete"
+            )
+
+        wait_until(current, "restored OVS inventory did not expose the reviewed generation and retained root")
     forwarding()
 
 
-def verify_restore_install_trial(nonce, host):
+def verify_restore_install_trial(nonce, host, guide_sha256):
     import pwd
     from provision_dummy_ovs import UNIT
 
@@ -1472,6 +1593,16 @@ def verify_restore_install_trial(nonce, host):
     require((host["distribution"], host["release"]) == ("ubuntu", "24.04") and private_file(witness) and private_file(secret),
             "restore completion must consume the private Ubuntu DEB install trial")
     plan, login = (json.loads(path.read_bytes()) for path in (witness, secret))
+    replay = None
+    if guide_sha256 is not None:
+        from guide_rehearsal import BACKUP_GUIDE
+        from guide_restore import PRE_REBOOT, Replay
+
+        prefix = plan["operator_guide"]
+        candidate = installed_guide_candidate(state, host)
+        require(prefix == {"sha256": guide_sha256, "completed": list(PRE_REBOOT), "candidate": candidate},
+                "exact guided restore prefix or installed package changed across the boot")
+        replay = Replay(reviewed_guide(BACKUP_GUIDE, guide_sha256), prefix["completed"])
     boot = BOOT_ID.read_text().strip()
     require(boot != plan["boot"] and persistent_restore_masks() == plan["masks"] and
             file_identity(RESTORE_PENDING) == plan["pending"] and restore_slot_state() == plan["mixed"],
@@ -1480,12 +1611,23 @@ def verify_restore_install_trial(nonce, host):
             "retained conf.db or its forwarding configuration changed across reboot")
     check_restore_isolation(True)
     expect_web_database_access(False)
-    advance_restore_install(plan["options"], "verify", "installing")
+    values = {"$restore_id": plan["options"][1], "$review_sha256": plan["options"][-1]}
+    if replay is None:
+        advance_restore_install(plan["options"], "verify", "installing")
+    else:
+        replay.run("verify-pending", values, restore_install_action)
     restore_install_stage("mixed-boot-verified")
     with watch_forwarding():
-        installed = advance_restore_install(plan["options"], "install", "installed")
-        require(advance_restore_install(plan["options"], "install", "installed") == installed and
-                advance_restore_install(plan["options"], "verify", "installed") == installed,
+        if replay is None:
+            installed = advance_restore_install(plan["options"], "install", "installed")
+        else:
+            installed = replay.run("install", values, restore_install_action)
+        retry = advance_restore_install(plan["options"], "install", "installed")
+        if replay is None:
+            verified = advance_restore_install(plan["options"], "verify", "installed")
+        else:
+            verified = replay.run("verify-installed", values, restore_install_action)
+        require(retry == verified == installed,
                 "installation retry did not recover the same terminal receipt")
     prove_installed_slots(plan["original"], plan["desired"], 2)
     originals = DATABASES / f".restore-install-{plan['options'][1]}"
@@ -1502,9 +1644,12 @@ def verify_restore_install_trial(nonce, host):
     check_restore_isolation(False)
     expect_web_database_access(True)
     restore_install_stage("terminal-verified")
-    retained, retained_epoch = reconcile_installed_ovs(plan["generation"], plan["ovs_root"], "0" * 64, (plan["previous_epoch"],))
+    retained, retained_epoch = reconcile_installed_ovs(plan["generation"], plan["ovs_root"], "0" * 64,
+                                                       (plan["previous_epoch"],), guide=replay)
     restore_install_stage("retained-ovs-reconciled")
-    start_reconciled_application(state, login, plan["ovs_config"])
+    guided_inventory = (retained["generation"], plan["ovs_root"]) if replay is not None else None
+    start_reconciled_application(state, login, plan["ovs_config"], guided_inventory=guided_inventory)
+    guided = replay.finish(candidate) if replay is not None else None
     restore_install_stage("retained-auth-verified")
 
     # Reinstall a newly prepared pair from the same sealed source so the next
@@ -1540,14 +1685,17 @@ def verify_restore_install_trial(nonce, host):
     restore_install_stage("fresh-ovs-reconciled")
     start_reconciled_application(state, login, new_config)
     secret.unlink()
-    print(json.dumps({
+    report = {
         "before_boot_id": plan["boot"], "after_boot_id": boot, "mixed_pair_survived_reboot": True,
         "lost_advance_report_recovered": True,
         "mixed_pair_abort_restored_original": True, "installed_pair_matches_review": True, "install_retry_verified": True,
         "original_directory_metadata_restored": True, "old_browser_session_revoked": True, "old_api_token_revoked": True,
         "operator_authenticated_with_restored_pair": True, "fresh_confdb_same_names_new_identities": True,
         "retained": retained, "fresh": fresh,
-    }))
+    }
+    if guided is not None:
+        report["operator_guide_restoration"] = guided
+    print(json.dumps(report))
 
 
 def main():
@@ -1569,17 +1717,25 @@ def main():
     lifecycle.add_argument("--verify-post-upgrade-recovery", action="store_true", help="exercise worker loss after a native Deb upgrade commits")
     lifecycle.add_argument("--verify-restore-install", action="store_true", help="retain private synthetic inputs for the Ubuntu restore install trial")
     lifecycle.add_argument("--operator-guide-sha256", help="rehearse the exact initialization guide in the disposable Ubuntu amd64 DEB trial")
+    fresh = modes.add_parser("candidate-fresh-install", help="install and initialize the reviewed candidate in a clean disposable guest")
+    fresh.add_argument("--nonce", required=True)
+    fresh.add_argument("--candidate", type=Path, required=True)
+    fresh.add_argument("--candidate-sha256", required=True)
+    fresh.add_argument("--operator-guide-sha256", required=True)
     worker = modes.add_parser("upgrade-worker", help="execute the single preauthorized upgrade inside the lifecycle fixture")
     worker.add_argument("--nonce", required=True)
     worker.add_argument("--candidate", type=Path, required=True)
     worker.add_argument("--candidate-sha256", required=True)
     reboot = modes.add_parser("verify-reboot", help="verify after a harness-initiated VM reboot")
     reboot.add_argument("--nonce", required=True)
-    for mode in ("prepare-restore-isolation", "verify-restore-isolation", "verify-restore-install"):
+    for mode in ("prepare-restore-isolation", "verify-restore-isolation"):
         modes.add_parser(mode).add_argument("--nonce", required=True)
     preparation = modes.add_parser("prepare-restore-install")
     preparation.add_argument("--nonce", required=True)
     preparation.add_argument("--operator-guide-sha256", help="rehearse the exact backup guide in the disposable Ubuntu amd64 DEB trial")
+    restoration = modes.add_parser("verify-restore-install")
+    restoration.add_argument("--nonce", required=True)
+    restoration.add_argument("--operator-guide-sha256", help="resume the exact backup guide after the disposable Noble amd64 DEB boot")
     args = parser.parse_args()
     if args.mode == "inspect":
         package = inspect_package(args.format, args.package, args.sha256, args.arch)
@@ -1599,6 +1755,8 @@ def main():
                     "restore installation currently requires an Ubuntu DEB cell")
             require(args.operator_guide_sha256 is None or args.verify_restore_install, "operator guide requires the restore trial")
             exercise(args, arch, host)
+        elif args.mode == "candidate-fresh-install":
+            candidate_fresh_install(args, host)
         elif args.mode == "upgrade-worker":
             require(native == "deb", "the upgrade worker requires a native Deb cell")
             upgrade_worker(args.nonce, arch, args.candidate, args.candidate_sha256)
@@ -1609,7 +1767,7 @@ def main():
         elif args.mode == "prepare-restore-install":
             prepare_restore_install_trial(args.nonce, host, args.operator_guide_sha256)
         elif args.mode == "verify-restore-install":
-            verify_restore_install_trial(args.nonce, host)
+            verify_restore_install_trial(args.nonce, host, args.operator_guide_sha256)
         else:
             verify_reboot(args.nonce, native, arch)
 
