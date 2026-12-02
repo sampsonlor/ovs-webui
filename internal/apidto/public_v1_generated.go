@@ -3179,6 +3179,7 @@ type CertificatePage struct {
 	Items              []Resource                 `json:"items"`
 	NextCursor         json.RawMessage            `json:"next_cursor"`
 	Truncated          bool                       `json:"truncated"`
+	TlsEnrollment      string                     `json:"tls_enrollment,omitempty"`
 	ExtraFields        map[string]json.RawMessage `json:"-"`
 }
 

@@ -3,6 +3,8 @@ package web
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
+	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -138,6 +140,25 @@ func servedCertificate(ctx context.Context) string {
 	}
 	return ""
 }
+func (a *Authentication) withTLSEnrollment(ctx context.Context, body json.RawMessage) (json.RawMessage, error) {
+	var page map[string]json.RawMessage
+	if json.Unmarshal(body, &page) != nil || page == nil {
+		return nil, apitypes.Fail(503, "TLS_METADATA_INVALID")
+	}
+	mode := json.RawMessage(`"static"`)
+	if a.certificates != nil {
+		mode = json.RawMessage(`"unavailable"`)
+		if store := a.certificates.store; store != nil && store.Secrets != nil && store.Secrets.DB != nil {
+			status := store.Secrets.DB.Probe(ctx)
+			if status.State == "ready" && status.Readable && status.Writable {
+				mode = json.RawMessage(`"managed"`)
+			}
+		}
+	}
+	page["tls_enrollment"] = mode
+	return json.Marshal(page)
+}
+
 func (m *ManagedTLS) Execute(ctx context.Context, s publicapi.Subject, q publicapi.Query, c requests.Command) (apitypes.Result, error) {
 	var result apitypes.Result
 	input := tlscontrol.Command{Method: c.Method, URI: c.URI, Epoch: c.Epoch, RequestID: c.ID, Precondition: c.Precondition}
@@ -145,6 +166,14 @@ func (m *ManagedTLS) Execute(ctx context.Context, s publicapi.Subject, q publica
 	case "createCertificate":
 		d, err := m.store.Stage(ctx, s.ID, c.Epoch, c.ID, c.Payload)
 		if err != nil {
+			// Stage checks the local original identity before parsing new input.
+			// This validation error proves the new upload did not write a candidate.
+			var invalid *apitypes.Problem
+			if errors.As(err, &invalid) && invalid.Status == 422 && invalid.Code == "TLS_CANDIDATE_INVALID" {
+				refusal := *invalid
+				refusal.CommandEffect = "not-started"
+				return result, &refusal
+			}
 			return result, err
 		}
 		input.Candidate = &d

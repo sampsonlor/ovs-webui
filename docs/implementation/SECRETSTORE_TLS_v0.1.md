@@ -41,6 +41,10 @@ bootstrap 生成 ECDSA P-256 自签名、90 天有效的 HTTPS 身份，SAN 来�
 
 Public v1.2.0 为 115 路径 / 132 操作；冻结的 v1.0.0 保留，旧 v1.1.0 输入/响应兼容。私有 IPC minor=2，增加 peer-checked `tls.execute` 和 `tls.state`；精确 digest/软件版本握手继续生效。该恢复保护用于 HTTPS 身份，不代替后续 OVS 配置的 Applied/Health/Safe Apply 状态机。
 
+## 浏览器登记
+
+已授权的证书列表返回当前 webd 的登记状态。`tls_enrollment` 为 `managed` 时，桌面用户可重新认证并提交 PEM 证书链及私钥。`static` 表示主机提供 TLS，`unavailable` 表示无法证明登记可用。省略该值的旧服务保留只读。浏览器只持久化原请求标识，结果丢失时查询原回执。证书登记只产生已校验的候选，记录中的指纹是服务端元数据。实际连接使用的证书和信任由 TLS 握手决定。激活和确认仍使用管理 API 的独立操作。
+
 ## 轮换、恢复和代理
 
 停止对应 daemon 后执行 `ovs-webd --rotate-secret-key tls`、`ovs-webd --rotate-secret-key session` 或 `ovs-mgrd --rotate-secret-key`，同时提供原 database、Origin、trust-file 等相关参数。数据库独占锁拒绝在线运行此命令。

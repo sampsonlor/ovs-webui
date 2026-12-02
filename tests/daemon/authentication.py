@@ -192,6 +192,8 @@ def main():
         cookie, session, metrics['login_ms'] = login('admin')
         assert call('/session/reauthentication', 'POST', {'password': password}, cookie, extra={'Origin': origin})[0] == 403
         reauth(cookie, session)
+        code, certificates, _ = call('/certificates', cookie=cookie)
+        assert code == 200 and certificates['tls_enrollment'] == 'static'
         checks.append('real Local login, secure host-only cookie, login Origin and session-bound CSRF; grant never exposed')
         code, roles, _ = call('/roles', cookie=cookie)
         assert code == 200 and len(roles['items']) == 5

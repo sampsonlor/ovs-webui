@@ -15,6 +15,7 @@ import shutil
 import socket
 import sqlite3
 import ssl
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -26,6 +27,7 @@ from authentication import eventually, request_id, run
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--bin-dir', required=True)
+    parser.add_argument('--browser-node', help='Run trusted Chromium enrollment on a disposable Linux fixture')
     args = parser.parse_args()
     assert os.geteuid() == 0 and Path('/run/systemd/system').is_dir()
     repo = Path(__file__).resolve().parents[2]
@@ -190,11 +192,16 @@ def main():
         eventually(ready)
         original_fingerprint = fingerprint()
         cookie, session = login()
+        code, candidates, _ = call('/certificates', cookie=cookie)
+        assert code == 200 and candidates['tls_enrollment'] == 'managed'
         # Offline tools cannot mutate an active daemon's locked database.
         assert web_action('--rotate-secret-key', 'tls', '--public-origin', origin, check=False).returncode != 0
         for cert, key in ((first_cert, second_key), (wrong_host_cert, wrong_host_key), (untrusted_cert, untrusted_key)):
-            _, (code, _, _) = command('/certificates', {'certificate_pem': cert, 'private_key_pem': key}, cookie, session)
-            assert code == 422, f'invalid certificate status {code}'
+            rejected, (code, problem, _) = command('/certificates', {'certificate_pem': cert, 'private_key_pem': key},
+                                                    cookie, session)
+            assert code == 422 and problem['code'] == 'TLS_CANDIDATE_INVALID'
+            assert problem['request_id'] == rejected and problem['request_domain'] == 'management'
+            assert problem['command_effect'] == 'not-started'
             assert fingerprint() == original_fingerprint
         checks.append('bootstrap HTTPS; invalid chain/SAN/private-key pair leaves serving identity unchanged')
 
@@ -235,6 +242,49 @@ def main():
         assert call('/jobs/' + activation['job_id'], cookie=cookie)[1]['state'] == 'succeeded'
         confirmed_fingerprint = fingerprint()
         checks.append('import replay has one Job; atomic trial requires fresh TLS connection confirmation; durable success evidence')
+
+        if args.browser_node:
+            browser_node = Path(args.browser_node).resolve()
+            assert browser_node.is_file() and shutil.which('certutil'), 'browser trust tools unavailable'
+            username = 'browser-tls-admin'
+            browser_password = 'synthetic-enrollment-' + secrets.token_hex(16)
+            credentials.append(browser_password)
+            code, roles, _ = call('/roles', cookie=cookie)
+            assert code == 200
+            role = next(item['id'] for item in roles['items'] if item['name'] == 'Administrator')
+            _, (code, _, _) = command('/users', {'username': username, 'password': browser_password, 'role_ids': [role]},
+                                      cookie, session)
+            assert code == 202
+            identity('browser-enrollment')
+            browser = fixture / 'tls-browser-private'
+            trusted, untrusted = browser / 'trusted', browser / 'untrusted'
+            browser.mkdir(mode=0o700)
+            trusted.mkdir(mode=0o700)
+            untrusted.mkdir(mode=0o700)
+            nss = trusted / '.pki' / 'nssdb'
+            nss.mkdir(mode=0o700, parents=True)
+            db = 'sql:' + str(nss)
+            run('certutil', '-N', '--empty-password', '-d', db)
+            run('certutil', '-A', '-t', 'C,,', '-n', 'isolated TLS fixture CA', '-i', str(ca), '-d', db)
+            inputs = {'origin': origin, 'username': username, 'password': browser_password,
+                      'chain': str(fixture / 'browser-enrollment.crt'), 'key': str(fixture / 'browser-enrollment.key'),
+                      'trusted_home': str(trusted), 'untrusted_home': str(untrusted)}
+            env = {key: os.environ[key] for key in ('PATH', 'PLAYWRIGHT_BROWSERS_PATH') if key in os.environ}
+            env['HOME'] = str(browser)
+            try:
+                attempt = subprocess.run([str(browser_node), str(repo / 'tests/daemon/tls_enrollment_browser.mjs')],
+                                         cwd=repo, env=env, text=True, input=json.dumps(inputs), capture_output=True, timeout=80)
+            except subprocess.TimeoutExpired:
+                raise AssertionError('trusted Chromium TLS fixture timed out') from None
+            if attempt.returncode:
+                stage = attempt.stderr.strip().split('=')[-1]
+                names = {'untrusted-profile', 'trusted-profile', 'sign-in', 'reauthentication',
+                         'enrollment', 'evidence', 'review'}
+                raise AssertionError('trusted Chromium TLS fixture failed: ' + (stage if stage in names else 'runner'))
+            enrolled = json.loads(attempt.stdout)['certificate_id']
+            assert certificate(enrolled, cookie)['state'] == 'validated'
+            assert fingerprint() == confirmed_fingerprint
+            checks.append('default browser trust rejects the empty NSS profile and allows validated candidate enrollment with the fixture CA')
 
         _, (code, imported, _) = command('/certificates', {'certificate_pem': second_cert, 'private_key_pem': second_key}, cookie, session)
         assert code == 202

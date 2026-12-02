@@ -239,6 +239,12 @@ func (a *Authentication) Read(ctx context.Context, s publicapi.Subject, q public
 	if err != nil {
 		return publicapi.Response{}, authError(err)
 	}
+	if q.Operation.ID == "listCertificates" && result.Status == http.StatusOK {
+		result.Body, err = a.withTLSEnrollment(ctx, result.Body)
+		if err != nil {
+			return publicapi.Response{}, err
+		}
+	}
 	if q.Operation.ID == "readSession" {
 		var c authn.Claims
 		if json.Unmarshal(result.Body, &c) != nil || c.PrincipalID != s.ID {
@@ -292,6 +298,20 @@ func (a *Authentication) Execute(ctx context.Context, s publicapi.Subject, q pub
 	if q.Operation.ID == "createCertificate" || q.Operation.ID == "activateCertificate" || q.Operation.ID == "confirmCertificate" {
 		if a.certificates == nil {
 			return apitypes.Result{}, apitypes.Fail(503, "TLS_STORE_UNAVAILABLE")
+		}
+		if q.Operation.ID == "createCertificate" {
+			// Stage writes encrypted material before Manager admission. Check the
+			// current grant and step-up before touching that local store as well.
+			claims, err := a.manager.CheckAuth(ctx, s.Credential, authn.Check{Capability: q.Operation.Capability})
+			if err != nil {
+				return apitypes.Result{}, authError(err)
+			}
+			if claims.PrincipalID != s.ID {
+				return apitypes.Result{}, apitypes.Fail(401, "SESSION_INVALID")
+			}
+			if s.CredentialKind != "cookie" || claims.CredentialKind != "grant" || !claims.ElevatedUntil.After(time.Now()) {
+				return apitypes.Result{}, apitypes.Fail(403, "REAUTHENTICATION_REQUIRED")
+			}
 		}
 		return a.certificates.Execute(ctx, s, q, c)
 	}
