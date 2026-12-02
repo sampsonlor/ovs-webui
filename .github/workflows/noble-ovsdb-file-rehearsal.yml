@@ -79,8 +79,23 @@ jobs:
           report="$RUNNER_TEMP/noble-ovsdb-file-evidence"
           mkdir -m 0700 "$report"
           python3 -B tests/packaging/noble_ovs_transition_inputs.py --arch "$FIXTURE_ARCH" \
-            --output "$work/signed" > "$report/signed-inputs.json"
+            --retain-stock-apt-inputs --output "$work/signed" > "$report/signed-inputs.json"
           cmp -s "$report/signed-inputs.json" "$work/signed/manifest.json"
+          input_sha=$(sha256sum "$work/signed/manifest.json" | cut -d ' ' -f 1)
+          jq -e --arg arch "$FIXTURE_ARCH" --arg input_sha "$input_sha" '
+            .scope == "signed-noble-stock-apt-inputs-only" and .format == 1 and .architecture == $arch and
+            .snapshot == "20261126T000000Z" and .daemon_input_manifest_sha256 == $input_sha and
+            .installed_dpkg_status_observed == false and .dependency_closure_observed == false and
+            (.slots | keys) == ["candidate", "prior"] and
+            all(.slots[];
+              . as $slot |
+              (.packages | keys) == ["openvswitch-common", "openvswitch-switch", "python3-openvswitch"] and
+              all(.packages | to_entries[];
+                .value.Package == .key and .value.Architecture == $arch and .value.Version == $slot.version and
+                .value.control_and_payload_sha256_verified == true and
+                (.value.SHA256 | test("^[0-9a-f]{64}$"))))
+          ' "$work/signed/stock-apt-inputs.json" >/dev/null
+          cp "$work/signed/stock-apt-inputs.json" "$report/stock-apt-inputs.json"
           python3 -B - "$work/signed" "$FIXTURE_ARCH" <<'PY'
           import sys
           from pathlib import Path
@@ -96,7 +111,6 @@ jobs:
                   (root / "vswitch.ovsschema").write_bytes(schemas[0])
           PY
           go test -c -o "$work/lifecycle-artifacts.test" ./internal/lifecycleartifacts
-          input_sha=$(sha256sum "$work/signed/manifest.json" | cut -d ' ' -f 1)
           python3 -B tests/packaging/noble_ovs_conversion_rehearsal.py --arch "$FIXTURE_ARCH" --inputs "$work/signed" \
             --manifest-sha256 "$input_sha" > "$report/file-rehearsal.json"
           jq -e --arg input_sha "$input_sha" --arg arch "$FIXTURE_ARCH" '

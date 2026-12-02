@@ -7,7 +7,8 @@ import type {
 import { has } from './policy.ts';
 import { readVerifiedArtifact } from './artifact-download.ts';
 
-export const supportBundleRoute = '/operations/support-bundles';
+export const supportBundleRoute = '/operations/support-bundle';
+export const legacySupportBundleRoute = '/operations/support-bundles';
 export const supportBundlePath = '/support-bundles';
 export const supportBundleOperation = 'createSupportBundle';
 const managementID =

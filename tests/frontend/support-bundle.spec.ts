@@ -17,7 +17,8 @@ const fixture: { origin: string; accounts: Record<string, string> } =
 test('Support Bundle saves only explicitly selected redacted sections after verifying the archive', async ({
   page,
 }) => {
-  const route = '/operations/support-bundles';
+  const route = '/operations/support-bundle';
+  const legacy = '/operations/support-bundles';
   const api = '/api/v1/support-bundles';
   const account = 'browser-bridge';
   expect((await page.goto(fixture.origin + route))?.status()).toBe(200);
@@ -76,6 +77,9 @@ test('Support Bundle saves only explicitly selected redacted sections after veri
   );
   const manifest = page.getByRole('region', { name: 'Bundle manifest' });
   await expect(manifest.getByText('Expires', { exact: true })).toBeVisible();
+  const bookmarked = await page.goto(`${fixture.origin}${legacy}?job_id=${approval.job_id}`);
+  expect(bookmarked?.status()).toBe(200);
+  await expect(manifest.getByText('Expires', { exact: true })).toBeVisible();
   const fetched = await page.request.get(
     `${fixture.origin}${api}/${approval.job_id}`,
   );
@@ -124,8 +128,8 @@ test('Support Bundle saves only explicitly selected redacted sections after veri
     operation: 'createSupportBundle',
     state: 'succeeded',
   });
-  await expect(
-    page.getByRole('link', { name: 'Review Support Bundle', exact: true }),
-  ).toBeVisible();
+  const reviewBundle = page.getByRole('link', { name: 'Review Support Bundle', exact: true });
+  await expect(reviewBundle).toBeVisible();
+  await expect(reviewBundle).toHaveAttribute('href', `${route}?job_id=${approval.job_id}`);
   expect(posts).toBe(1);
 });

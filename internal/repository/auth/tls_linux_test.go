@@ -6,16 +6,18 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"github.com/sampsonlor/ovs-webui/internal/apitypes"
-	"github.com/sampsonlor/ovs-webui/internal/authn"
-	"github.com/sampsonlor/ovs-webui/internal/repository"
-	"github.com/sampsonlor/ovs-webui/internal/repository/sqlite"
-	"github.com/sampsonlor/ovs-webui/internal/tlscontrol"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sampsonlor/ovs-webui/internal/apitypes"
+	"github.com/sampsonlor/ovs-webui/internal/authn"
+	"github.com/sampsonlor/ovs-webui/internal/repository"
+	"github.com/sampsonlor/ovs-webui/internal/repository/sqlite"
+	"github.com/sampsonlor/ovs-webui/internal/tlscontrol"
 )
 
 func tlsCommand(t *testing.T, r *Repository, path, etag string, d *tlscontrol.Descriptor) tlscontrol.Command {
@@ -55,12 +57,22 @@ func TestTLSActivationRequiresElevationFreshProofAndDurableConfirmation(t *testi
 		t.Fatal("activation replay", err)
 	}
 	confirm := tlsCommand(t, r, "/certificates/"+id+"/confirmations", tlsETag(t, r, c, id), nil)
-	if _, err = r.ExecuteTLS(testContext, c.Grant, confirm); err == nil {
-		t.Fatal("confirmation without real connection proof")
+	for _, served := range []string{"", repository.NewID()} {
+		confirm.ServedID = served
+		_, err = r.ExecuteTLS(testContext, c.Grant, confirm)
+		var problem *apitypes.Problem
+		if !errors.As(err, &problem) || problem.Status != 409 || problem.Code != "TLS_FRESH_CONNECTION_REQUIRED" {
+			t.Fatal("a new confirmation needs the exact connection proof", err)
+		}
+		pending, err := r.TLSState(testContext)
+		if err != nil || pending.TrialID != id || pending.ActiveID == id {
+			t.Fatal("rejected confirmation changed the trial", err)
+		}
 	}
 	confirm.ServedID = id
-	if _, err = r.ExecuteTLS(testContext, c.Grant, confirm); err != nil {
-		t.Fatal(err)
+	confirmed, err := r.ExecuteTLS(testContext, c.Grant, confirm)
+	if err != nil || confirmed.Replayed || confirmed.Receipt.State != "completed" {
+		t.Fatal("fresh confirmation did not settle the original command", err)
 	}
 	state, err := r.TLSState(testContext)
 	if err != nil || state.ActiveID != id || state.TrialID != "" {
@@ -70,9 +82,19 @@ func TestTLSActivationRequiresElevationFreshProofAndDurableConfirmation(t *testi
 	if job["state"] != "succeeded" || job["sequence"] != "2" {
 		t.Fatal("job evidence stale", job)
 	}
-	replay, err := r.ExecuteTLS(testContext, c.Grant, confirm)
-	if err != nil || !replay.Replayed {
-		t.Fatal("confirmation replay failed", err)
+	for _, served := range []string{id, "", repository.NewID()} {
+		confirm.ServedID = served
+		replay, err := r.ExecuteTLS(testContext, c.Grant, confirm)
+		if err != nil || !replay.Replayed || replay.Receipt.Job == nil || confirmed.Receipt.Job == nil ||
+			replay.Receipt.Job.ID != confirmed.Receipt.Job.ID || replay.Receipt.CorrelationID != confirmed.Receipt.CorrelationID {
+			t.Fatal("the original confirmation must replay before connection admission", err)
+		}
+	}
+	confirm.Precondition = `"other-revision"`
+	_, err = r.ExecuteTLS(testContext, c.Grant, confirm)
+	var mismatch *apitypes.Problem
+	if !errors.As(err, &mismatch) || mismatch.Status != 409 || mismatch.Code != "IDEMPOTENCY_MISMATCH" {
+		t.Fatal("a changed reviewed revision must not replay", err)
 	}
 	if err = r.RevokeAuth(testContext, c.Grant); err != nil {
 		t.Fatal(err)

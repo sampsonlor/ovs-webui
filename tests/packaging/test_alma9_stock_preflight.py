@@ -22,6 +22,31 @@ def result(code, text=b""):
 
 
 class StockPreflightTests(unittest.TestCase):
+    def test_stock_cloud_metadata_is_frozen_for_each_reviewed_architecture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory).resolve()
+            for arch in stock.assets.NATIVE_ARCH:
+                with self.subTest(arch=arch):
+                    checksum, signature = stock.stage_cloud_metadata(work, arch)
+                    stock.assets.verify_cloud_metadata(checksum.read_text(encoding="ascii"), arch)
+                    self.assertEqual(stock.digest(signature), stock.CLOUD_METADATA_SHA256[arch]["CHECKSUM.asc"])
+                    other = "arm64" if arch == "amd64" else "amd64"
+                    with self.assertRaisesRegex(ValueError, "cloud image record differs"):
+                        stock.assets.verify_cloud_metadata(checksum.read_text(encoding="ascii"), other)
+
+    def test_stock_cloud_metadata_rejects_modified_detached_signature(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory).resolve()
+            native = stock.assets.NATIVE_ARCH["amd64"]
+            fixture = work / "fixtures" / native
+            fixture.mkdir(parents=True)
+            original = stock.CLOUD_FIXTURES / native
+            (fixture / "CHECKSUM").write_bytes((original / "CHECKSUM").read_bytes())
+            (fixture / "CHECKSUM.asc").write_bytes((original / "CHECKSUM.asc").read_bytes() + b"\n")
+            with patch.object(stock, "CLOUD_FIXTURES", fixture.parent), \
+                    self.assertRaisesRegex(RuntimeError, "cloud metadata bytes differ"):
+                stock.stage_cloud_metadata(work, "amd64")
+
     def test_stock_readiness_surfaces_early_qemu_exit_before_ssh(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
@@ -159,6 +184,12 @@ class StockPreflightTests(unittest.TestCase):
                   "probe_rpm": {"filename": "almalinux-gpg-keys-9.9-1.el9.x86_64.rpm", "sha256": stock.PROBE_RPM_SHA256[arch],
                                 "signer": stock.assets.ALMA_KEY}}
         stock.validate_report(report, arch, COMMIT)
+        refreshed = deepcopy(report)
+        refreshed["image"]["signature_date"] = stock.CLOUD_SIGNATURE_DATE
+        stock.validate_report(refreshed, arch, COMMIT)
+        refreshed["image"]["signature_date"] = "2000-01-01"
+        with self.assertRaisesRegex(RuntimeError, "stock image report provenance differs"):
+            stock.validate_report(refreshed, arch, COMMIT)
         for key, value in (("scope", "rpm-lifecycle"), ("commit", "f" * 40), ("architecture", "arm64")):
             with self.assertRaisesRegex(RuntimeError, "scope or revision differs"):
                 stock.validate_report(dict(report, **{key: value}), arch, COMMIT)

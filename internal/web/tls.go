@@ -153,16 +153,24 @@ func (m *ManagedTLS) Execute(ctx context.Context, s publicapi.Subject, q publica
 		// happens in Sync after its durable receipt, so an already accepted retry
 		// can recover the receipt even if that certificate has since expired.
 	case "confirmCertificate":
-		if s.TLSIdentity == "" || s.TLSIdentity != q.Path["certificate_id"] {
-			return result, apitypes.Fail(409, "TLS_FRESH_CONNECTION_REQUIRED")
-		}
+		// Keep the actual handshake identity as admission evidence. The manager
+		// checks for an existing receipt before using that evidence.
 		input.ServedID = s.TLSIdentity
 	default:
 		return result, apitypes.Fail(503, "TLS_OPERATION_UNAVAILABLE")
 	}
 	result, err := m.manager.ExecuteTLS(ctx, s.Credential, input)
 	if err != nil {
-		return result, authError(err)
+		problem := authError(err)
+		if refusal, ok := problem.(*apitypes.Problem); ok && q.Operation.ID == "confirmCertificate" &&
+			refusal.Status == 409 && refusal.Code == "TLS_FRESH_CONNECTION_REQUIRED" {
+			// TLS IPC carries the status and code. This exact manager refusal
+			// occurs after replay lookup and before a confirmation can mutate.
+			definitive := *refusal
+			definitive.CommandEffect = "not-started"
+			return result, &definitive
+		}
+		return result, problem
 	}
 	// The durable mgrd receipt is returned even if local installation fails; its
 	// nonterminal Job and deadline accurately expose pending/rollback recovery.

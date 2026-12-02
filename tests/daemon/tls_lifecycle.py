@@ -212,11 +212,25 @@ def main():
         active = certificate(cert_id, cookie)
         assert active['state'] == 'awaiting-confirmation'
         assert fingerprint() == active['fingerprint'] != original_fingerprint
-        _, (code, _, _) = command('/certificates/' + cert_id + '/confirmations', {}, cookie, session, active['revision'], connection=old_connection)
+        confirmation_path = '/certificates/' + cert_id + '/confirmations'
+        reject_id, (code, rejection, _) = command(confirmation_path, {}, cookie, session, active['revision'],
+                                                   connection=old_connection)
         assert old_connection.sock is old_socket and code == 409, f'old TLS connection confirmation status {code}'
+        assert rejection['code'] == 'TLS_FRESH_CONNECTION_REQUIRED'
+        assert rejection['request_id'] == reject_id and rejection['request_domain'] == 'management'
+        assert rejection['command_effect'] == 'not-started'
+        assert certificate(cert_id, cookie)['state'] == 'awaiting-confirmation'
+        assert call('/jobs/' + activation['job_id'], cookie=cookie)[1]['state'] == 'running'
+        confirmation_id, (code, confirmed, _) = command(confirmation_path, {}, cookie, session, active['revision'])
+        assert code == 202 and confirmation_id != reject_id, f'fresh TLS confirmation status {code}'
+        _, (code, replay, _) = command(confirmation_path, {}, cookie, session, active['revision'],
+                                       identifier=confirmation_id, connection=old_connection)
+        assert old_connection.sock is old_socket and code == 202 and replay == confirmed
         old_connection.close()
-        _, (code, _, _) = command('/certificates/' + cert_id + '/confirmations', {}, cookie, session, active['revision'])
-        assert code == 202, f'fresh TLS confirmation status {code}'
+        receipt_path = f"/requests/{confirmation_id}?domain=management&epoch={session['request_epochs']['management']}"
+        code, receipt, _ = call(receipt_path, cookie=cookie)
+        assert code == 200 and receipt['state'] == 'completed' and receipt['job_ref']['id'] == confirmed['job_id']
+        assert receipt['resource_ref'] == {'id': cert_id, 'kind': 'certificate'}
         assert certificate(cert_id, cookie)['state'] == 'active'
         assert call('/jobs/' + activation['job_id'], cookie=cookie)[1]['state'] == 'succeeded'
         confirmed_fingerprint = fingerprint()

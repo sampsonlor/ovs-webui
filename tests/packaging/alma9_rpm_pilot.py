@@ -198,7 +198,9 @@ def qualification(args):
         firmware = stock.prepare_firmware(work, args.arch)
         ovs = next(row for row in acquisition["packages"] if row["sha256"] == assets.OVS_SHA256[args.arch])
         digests = daemon_digests(work, directory / "rpms" / ovs["filename"], ovs["sha256"])
-        assets.require(base == reviewed_stock["image"] and firmware == reviewed_stock["uefi"],
+        # The retained report may use the earlier reviewed signature for these same image bytes.
+        reviewed_image = {**reviewed_stock["image"], "signature_date": stock.CLOUD_SIGNATURE_DATE}
+        assets.require(base == reviewed_image and firmware == reviewed_stock["uefi"],
                        "native RPM pilot must start from the reviewed stock guest image")
         for slot, record in pair.items():
             vm.copy_verified(record["file"], work / slot, record["sha256"], vm.MAX_PACKAGE)
