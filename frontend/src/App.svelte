@@ -10,6 +10,8 @@
   import VlanEditor from './VlanEditor.svelte';
   import Changes from './Changes.svelte';
   import Checkpoints from './Checkpoints.svelte';
+  import WorkspaceDrift from './WorkspaceDrift.svelte';
+  import { canReadWorkspaceDrift, workspaceDriftRoute } from './workspace-drift';
   import Interfaces from './Interfaces.svelte';
   import InterfaceDetail from './InterfaceDetail.svelte';
   import Evidence from './Evidence.svelte';
@@ -57,6 +59,7 @@
   import { supportBundleOperation, supportBundleResultRoute, supportBundleRoute } from './support-bundles';
   import { capturePermission, captureRoute, isCaptureJob } from './packet-capture';
   import AccessDirectory from './AccessDirectory.svelte';
+  import LocalAAA from './LocalAAA.svelte';
   import SystemSettings from './SystemSettings.svelte';
   import About from './About.svelte';
   import NavigationEvidence from './NavigationEvidence.svelte';
@@ -65,7 +68,7 @@
   import VlanOverview from './VlanOverview.svelte';
   import { canBrowseVlanPorts, vlanOverviewRoute } from './vlan-overview';
   import {
-    aboutRoute, canReadSecurity, securityKind, securityURL, settingsRoute, tlsRoute, tokensRoute, userAccessRoute,
+    aaaCapability, aaaRoute, aboutRoute, canReadSecurity, securityKind, securityURL, settingsRoute, tlsRoute, tokensRoute, userAccessRoute,
   } from './administration';
   import {
     browserPreferenceStorage, formatTime, intentCount, label, preferenceKeyChanged, readPreferences, savePreferences, type Preferences,
@@ -371,6 +374,7 @@
           {/if}
           {#if canReadSecurity($model.session, 'tokens')}<Link href={tokensRoute} current={path === tokensRoute}>{t('API Tokens', 'API 令牌')}</Link>{/if}
           {#if canReadSecurity($model.session, 'certificates')}<Link href={tlsRoute} current={path === tlsRoute}>{t('TLS & Certificates', 'TLS 与证书')}</Link>{/if}
+          {#if has($model.session, aaaCapability)}<Link href={aaaRoute} current={path === aaaRoute}>{t('AAA', 'AAA 认证')}</Link>{/if}
           {#if canUseVlanTransfer($model.session)}
             <Link href={vlanTransferRoute} current={path === vlanTransferRoute}>{t('Configuration Transfer', '配置导入导出')}</Link>
           {/if}
@@ -383,7 +387,9 @@
         <p class="eyebrow">{t('Shared Change Control', '统一变更控制')}</p>
         <Link href="/changes/candidate" current={path.includes('/candidate')}
           >{t('Candidate Workspace', '候选配置工作区')}</Link
-        ><Link href="/changes/transactions" current={path.includes('/transactions')}
+        >{#if $model.sessionReady && canReadWorkspaceDrift($model.session)}
+          <Link href={workspaceDriftRoute} current={path === workspaceDriftRoute}>{t('Drift & Conflicts', '漂移与冲突')}</Link>
+        {/if}<Link href="/changes/transactions" current={path.includes('/transactions')}
           >{t('Transactions', '事务')}</Link
         >{#if $model.sessionReady && canReadCheckpoints($model.session)}
           <Link href={checkpointsRoute} current={!!checkpointLocation(path)}>{t('Checkpoints', '检查点')}</Link>
@@ -723,6 +729,8 @@
           {:else if path.endsWith('/policing') && $model.interface.value}
             {#key path}<PolicingEditor item={$model.interface.value} model={$model} {desktop} />{/key}
           {:else}<InterfaceDetail model={$model} {expert} {desktop} />{/if}
+        {:else if path === workspaceDriftRoute}
+          <WorkspaceDrift model={$model} {expert} {tick} {locale} />
         {:else if checkpointLocation(path)}
           <Checkpoints model={$model} {expert} {desktop} />
         {:else if path.startsWith('/changes/') && path !== '/changes/transactions'}
@@ -923,6 +931,9 @@
           <About {locale} {expert} contract={$model.aboutContract} runtime={$model.aboutRuntime}
             showHealth={$model.sessionReady && has($model.session, 'state.read')}
             showDiagnostics={$model.sessionReady && (canObserveDiagnostics($model.session) || canSampleInterfaceCounters($model.session))} />
+        {:else if path === aaaRoute}
+          <LocalAAA load={$model.aaa} sessionReady={$model.sessionReady}
+            permitted={has($model.session, aaaCapability)} {locale} {expert} />
         {:else if access}
           <AccessDirectory model={$model} {locale} {expert} />
         {:else if path === '/administration'}

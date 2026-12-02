@@ -1,5 +1,5 @@
 import type {
-  CertificatePage, ContractInfo, RolePage, Runtime, Session, TokenPage, UserPage,
+  CertificatePage, ContractInfo, LocalAAAStatus, RolePage, Runtime, Session, TokenPage, UserPage,
 } from '../../clients/typescript/public-v1.generated';
 import { label, type Locale } from './preferences.ts';
 
@@ -8,6 +8,8 @@ export const aboutRoute = '/admin/about';
 export const userAccessRoute = '/admin/access/users';
 export const tokensRoute = '/admin/access/api-tokens';
 export const tlsRoute = '/admin/access/tls';
+export const aaaRoute = '/admin/access/aaa';
+export const aaaCapability = 'access.aaa.manage';
 
 type SecurityPages = { users: UserPage; roles: RolePage; tokens: TokenPage; certificates: CertificatePage };
 export type SecurityKind = keyof SecurityPages;
@@ -67,6 +69,21 @@ const managementID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+export function checkedLocalAAA(value: unknown): LocalAAAStatus | null {
+  if (!isObject(value) || value.resource_kind !== 'aaa' || typeof value.id !== 'string' ||
+      !managementID.test(value.id) || value.sequence !== '0' || !Array.isArray(value.allowed_actions) ||
+      value.allowed_actions.length !== 0 || !Array.isArray(value.active_chain) ||
+      value.active_chain.length !== 1 || value.active_chain[0] !== 'local' ||
+      value.fallback_mode !== 'manual-local-sign-in' || value.tacacs_status !== 'unavailable' ||
+      value.tacacs_reason !== 'AUTH_PROVIDER_UNAVAILABLE' || value.provider_test !== 'not-supported' ||
+      !isObject(value.source) || value.source.provider_id !== 'manager-auth' ||
+      value.source.authority !== 'local-auth-policy' || value.source.freshness !== 'fresh' ||
+      value.source.confidence !== 'proven' || typeof value.source.observed_at !== 'string' ||
+      !Number.isFinite(Date.parse(value.source.observed_at))) return null;
+  if ((value.state === 'local-only' && value.local_administrator === 'present') ||
+      (value.state === 'degraded' && value.local_administrator === 'missing')) return value as LocalAAAStatus;
+  return null;
 }
 function ids(value: unknown) {
   return Array.isArray(value) && value.length <= 128 && value.every((item) =>

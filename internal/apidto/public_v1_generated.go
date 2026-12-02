@@ -2065,6 +2065,31 @@ type AAACommand struct {
 	Servers       []map[string]json.RawMessage `json:"servers"`
 	LocalFallback bool                         `json:"local_fallback"`
 }
+type LocalAAAStatus struct {
+	Id                 Id                         `json:"id"`
+	State              string                     `json:"state"`
+	Sequence           Sequence                   `json:"sequence"`
+	ResourceKind       string                     `json:"resource_kind"`
+	Source             Source                     `json:"source"`
+	AllowedActions     []string                   `json:"allowed_actions"`
+	ActiveChain        []string                   `json:"active_chain"`
+	LocalAdministrator string                     `json:"local_administrator"`
+	FallbackMode       string                     `json:"fallback_mode"`
+	TacacsStatus       string                     `json:"tacacs_status"`
+	TacacsReason       string                     `json:"tacacs_reason"`
+	ProviderTest       string                     `json:"provider_test"`
+	ExtraFields        map[string]json.RawMessage `json:"-"`
+}
+
+func (v *LocalAAAStatus) UnmarshalJSON(data []byte) error {
+	type plain LocalAAAStatus
+	return decodeOpen(data, (*plain)(v), &v.ExtraFields)
+}
+func (v LocalAAAStatus) MarshalJSON() ([]byte, error) {
+	type plain LocalAAAStatus
+	return encodeOpen(plain(v), v.ExtraFields)
+}
+
 type CertificateCommand struct {
 	RequestId      RequestId `json:"request_id"`
 	CertificatePem string    `json:"certificate_pem"`

@@ -191,6 +191,7 @@ export type TokenCommand = { "request_id": RequestId; "name": string; "scopes": 
 export type EmptyCommand = { "request_id": RequestId };
 export type Reauthentication = { "password": string };
 export type AAACommand = { "request_id": RequestId; "servers": Array<{ "host": string; "port": number; "secret_ref": Id; "timeout_seconds": number }>; "local_fallback": boolean };
+export type LocalAAAStatus = { "id": Id; "state": "local-only" | "degraded"; "sequence": Sequence; "resource_kind": "aaa"; "source": Source; "allowed_actions": Array<string>; "active_chain": Array<"local">; "local_administrator": "present" | "missing"; "fallback_mode": "manual-local-sign-in"; "tacacs_status": "unavailable"; "tacacs_reason": "AUTH_PROVIDER_UNAVAILABLE"; "provider_test": "not-supported"; [key: string]: unknown };
 export type CertificateCommand = { "request_id": RequestId; "certificate_pem": string; "private_key_pem": string };
 export type SettingsCommand = { "request_id": RequestId; "locale": "zh-CN" | "en-US"; "theme": "light" | "dark" | "system"; "view_mode": "standard" | "expert" };
 export type DiagnosticCommand = { "request_id": RequestId; "template_id": string; "target_ref": ResourceRef; "duration_seconds": number; "options": { "count": number; "timeout_ms": number } };

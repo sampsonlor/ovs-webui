@@ -29,9 +29,9 @@ var uiRoute = regexp.MustCompile(`^/(?:` +
 	`switching(?:/(?:bonds|vlans|topology|openflow(?:/(?:flows|groups-meters))?|` +
 	`(?:tunnels|mirrors)(?:/(?:new|` + routeID + `))?|(?:spanning-tree|isolation|multicast|qos)(?:/` + routeID + `)?))?|` +
 	`(?:switching/)?(?:ports(?:/` + routeID + `(?:/vlan)?)?|bridges(?:/` + routeID + `)?|interfaces(?:/` + routeID + `(?:/(?:mtu|policing))?)?)|` +
-	`changes/(?:candidate|workspace(?:/diff)?|(?:candidates|validations|apply)/` + routeID + `|transactions(?:/` + routeID + `)?|checkpoints(?:/` + routeV4 + `)?)|` +
+	`changes/(?:candidate|drift|workspace(?:/diff)?|(?:candidates|validations|apply)/` + routeID + `|transactions(?:/` + routeID + `)?|checkpoints(?:/` + routeV4 + `)?)|` +
 	`operations/(?:health|diagnostics|support-bundles?|packet-capture|(?:jobs|events|audit)(?:/` + routeID + `)?)|` +
-	`admin/(?:settings|about|management-plane|configuration|configuration-transfer|ovs-lifecycle|access/(?:users|api-tokens|tls)|capabilities(?:/` + routeV4 + `)?)|` +
+	`admin/(?:settings|about|management-plane|configuration|configuration-transfer|ovs-lifecycle|access/(?:users|api-tokens|tls|aaa)|capabilities(?:/` + routeV4 + `)?)|` +
 	`visibility(?:/(?:local-topology|dpdk|offload|(?:telemetry|statistics|neighbors|lldp|fdb|endpoints)(?:/` + routeUUID + `)?))?` +
 	`)?$`)
 

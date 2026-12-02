@@ -239,8 +239,13 @@ func (a *Authentication) Read(ctx context.Context, s publicapi.Subject, q public
 	if err != nil {
 		return publicapi.Response{}, authError(err)
 	}
-	if q.Operation.ID == "listCertificates" && result.Status == http.StatusOK {
-		result.Body, err = a.withTLSEnrollment(ctx, result.Body)
+	if result.Status == http.StatusOK {
+		switch q.Operation.ID {
+		case "listCertificates":
+			result.Body, err = a.withTLSEnrollment(ctx, result.Body)
+		case "readCertificate":
+			result.Body, err = certificateConnectionEvidence(result.Body, q.Path["certificate_id"], s.TLSIdentity)
+		}
 		if err != nil {
 			return publicapi.Response{}, err
 		}

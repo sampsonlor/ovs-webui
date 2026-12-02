@@ -5,7 +5,7 @@ const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);
 const fixture = JSON.parse(Buffer.concat(chunks));
 const route = fixture.origin + '/admin/access/tls';
-const open = (home) => chromium.launchPersistentContext(home + '/profile', {
+const open = (home, profile = 'profile') => chromium.launchPersistentContext(home + '/' + profile, {
   channel: 'chromium', headless: true, viewport: { width: 1440, height: 1000 },
   env: { ...process.env, HOME: home, XDG_CONFIG_HOME: home + '/config', XDG_DATA_HOME: home + '/.local/share' },
   serviceWorkers: 'block',
@@ -22,7 +22,7 @@ try {
 
   stage = 'trusted-profile';
   context = await open(fixture.trusted_home);
-  const page = context.pages()[0] ?? await context.newPage();
+  let page = context.pages()[0] ?? await context.newPage();
   page.setDefaultTimeout(12000);
   assert.equal((await page.goto(route))?.status(), 200);
   assert.equal(await page.evaluate(() => window.isSecureContext), true);
@@ -120,9 +120,95 @@ try {
   assert.equal(await key.count(), 0);
   assert.equal(await submit.count(), 0);
   await expect(page.getByRole('cell', { name: 'validated', exact: true })).toBeVisible();
+
+  stage = 'activate';
+  const certificateID = receipt.resource_ref.id;
+  const resource = '/certificates/' + certificateID;
+  const lifecycle = () => page.getByRole('region', { name: 'Certificate activation', exact: true });
+  const select = () => lifecycle().getByLabel('Certificate to review', { exact: true });
+  const readCurrent = () => lifecycle().getByRole('button', { name: 'Review current certificate', exact: true });
+  const startTrial = lifecycle().getByRole('button', { name: 'Start certificate trial', exact: true });
+  const authorizedRead = (path) => page.evaluate(async (target) => {
+    const response = await fetch('/api/v1' + target, { cache: 'no-store', credentials: 'same-origin' });
+    if (!response.ok) throw new Error('TLS evidence unavailable');
+    return response.json();
+  }, path);
+  const previous = await authorizedRead('/certificates/' + fixture.active_certificate);
+  assert.equal(previous.state, 'active');
+  assert.equal(previous.tls_served_on_connection, true);
+  assert.equal(candidate.tls_served_on_connection, false);
+  await select().selectOption(certificateID);
+  await readCurrent().click();
+  await expect(lifecycle().getByText('Certificate activation and confirmation require the desktop view.', { exact: true })).toBeVisible();
+  assert.equal(await startTrial.count(), 0);
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await expect(startTrial).toBeDisabled();
+  let confirmationPosts = 0;
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/confirmations')) confirmationPosts++;
+  });
+  await lifecycle().getByRole('checkbox', { name: 'Start the trial for this reviewed certificate.', exact: true }).check();
+  const activation = reply(resource + '/activations', 'POST');
+  await startTrial.click();
+  const actResponse = await activation;
+  assert.equal(actResponse.status(), 202);
+  assert.equal(actResponse.request().headers()['if-match'], '"' + candidate.revision + '"');
+  const activationReceipt = await actResponse.json();
+  assert.deepEqual(activationReceipt.resource_ref, { id: certificateID, kind: 'certificate' });
+  await expect(lifecycle().getByText('Trial request recorded. Review the current connection and deadline.', { exact: true })).toBeVisible();
+  const trial = await authorizedRead(resource);
+  assert.equal(trial.state, 'awaiting-confirmation');
+  assert.equal(trial.tls_activation_job_ref.id, activationReceipt.job_id);
+  assert.equal(confirmationPosts, 0);
+
+  stage = 'fresh-confirmation';
+  // Reopen in a new browser process with the same independent NSS trust
+  // directory. Cookies for this synthetic session are handed off in memory.
+  const cookies = (await context.cookies(fixture.origin)).filter((cookie) => cookie.name === '__Host-ovs_session');
+  assert.equal(cookies.length, 1);
   await context.close();
   context = null;
-  console.log(JSON.stringify({ certificate_id: receipt.resource_ref.id }));
+  context = await open(fixture.trusted_home, 'fresh-confirmation');
+  await context.addCookies(cookies);
+  page = context.pages()[0] ?? await context.newPage();
+  page.setDefaultTimeout(12000);
+  assert.equal((await page.goto(route + '?filter=' + certificateID))?.status(), 200);
+  await select().selectOption(certificateID);
+  await readCurrent().click();
+  await expect(lifecycle().getByText('The service used this certificate on the review connection. Confirmation checks its own connection.',
+    { exact: true })).toBeVisible();
+  const confirmButton = lifecycle().getByRole('button', { name: 'Confirm certificate', exact: true });
+  await expect(confirmButton).toBeDisabled();
+  await lifecycle().getByRole('checkbox', { name: 'Confirm this certificate for the management service.', exact: true }).check();
+  const confirmation = reply(resource + '/confirmations', 'POST');
+  await confirmButton.click();
+  const confirmResponse = await confirmation;
+  assert.equal(confirmResponse.status(), 202);
+  assert.equal(confirmResponse.request().headers()['if-match'], '"' + trial.revision + '"');
+  const confirmReceipt = await confirmResponse.json();
+  assert.deepEqual(confirmReceipt.resource_ref, activationReceipt.resource_ref);
+  assert.notEqual(confirmReceipt.job_id, activationReceipt.job_id);
+
+  stage = 'terminal-evidence';
+  const originalPath = (entry) => '/requests/' + entry.request_id + '?domain=management&epoch=' + entry.request_epoch;
+  const [current, activationJob, activationOriginal, confirmOriginal] = await Promise.all([
+    authorizedRead(resource), authorizedRead('/jobs/' + activationReceipt.job_id),
+    authorizedRead(originalPath(activationReceipt)), authorizedRead(originalPath(confirmReceipt)),
+  ]);
+  assert.equal(current.state, 'active');
+  assert.equal(current.tls_served_on_connection, true);
+  assert.equal(activationJob.state, 'succeeded');
+  assert.equal(activationJob.confirmation_state, 'confirmed');
+  for (const [entry, original] of [[activationReceipt, activationOriginal], [confirmReceipt, confirmOriginal]]) {
+    assert.equal(original.state, 'completed');
+    assert.equal(original.request_id, entry.request_id);
+    assert.equal(original.correlation_id, entry.correlation_id);
+    assert.equal(original.job_ref.id, entry.job_id);
+    assert.deepEqual(original.resource_ref, entry.resource_ref);
+  }
+  await context.close();
+  context = null;
+  console.log(JSON.stringify({ certificate_id: certificateID }));
 } catch {
   // Browser diagnostics may include a form value or network command. Retain only a fixed stage label.
   console.error('TLS_BROWSER_STAGE=' + stage);
