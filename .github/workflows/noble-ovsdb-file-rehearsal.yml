@@ -7,6 +7,9 @@ on:
       - .github/workflows/noble-ovsdb-file-rehearsal.yml
       - tests/packaging/NOBLE_OVSDB_REHEARSAL.md
       - tests/packaging/noble_apt_candidate.py
+      - tests/packaging/noble_stock_candidate_install.py
+      - tests/packaging/test_noble_stock_candidate_install.py
+      - tests/packaging/NOBLE_STOCK_CANDIDATE_INSTALL.md
       - tests/packaging/noble_ovs_boot_rehearsal.py
       - tests/packaging/noble_ovs_conversion_rehearsal.py
       - tests/packaging/noble_ovs_daemon_rehearsal.py
@@ -22,6 +25,12 @@ on:
       - internal/runtimehost/ovs_artifact_linux.go
       - cmd/ovs-mgrd/runtime_lifecycle_linux.go
   workflow_dispatch:
+    inputs:
+      validate_stock_candidate_install:
+        description: Validate initial stock OVS installation in a separate disposable Noble guest
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -61,7 +70,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$FIXTURE_REVISION"
           PYTHONPATH=tests/packaging python3 -B -m unittest \
             test_noble_ovs_transition_inputs test_noble_ovs_conversion_rehearsal \
-            test_noble_ovs_daemon_rehearsal test_noble_ovs_boot_rehearsal test_noble_apt_candidate
+            test_noble_ovs_daemon_rehearsal test_noble_ovs_boot_rehearsal test_noble_apt_candidate \
+            test_noble_stock_candidate_install
       - name: Prepare QEMU tools on the disposable runner
         shell: bash
         env:
@@ -75,6 +85,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Verify signed inputs and run native conversion and daemon handoff
+        id: noble-evidence
         shell: bash
         run: |
           work=$(mktemp -d "$RUNNER_TEMP/noble-ovsdb-inputs.XXXXXXXX")
@@ -180,10 +191,73 @@ jobs:
             [.phases.prior.schema, .phases.candidate.schema, .phases.restored.schema] == ["8.5.0", "8.5.1", "8.5.0"] and
             all(.phases[]; .forwarding.after > .forwarding.before)
           ' "$report/two-boot-rollback.json" >/dev/null
+          printf 'signed_work=%s\n' "$work" >> "$GITHUB_OUTPUT"
       - name: Retain signed input lineage and native rollback evidence
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: noble-${{ matrix.arch }}-ovsdb-file-rehearsal
           path: ${{ runner.temp }}/noble-ovsdb-file-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Validate stock candidate in a separate disposable Noble guest
+        if: >-
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+          (github.event_name == 'workflow_dispatch' && inputs.validate_stock_candidate_install)
+        timeout-minutes: 22
+        shell: bash
+        env:
+          NOBLE_SIGNED_WORK: ${{ steps.noble-evidence.outputs.signed_work }}
+          OVS_WEBUI_CI_NOBLE_STOCK_INSTALL: '1'
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = "$FIXTURE_MACHINE"
+          test "$(git rev-parse HEAD)" = "$FIXTURE_REVISION"
+          work="$NOBLE_SIGNED_WORK"
+          observed="$RUNNER_TEMP/noble-ovsdb-file-evidence"
+          report="$RUNNER_TEMP/noble-stock-candidate-install-evidence"
+          mkdir -m 0700 "$report"
+          cmp -s "$observed/signed-inputs.json" "$work/signed/manifest.json"
+          cmp -s "$observed/stock-apt-inputs.json" "$work/signed/stock-apt-inputs.json"
+          input_sha=$(sha256sum "$work/signed/manifest.json" | cut -d ' ' -f 1)
+          stock_sha=$(sha256sum "$work/signed/stock-apt-inputs.json" | cut -d ' ' -f 1)
+          timeout --kill-after=10s 20m python3 -B tests/packaging/noble_stock_candidate_install.py run \
+            --arch "$FIXTURE_ARCH" --inputs "$work/signed" --libraries "$work/libraries" \
+            --manifest-sha256 "$input_sha" > "$report/stock-candidate-install.json"
+          jq -e --arg arch "$FIXTURE_ARCH" --arg input_sha "$input_sha" --arg stock_sha "$stock_sha" \
+            --slurpfile observed "$observed/candidate-apt-setup.json" '
+            . as $r | $observed[0] as $p
+            | $r.scope == "native-isolated-noble-stock-candidate-install"
+              and $r.architecture == $arch and $r.package_method == "local-dpkg-install"
+              and $r.boot_id != $p.boot_id and $r.overlay_sha256 != $p.overlay_sha256
+              and $r.daemon_manifest_sha256 == $input_sha and $p.daemon_manifest_sha256 == $input_sha
+              and $r.stock_receipt_sha256 == $stock_sha and $p.stock_receipt_sha256 == $stock_sha
+              and $r.reviewed_simulation_actions_sha256 == $p.actions_sha256
+              and ($r.before_dpkg_status_sha256 | test("^[0-9a-f]{64}$"))
+              and ($r.after_dpkg_status_sha256 | test("^[0-9a-f]{64}$"))
+              and $r.before_dpkg_status_sha256 != $r.after_dpkg_status_sha256
+              and ($r.installed_packages | length) == 7
+              and ([$r.installed_packages[] | {package, sha256}] | sort_by(.package))
+                  == ([$p.inputs[] | {package, sha256}] | sort_by(.package))
+              and ([$r.installed_packages[] | {package, architecture, version}] | sort_by(.package))
+                  == ([$p.actions[] | select(.action == "Inst") | {package, architecture, version}] | sort_by(.package))
+              and $r.services_before.policy_exit == 101 and $r.services_after.policy_exit == 101
+              and ($r.services_after.masked_inactive | sort)
+                  == ["openvswitch-switch.service", "ovs-record-hostname.service", "ovs-vswitchd.service", "ovsdb-server.service"]
+              and $r.installed_runtime.schema == "8.5.1" and $r.installed_runtime.dummy_bridge_observed
+              and ($r.installed_runtime.processes | keys) == ["ovs-vswitchd", "ovsdb-server"]
+          ' "$report/stock-candidate-install.json" >/dev/null
+          cp "$observed/candidate-apt-setup.json" "$observed/stock-apt-inputs.json" "$observed/signed-inputs.json" "$report/"
+          jq -n --arg commit "$FIXTURE_REVISION" --arg arch "$FIXTURE_ARCH" \
+            --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            '{commit: $commit, architecture: $arch, run: $run, attempt: $attempt}' > "$report/source.json"
+      - name: Retain isolated native stock candidate installation evidence
+        if: >-
+          (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+          (github.event_name == 'workflow_dispatch' && inputs.validate_stock_candidate_install)
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: noble-${{ matrix.arch }}-stock-candidate-install
+          path: ${{ runner.temp }}/noble-stock-candidate-install-evidence/
           if-no-files-found: error
           retention-days: 7

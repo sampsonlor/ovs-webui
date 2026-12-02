@@ -62,7 +62,7 @@ LIFECYCLE_STAGES = ("prior-installed", "operator-bootstrap-verified", "pre-upgra
                     "default-removal-preserved-state", "reinstall-verified")
 POST_UPGRADE_RECOVERY = "worker-terminated-after-deb-commit"
 GUEST_ACTIONS = frozenset({"prepare", "upload-input", "readonly-inputs", "stage-offline-ovs", "stage-native-ovs-rpms", "start-ovs-fixture", "observe-ovs-fixture",
-                           "exercise", "candidate-fresh-install", "reboot", "verify-reboot", "candidate-apt-setup-plan", "prepare-restore-isolation", "verify-restore-isolation",
+                           "exercise", "candidate-fresh-install", "reboot", "verify-reboot", "candidate-apt-setup-plan", "candidate-stock-install", "prepare-restore-isolation", "verify-restore-isolation",
                            "prepare-restore-install", "verify-restore-install"})
 GUEST_FIXTURE_STAGES = (
     "ovs-fixture-guard-verified", "ovs-fixture-inputs-verified", "ovs-fixture-unit-prepared",

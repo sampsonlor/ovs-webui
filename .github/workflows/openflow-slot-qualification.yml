@@ -1,0 +1,63 @@
+name: OVS 3.3.9 OpenFlow slot qualification
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/openflow-slot-qualification.yml'
+      - 'extensions/ovs-witness/3.3.9/flow-slot.patch'
+      - 'tests/ovs_witness/flow_slot_build.sh'
+      - 'tests/ovs_witness/flow_slot_native.py'
+  workflow_dispatch:
+    inputs:
+      qualify:
+        description: Run the disposable OVS 3.3.9 proof
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  qualify:
+    if: >-
+      github.repository == 'sampsonlor/ovs-webui' &&
+      ((github.event_name == 'pull_request' &&
+        github.event.pull_request.head.repo.full_name == github.repository) ||
+       (github.event_name == 'workflow_dispatch' && inputs.qualify))
+    name: OVS 3.3.9 read-only slot (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            machine: x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            machine: aarch64
+    env:
+      FIXTURE_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+      OVS_WITNESS_VERSION: '3.3.9'
+      OVS_FLOW_SLOT_QUALIFICATION: '1'
+      EXPECTED_MACHINE: ${{ matrix.machine }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: ${{ env.FIXTURE_REVISION }}
+      - name: Install the isolated upstream build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential autoconf automake libtool pkg-config libssl-dev python3-six iproute2 util-linux kmod
+      - name: Build and qualify the exact 3.3.9 slot in private network namespaces
+        run: bash tests/ovs_witness/flow_slot_build.sh
+      - name: Retain build inputs and native qualification evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: openflow-slot-3.3.9-${{ matrix.arch }}
+          path: test-results/openflow-slot/
+          if-no-files-found: ignore
+          retention-days: 7
