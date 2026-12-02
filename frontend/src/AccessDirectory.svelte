@@ -8,6 +8,7 @@
   import RoleActions from './RoleActions.svelte';
   import TokenActions from './TokenActions.svelte';
   import UserActions from './UserActions.svelte';
+  import TLSEnrollment from './TLSEnrollment.svelte';
 
   let { model, locale, expert }: { model: Model; locale: Locale; expert: boolean } = $props();
   const kind = $derived(securityKind(model.path, model.query));
@@ -71,6 +72,12 @@
   {#if kind === 'roles' && model.sessionReady && canReadSecurity(model.session, 'roles')}
     {#key (model.session?.principal_id ?? '') + model.query}
       <RoleActions {model} {locale} roles={selected?.kind === 'roles' ? selected.data.items : []} />
+    {/key}
+  {/if}
+
+  {#if kind === 'certificates' && model.sessionReady && canReadSecurity(model.session, 'certificates')}
+    {#key (model.session?.principal_id ?? '') + model.query}
+      <TLSEnrollment {model} {locale} page={selected?.kind === 'certificates' ? selected.data : null} />
     {/key}
   {/if}
 

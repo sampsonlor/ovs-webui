@@ -56,6 +56,8 @@ import {
   roleResultID,
   type RoleDraft,
 } from './role-actions.ts';
+import { checkedSecurityPage } from './administration.ts';
+import { tlsEnrollment, tlsEnrollmentAuthority, tlsEnrollmentPath, validTLSCandidateInput, type TLSCandidateInput } from './tls-enrollment.ts';
 
 export class APIError extends Error {
   status: number;
@@ -122,7 +124,7 @@ export class API {
       !/^[0-9a-f-]{36}$/.test(p.request_epoch) ||
       !['workspace', 'management'].includes(p.request_domain) ||
       ((p.path === tokenIssuePath || tokenRevocationID(p.path)) && p.request_domain !== 'management') ||
-      (isUserCommand(p.path) && p.request_domain !== 'management') ||
+      ((isUserCommand(p.path) || p.path === tlsEnrollmentPath) && p.request_domain !== 'management') ||
       (roleCommandPath(p.path) && p.request_domain !== 'management') ||
       (p.path === checkpointRestorePath &&
         (p.request_domain !== 'workspace' || !isManagementID(p.expected_candidate_id))) ||
@@ -177,6 +179,7 @@ export class API {
     return this.withRequestLock(() => {
       if (roleCommandPath(path)) throw new Error('ROLE_REVIEW_CHANGED');
       if (isUserCommand(path)) throw new Error('USER_REVIEW_CHANGED');
+      if (path === tlsEnrollmentPath) throw new Error('TLS_REVIEW_CHANGED');
       if (path !== checkpointRestorePath) return this.dispatch<T>(path, method, domain, body, revision);
       if (domain !== 'workspace' || !review || !isManagementID(review.id) ||
           !isManagementID(revision) || !review.stillCurrent())
@@ -215,6 +218,24 @@ export class API {
       if (!path || !stillCurrent() || !canRevokeToken(this.session, token) || tokenElevationRemaining(this.session) <= 0)
         throw new Error('TOKEN_REVIEW_CHANGED');
       return this.dispatch<Accepted>(path, 'POST', 'management', {});
+    });
+  }
+  createTLSCandidate(input: TLSCandidateInput, stillCurrent: () => boolean): Promise<Accepted> {
+    return this.withRequestLock(async () => {
+      const authority = tlsEnrollmentAuthority(this.session);
+      const approved = () => !!authority && stillCurrent() && tlsEnrollmentAuthority(this.session) === authority &&
+        tokenElevationRemaining(this.session) > 0 && (typeof window === 'undefined' ||
+          window.isSecureContext && window.location.protocol === 'https:' && window.innerWidth >= 1100);
+      const material = { certificate_pem: input.certificate_pem, private_key_pem: input.private_key_pem };
+      if (!approved() || !validTLSCandidateInput(material)) throw new Error('TLS_REVIEW_CHANGED');
+      if (this.pending()) throw new Error('REQUEST_RECOVERY_REQUIRED');
+      const current = checkedSecurityPage('certificates', await this.read('/certificates?limit=1'));
+      if (!approved() || current?.kind !== 'certificates' || tlsEnrollment(current.data) !== 'managed')
+        throw new Error('TLS_ENROLLMENT_UNAVAILABLE');
+      const currentSession = await this.read<Session>('/session');
+      if (!approved() || tlsEnrollmentAuthority(currentSession) !== authority || tokenElevationRemaining(currentSession) <= 0)
+        throw new Error('TLS_REVIEW_CHANGED');
+      return this.dispatch<Accepted>(tlsEnrollmentPath, 'POST', 'management', material);
     });
   }
   createLocalUser(input: LocalUserInput, stillCurrent: () => boolean): Promise<Accepted> {
@@ -365,7 +386,8 @@ export class API {
           data.request_domain !== domain ||
           data.request_epoch !== pending.request_epoch ||
           !uuid(data.job_id) ||
-          ((roleCommandPath(path) || isUserCommand(path)) && !isManagementID(data.job_id)) ||
+          ((roleCommandPath(path) || isUserCommand(path) || path === tlsEnrollmentPath) && !isManagementID(data.job_id)) ||
+          (path === tlsEnrollmentPath && !isManagementID(data.correlation_id)) ||
           !this.resourceMatches(path, data.resource_ref, data.job_id) ||
           ((path === linkLACPPath || path === interfaceCounterPath) &&
             (accepted?.kind !== submitted?.kind ||
@@ -384,6 +406,16 @@ export class API {
   }
   async recover(): Promise<RequestReceipt> {
     return this.withRequestLock(() => this.recoverOriginal());
+  }
+  recoverTLSCandidate(reviewed: Pending, stillCurrent: () => boolean): Promise<RequestReceipt> {
+    return this.withRequestLock(() => {
+      const pending = this.pending();
+      if (!stillCurrent() || !tlsEnrollmentAuthority(this.session) || !pending || pending.path !== tlsEnrollmentPath ||
+          pending.path !== reviewed.path || pending.principal_id !== reviewed.principal_id ||
+          pending.request_id !== reviewed.request_id || pending.request_domain !== reviewed.request_domain ||
+          pending.request_epoch !== reviewed.request_epoch) throw new Error('TLS_REVIEW_CHANGED');
+      return this.recoverOriginal();
+    });
   }
   recoverManagedUser(reviewed: Pending, stillCurrent: () => boolean): Promise<RequestReceipt> {
     return this.withRequestLock(() => {
@@ -418,6 +450,7 @@ export class API {
       this.forget(pending);
       return receipt;
     }
+    if (pending.path === tlsEnrollmentPath && receipt.state !== 'completed') return receipt;
     // Unknown future receipt states cannot unlock another configuration command.
     if (['accepted', 'completed'].includes(receipt.state)) {
       if (
@@ -426,9 +459,10 @@ export class API {
           receipt.resource_ref,
           receipt.job_ref?.id,
         ) ||
-        ((roleCommandPath(pending.path) || isUserCommand(pending.path)) && (
+        ((roleCommandPath(pending.path) || isUserCommand(pending.path) || pending.path === tlsEnrollmentPath) && (
           receipt.job_ref?.kind !== 'job' || !isManagementID(receipt.job_ref.id)
         )) ||
+        (pending.path === tlsEnrollmentPath && !isManagementID(receipt.correlation_id)) ||
         ((pending.path === linkLACPPath ||
           pending.path === interfaceCounterPath ||
           pending.path === capturePath ||
@@ -475,6 +509,8 @@ export class API {
     if (path === capturePath) return this.referenceMatches('interface', value);
     const token = tokenRevocationID(path);
     if (token) return this.referenceMatches('token', value) && (value as { id: string }).id === token;
+    if (path === tlsEnrollmentPath)
+      return this.referenceMatches('certificate', value) && isManagementID((value as { id: string }).id);
     if (path === userCreatePath) return this.referenceMatches('user', value);
     const user = userChangeID(path) ?? userPasswordID(path);
     if (user) return this.referenceMatches('user', value) && (value as { id: string }).id === user;

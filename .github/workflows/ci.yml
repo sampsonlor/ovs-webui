@@ -235,7 +235,7 @@ jobs:
       - name: Install ephemeral OVS test prerequisites
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y openvswitch-switch build-essential autoconf automake libtool pkg-config libssl-dev python3-six
+          sudo apt-get install --no-install-recommends -y openvswitch-switch build-essential autoconf automake libtool pkg-config libssl-dev libnss3-tools python3-six
       - name: Offline paired backup and per-owner staged recovery with live OVS forwarding
         if: runner.environment == 'github-hosted'
         run: |
@@ -617,7 +617,7 @@ jobs:
       - name: Real authentication, encrypted sessions and revocation across daemon restarts
         run: sudo -- python3 tests/daemon/authentication.py --bin-dir outputs/runtime
       - name: Encrypted TLS identity, fresh connection confirmation and real recovery deadline
-        run: sudo -- python3 tests/daemon/tls_lifecycle.py --bin-dir outputs/runtime
+        run: sudo -- env PLAYWRIGHT_BROWSERS_PATH=/tmp/ovs-frontend-browsers python3 tests/daemon/tls_lifecycle.py --bin-dir outputs/runtime --browser-node "$(command -v node)"
       - name: Native OVSDB inventory, identity reconciliation and upstream schema matrix
         run: |
           for schema in 3.3.9 3.7.1 4.0.0; do
