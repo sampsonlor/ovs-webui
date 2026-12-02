@@ -8,6 +8,7 @@
   import Status from './Status.svelte';
   import LoadNotice from './LoadNotice.svelte';
   import VlanEditor from './VlanEditor.svelte';
+  import PortFavorites from './PortFavorites.svelte';
   import Changes from './Changes.svelte';
   import Checkpoints from './Checkpoints.svelte';
   import WorkspaceDrift from './WorkspaceDrift.svelte';
@@ -15,6 +16,8 @@
   import Interfaces from './Interfaces.svelte';
   import InterfaceDetail from './InterfaceDetail.svelte';
   import Evidence from './Evidence.svelte';
+  import Jobs from './Jobs.svelte';
+  import { jobsRoute } from './jobs-page';
   import MTUEditor from './MTUEditor.svelte';
   import PolicingEditor from './PolicingEditor.svelte';
   import TopologyEditor from './TopologyEditor.svelte';
@@ -29,6 +32,8 @@
   import Acceleration from './Acceleration.svelte';
   import { accelerationKind, canReadAcceleration, dpdkRoute, offloadRoute } from './acceleration';
   import { canReadOpenFlow, isOpenFlowRoute, openFlowRoute } from './openflow';
+  import { openFlowControllersRoute } from './openflow-controllers';
+  import OpenFlowControllers from './OpenFlowControllers.svelte';
   import { canUseVlanTransfer, vlanTransferRoute } from './vlan-transfer';
   import { canReadOVSLifecycle, ovsLifecycleRoute } from './ovs-lifecycle';
   import {
@@ -49,8 +54,11 @@
   import Capabilities from './Capabilities.svelte';
   import { capabilitiesRoute, healthRoute, isManagementHealthRoute, managementPlaneRoute } from './management-observation';
   import { canReadCheckpoints, checkpointLocation, checkpointsRoute } from './checkpoints';
+  import { backupRestoreRoute, canReadBackupRestore } from './backup-restore';
+  import BackupRestore from './BackupRestore.svelte';
   import {
     canObserveDiagnostics,
+    canCancelInterfaceCounter,
     canSampleInterfaceCounters,
     diagnosticsRoute,
     interfaceCounterJobPortID,
@@ -60,6 +68,8 @@
   import { capturePermission, captureRoute, isCaptureJob } from './packet-capture';
   import AccessDirectory from './AccessDirectory.svelte';
   import LocalAAA from './LocalAAA.svelte';
+  import ManagementNetwork from './ManagementNetwork.svelte';
+  import { canObserveManagementNetwork, managementNetworkRoute } from './management-network';
   import SystemSettings from './SystemSettings.svelte';
   import About from './About.svelte';
   import NavigationEvidence from './NavigationEvidence.svelte';
@@ -333,7 +343,7 @@
         <Link href="/switching/qos" current={path.startsWith('/switching/qos')}>{t('QoS & Queues', 'QoS 与队列')}</Link>
         <Link href="/switching/isolation" current={path.startsWith('/switching/isolation')}>{t('Port isolation', '端口隔离')}</Link>
         {#if $model.sessionReady && canReadOpenFlow($model.session)}
-          <Link href={openFlowRoute} current={isOpenFlowRoute(path)}>OpenFlow</Link>
+          <Link href={openFlowRoute} current={isOpenFlowRoute(path) || path === openFlowControllersRoute}>OpenFlow</Link>
         {/if}
         {#if expert}<Link href="/interfaces" current={path.startsWith('/interfaces')}>{t('Interfaces', '接口')}</Link>{/if}
       </div>
@@ -367,6 +377,9 @@
           {#if has($model.session, 'state.read')}
             <Link href={managementPlaneRoute} current={path === managementPlaneRoute}>{t('Management Plane', '管理平面')}</Link>
           {/if}
+          {#if canObserveManagementNetwork($model.session)}
+            <Link href={managementNetworkRoute} current={path === managementNetworkRoute}>{t('Management Network', '管理网络')}</Link>
+          {/if}
           {#if canReadSecurity($model.session, 'users') || canReadSecurity($model.session, 'roles')}
             <Link href={securityURL(canReadSecurity($model.session, 'users') ? 'users' : 'roles')} current={path === userAccessRoute}>
               {t('Users & Roles', '用户与角色')}
@@ -380,6 +393,9 @@
           {/if}
           {#if canReadOVSLifecycle($model.session)}
             <Link href={ovsLifecycleRoute} current={path === ovsLifecycleRoute}>{t('OVS Lifecycle', 'OVS 生命周期')}</Link>
+          {/if}
+          {#if canReadBackupRestore($model.session)}
+            <Link href={backupRestoreRoute} current={path === backupRestoreRoute}>{t('Backup & Restore', '备份与恢复')}</Link>
           {/if}
         {/if}
       </nav>
@@ -489,6 +505,8 @@
           <SwitchingRead model={$model} {locale} {expert} />
         {:else if path === searchRoute || path === localTopologyRoute}
           <NavigationEvidence model={$model} {locale} {expert} />
+        {:else if path === openFlowControllersRoute}
+          <OpenFlowControllers model={$model} {expert} {locale} {tick} />
         {:else if isOpenFlowRoute(path)}
           {#await import('./OpenFlow.svelte')}
             <p class="notice" role="status">Loading OpenFlow viewer…</p>
@@ -514,6 +532,8 @@
             >
           </header>
           <LoadNotice load={$model.ports} />
+          <PortFavorites model={$model} {tick} {locale} filter={search}>
+            {#snippet children(favoriteAction)}
           {#if $model.ports.value}
             {@const page = $model.ports.value}
             <div class="summary">
@@ -552,13 +572,19 @@
                   {#each page.items.filter((p) => `${p.name} ${p.management_id}`
                       .toLowerCase()
                       .includes(search.toLowerCase())) as p (p.management_id)}
+                    {@const favorite = favoriteAction(p)}
                     <tr
                       ><th scope="row"
                         ><Link href={`/ports/${p.management_id}`}>{p.name}</Link><small
                           >{p.kind === 'bond'
                             ? `Bond · ${p.interface_refs.length} member Interfaces`
                             : 'Port'}</small
-                        ></th
+                        >{#if favorite}
+                          <button type="button" aria-pressed={favorite.saved} onclick={favorite.change}
+                            aria-label={favorite.saved ? t('Remove ' + p.name + ' from favorites', '从收藏移除 ' + p.name) : t('Favorite ' + p.name, '收藏 ' + p.name)}>
+                            {favorite.saved ? t('Favorited', '已收藏') : t('Favorite', '收藏')}
+                          </button>
+                        {/if}</th
                       ><td
                         ><Link href={`/bridges/${p.bridge_ref.id}`}
                           >{relationship(p.bridge_ref)}</Link
@@ -600,6 +626,8 @@
               >
             </div>
           {/if}
+            {/snippet}
+          </PortFavorites>
         {:else if path.startsWith('/ports/')}
           <LoadNotice load={$model.port} />
           {#if port}
@@ -745,8 +773,10 @@
           {#key $model.query}<PacketCapture model={$model} {desktop} {expert} />{/key}
         {:else if path === capabilitiesRoute || path.startsWith(capabilitiesRoute + '/')}
           <Capabilities model={$model} {expert} />
+        {:else if path === jobsRoute}
+          <Jobs model={$model} {locale} {tick} />
         {:else if path.startsWith('/operations/events') || path.startsWith('/operations/audit')}
-          <Evidence model={$model} {expert} />
+          <Evidence model={$model} {expert} {desktop} {locale} {tick} />
         {:else if path.startsWith('/operations/') || path === '/changes/transactions' || path === '/bridges' || path.startsWith('/bridges/')}
           <header class="page-heading">
             <div>
@@ -864,7 +894,11 @@
                 <LinkLACPResult state={resource.state} load={$model.linkLACPResult} {expert} />
               {/if}
               {#if $model.sessionReady && path.startsWith('/operations/jobs/') && canSampleInterfaceCounters($model.session) && interfaceCounterJobPortID(resource, $model.session)}
-                <InterfaceCounterResult state={resource.state} load={$model.interfaceCounterResult} {expert} />
+                {@const jobID = String(resource.id)}
+                <InterfaceCounterResult state={resource.state} load={$model.interfaceCounterResult} {expert} {locale}
+                  cancel={desktop && canCancelInterfaceCounter(resource, $model.session)
+                    ? () => controller.cancelInterfaceCounter(jobID, () => desktop) : undefined}
+                  cancellationDisabled={$model.busy || !!$model.pending} />
               {/if}
               {#if $model.sessionReady && path.startsWith('/operations/jobs/') && capturePermission($model.session) &&
                   isCaptureJob(resource, $model.session) && typeof resource.id === 'string'}
@@ -917,6 +951,8 @@
           {:catch}
             <p class="notice warning" role="alert">The OVS Lifecycle page could not load.</p>
           {/await}
+        {:else if path === backupRestoreRoute}
+          <BackupRestore model={$model} {locale} {tick} />
         {:else if path === vlanTransferRoute}
           {#await import('./VlanTransfer.svelte')}
             <p class="notice" role="status">Loading configuration transfer…</p>
@@ -931,6 +967,9 @@
           <About {locale} {expert} contract={$model.aboutContract} runtime={$model.aboutRuntime}
             showHealth={$model.sessionReady && has($model.session, 'state.read')}
             showDiagnostics={$model.sessionReady && (canObserveDiagnostics($model.session) || canSampleInterfaceCounters($model.session))} />
+        {:else if path === managementNetworkRoute}
+          <ManagementNetwork load={$model.managementNetwork} sessionReady={$model.sessionReady}
+            permitted={canObserveManagementNetwork($model.session)} invalidLink={!!$model.query} {locale} {expert} {tick} />
         {:else if path === aaaRoute}
           <LocalAAA load={$model.aaa} sessionReady={$model.sessionReady}
             permitted={has($model.session, aaaCapability)} {locale} {expert} />

@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { mkdirSync, readFileSync } from 'node:fs';
 import type {
+  ManagementNetworkObservation,
   Resource,
   ResourcePage,
 } from '../../clients/typescript/public-v1.generated';
@@ -196,4 +197,45 @@ test('Health access does not grant Capabilities access in Standard or Expert', a
     page.getByRole('region', { name: 'Capability registry', exact: true }),
   ).toHaveCount(0);
   await screenshot(page, 'capabilities-withheld');
+});
+
+test('Management Network reads the host-selected observation without accepting a browser selector', async ({ page }) => {
+  const route = '/admin/management-network';
+  await login(page, 'browser-management-network', route);
+  await expect(page.getByRole('heading', { name: 'Management Network', exact: true })).toBeVisible();
+  await expect(page.getByText('The host has no approved Interface for this view.', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'View Interface', exact: true })).toHaveCount(0);
+
+  const read = await page.request.get(fixture.origin + '/api/v1/management-network');
+  expect(read.status()).toBe(200);
+  const observation: ManagementNetworkObservation = await read.json();
+  expect(observation).toMatchObject({
+    state: 'unconfigured', allowed_actions: [], interface_ref: null, instance_generation: null,
+    linux_association: 'unavailable',
+  });
+  const requests: string[] = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/api/v1/management-network')) requests.push(request.url());
+  });
+  expect((await page.goto(fixture.origin + route + '?interface=ignored'))?.status()).toBe(200);
+  await expect(page.getByText('This view uses the Interface approved on the host.')).toBeVisible();
+  expect(requests).toEqual([]);
+  await page.getByRole('link', { name: 'Open Management Network', exact: true }).click();
+  await expect(page.getByText('The host has no approved Interface for this view.', { exact: true })).toBeVisible();
+  expect(requests.length).toBeGreaterThan(0);
+  expect(requests.every((url) => url === fixture.origin + '/api/v1/management-network')).toBe(true);
+});
+
+test('Backup and Restore uses authenticated inventory and offers the offline procedure', async ({ page }) => {
+  const route = '/admin/backup-restore';
+  await login(page, 'browser-management-backup', route);
+  await expect(page.getByRole('heading', { name: 'Backup & Restore', exact: true })).toBeVisible();
+  const read = await page.request.get(fixture.origin + '/api/v1/inventory');
+  expect(read.status()).toBe(200);
+  const { instance_generation: generation } = await read.json() as { instance_generation?: string };
+  expect(generation).toMatch(/^[a-f0-9-]{36}$/);
+  await expect(page.getByText(generation ?? '', { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Management backup and restore guide', exact: true }))
+    .toHaveAttribute('href', /\/docs\/implementation\/MANAGEMENT_BACKUP_v0\.1\.md$/);
+  await expect(page.getByRole('button', { name: /^(?:Backup|Restore|Validate)/ })).toHaveCount(0);
 });

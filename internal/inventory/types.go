@@ -54,21 +54,22 @@ type Table struct {
 	Columns []Column   `json:"columns"`
 }
 type Schema struct {
-	TelemetryWrite       map[string]bool           `json:"-"`
-	Telemetry            map[string]bool           `json:"-"`
-	QoSCreate            bool                      `json:"-"`
-	QoSConfiguration     bool                      `json:"-"`
-	QoSRateWrite         bool                      `json:"-"`
-	MirrorConfiguration  bool                      `json:"-"`
-	MirrorDefaults       map[string]any            `json:"-"`
-	TunnelConfiguration  bool                      `json:"-"`
-	GraphDefaults        map[string]map[string]any `json:"-"`
-	Name                 string                    `json:"name"`
-	Version              string                    `json:"version"`
-	Digest               string                    `json:"digest"`
-	Tables               []Table                   `json:"tables"`
-	BridgeCreation       bool                      `json:"-"`
-	InternalPortCreation bool                      `json:"-"`
+	ControllerObservation bool                      `json:"-"`
+	TelemetryWrite        map[string]bool           `json:"-"`
+	Telemetry             map[string]bool           `json:"-"`
+	QoSCreate             bool                      `json:"-"`
+	QoSConfiguration      bool                      `json:"-"`
+	QoSRateWrite          bool                      `json:"-"`
+	MirrorConfiguration   bool                      `json:"-"`
+	MirrorDefaults        map[string]any            `json:"-"`
+	TunnelConfiguration   bool                      `json:"-"`
+	GraphDefaults         map[string]map[string]any `json:"-"`
+	Name                  string                    `json:"name"`
+	Version               string                    `json:"version"`
+	Digest                string                    `json:"digest"`
+	Tables                []Table                   `json:"tables"`
+	BridgeCreation        bool                      `json:"-"`
+	InternalPortCreation  bool                      `json:"-"`
 }
 type Row struct {
 	// Private, complete persistent configuration. Public projections never emit it.
@@ -141,7 +142,7 @@ type Reader interface {
 
 func Operation(id string) bool {
 	switch id {
-	case "listEndpoints", "readEndpoint", "listFdb", "readFdbEntry", "listLldp", "readLldpNeighbor", "listNeighbors", "readNeighbor", "listStatistics", "readStatistic", "listTelemetry", "readTelemetry", "listQos", "readQos", "listMirrors", "readMirror", "listTunnels", "readTunnel", "readInventory", "readInventoryTopology", "readInventorySchema", "listPorts", "readPort", "listBridges", "readBridge", "listInterfaces", "readInterface", "listBonds", "readBond", "listSpanningTreeObservations", "readSpanningTreeObservation":
+	case "listOpenflowControllers", "readController", "listEndpoints", "readEndpoint", "listFdb", "readFdbEntry", "listLldp", "readLldpNeighbor", "listNeighbors", "readNeighbor", "listStatistics", "readStatistic", "listTelemetry", "readTelemetry", "listQos", "readQos", "listMirrors", "readMirror", "listTunnels", "readTunnel", "readInventory", "readInventoryTopology", "readInventorySchema", "listPorts", "readPort", "listBridges", "readBridge", "listInterfaces", "readInterface", "listBonds", "readBond", "listSpanningTreeObservations", "readSpanningTreeObservation":
 		return true
 	}
 	return false

@@ -12,6 +12,7 @@
     showHealth: boolean; showDiagnostics: boolean;
   } = $props();
   const t = (en: string, zh: string) => label(locale, en, zh);
+  const docs = 'https://github.com/sampsonlor/ovs-webui/blob/main/docs/implementation/';
 </script>
 
 <header class="page-heading">
@@ -56,3 +57,12 @@
     {#if showDiagnostics}<p><Link href={diagnosticsRoute}>{t('Diagnostics', '诊断')}</Link></p>{/if}
   </section>
 </div>
+
+<section class="panel">
+  <h2>{t('Documentation', '文档')}</h2>
+  <ul>
+    <li><a href={docs + 'PHASE1_OPERATOR_GUIDE_v0.1.md'} rel="noreferrer">{t('Administrator and API guide', '管理员与 API 手册')}</a></li>
+    <li><a href={docs + 'PHASE1_RELEASE_GATE_v0.1.md'} rel="noreferrer">{t('Support matrix and release checks', '支持矩阵与发布核对')}</a></li>
+    <li><a href="https://github.com/sampsonlor/ovs-webui/blob/main/README.md#license" rel="noreferrer">{t('Project license status', '项目许可状态')}</a></li>
+  </ul>
+</section>

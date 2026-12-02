@@ -7,7 +7,10 @@ import type {
   Job,
   Port,
   Statistic,
+  Session,
 } from '../../clients/typescript/public-v1.generated';
+
+import { requestID } from '../../frontend/src/api';
 
 const fixturePath = process.env.OVS_FRONTEND_FIXTURE;
 if (!fixturePath)
@@ -19,7 +22,7 @@ const fixture: {
 } = JSON.parse(readFileSync(fixturePath, 'utf8'));
 
 test('Active Interface counters follow the original Port and Job', async ({ page }) => {
-  test.setTimeout(65_000);
+  test.setTimeout(95_000);
   const endpoint = '/api/v1/diagnostics/interface-counters';
   const account = 'browser-qinq';
   const target = fixture.isolation;
@@ -138,4 +141,63 @@ test('Active Interface counters follow the original Port and Job', async ({ page
   await expect(panel.getByText('Observed Port', { exact: true })).toHaveCount(0);
   await expect(page).toHaveURL(fixture.origin + `/operations/jobs/${accepted.job_id}`);
   expect(posts).toHaveLength(1);
+
+  // The two completed jobs are real Manager records. No background action or
+  // route interception creates, substitutes or advances their page cursor.
+  await page.unroute(resultURL);
+  const currentSession = await page.request.get(fixture.origin + '/api/v1/session');
+  expect(currentSession.status()).toBe(200);
+  const authority: Session = await currentSession.json();
+  const secondID = requestID();
+  const repeat = await page.request.post(fixture.origin + endpoint, {
+    headers: {
+      Origin: fixture.origin,
+      'X-OVS-CSRF-Token': authority.csrf_token,
+      'X-OVS-Request-Epoch': authority.request_epochs.management,
+      'Idempotency-Key': secondID,
+    },
+    data: { request_id: secondID, target_ref: accepted.resource_ref, sample_seconds: 15 },
+  });
+  expect(repeat.status()).toBe(202);
+  const repeatJob: Accepted = await repeat.json();
+  expect(repeatJob.job_id).not.toBe(accepted.job_id);
+  await expect.poll(async () => {
+    const response = await page.request.get(fixture.origin + '/api/v1/jobs/' + repeatJob.job_id);
+    if (!response.ok()) return '';
+    return (await response.json() as Job).state;
+  }, { timeout: 25_000 }).toBe('succeeded');
+
+  const pagination = new URLSearchParams({
+    limit: '1', object_id: target.management_id, filter: 'runInterfaceCounterDiagnostic',
+  });
+  const jobsURL = fixture.origin + '/operations/jobs?' + pagination;
+  const firstRead = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/v1/jobs' && !url.searchParams.has('cursor') &&
+      url.searchParams.get('object_id') === target.management_id;
+  });
+  expect((await page.goto(jobsURL))?.status()).toBe(200);
+  const firstReply = await firstRead;
+  expect(firstReply.status()).toBe(200);
+  const first: { items: Job[]; next_cursor: string | null; truncated: boolean } = await firstReply.json();
+  expect(first.items).toHaveLength(1);
+  expect(first.next_cursor).toBeTruthy();
+  expect(first.truncated).toBe(true);
+  const records = page.getByRole('region', { name: 'Retained Job records', exact: true });
+  await expect(records.getByRole('link', { name: 'runInterfaceCounterDiagnostic', exact: true }))
+    .toHaveAttribute('href', '/operations/jobs/' + first.items[0].id);
+  const secondRead = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname === '/api/v1/jobs' && url.searchParams.has('cursor');
+  });
+  await records.getByRole('link', { name: 'Next page', exact: true }).click();
+  const secondReply = await secondRead;
+  expect(secondReply.status()).toBe(200);
+  const continued = new URL(secondReply.url()).searchParams;
+  for (const [key, value] of pagination) expect(continued.get(key)).toBe(value);
+  const second: { items: Job[] } = await secondReply.json();
+  expect(second.items).toHaveLength(1);
+  expect(second.items[0].id).not.toBe(first.items[0].id);
+  await expect(records.getByRole('link', { name: 'runInterfaceCounterDiagnostic', exact: true }))
+    .toHaveAttribute('href', '/operations/jobs/' + second.items[0].id);
 });

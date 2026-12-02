@@ -9,11 +9,15 @@
   import Status from './Status.svelte';
   import { refPath, type Load } from './model';
   import { diagnosticsRoute, terminalDiagnosticJob } from './diagnostics';
+  import { label as localLabel, type Locale } from './preferences';
 
-  let { state, load, expert }: {
+  let { state, load, expert, locale = 'en-US', cancel, cancellationDisabled = false }: {
     state?: unknown;
     load: Load<InterfaceCounterDiagnosticResult>;
     expert: boolean;
+    locale?: Locale;
+    cancel?: () => void;
+    cancellationDisabled?: boolean;
   } = $props();
   const result = $derived(load.status === 'ready' ? load.value : null);
   const terminal = $derived(state === undefined || terminalDiagnosticJob(state));
@@ -66,7 +70,12 @@
 
 <section class="panel" aria-labelledby="interface-counter-result-heading">
   <h2 id="interface-counter-result-heading">Interface counter result</h2>
-  {#if !terminal}
+  {#if cancel}
+    <button type="button" onclick={cancel} disabled={cancellationDisabled}>{localLabel(locale, 'Cancel counter observation', '取消计数器观测')}</button>
+  {/if}
+  {#if state === 'cancel-requested'}
+    <p role="status">{localLabel(locale, 'Cancellation requested. Waiting for the job result.', '已请求取消，正在等待任务结果。')}</p>
+  {:else if !terminal}
     <p role="status">The Job has not published its counter observation yet.</p>
   {:else if result}
     <div class="actions"><Status value={result.state} /><span>{messages[result.state] ?? 'The result state is unknown.'}</span></div>

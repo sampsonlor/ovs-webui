@@ -14,6 +14,7 @@
     isOpenFlowRoute, openFlowFlowsRoute, openFlowGroupsRoute, openFlowRoute,
     openFlowSnapshotAvailable, openFlowSnapshotPath, openFlowSnapshotRoute, type OpenFlowRoute,
   } from './openflow';
+  import { openFlowControllersRoute } from './openflow-controllers';
 
   let { model, expert, locale }: { model: Model; expert: boolean; locale: Locale } = $props();
   const t = (en: string, zh: string) => label(locale, en, zh);
@@ -154,6 +155,7 @@
     <Link href={viewURL(openFlowRoute)} current={view === openFlowRoute}>{t('OpenFlow overview', 'OpenFlow 概览')}</Link>
     <Link href={viewURL(openFlowFlowsRoute)} current={view === openFlowFlowsRoute}>{t('Flows', '流表项')}</Link>
     <Link href={viewURL(openFlowGroupsRoute)} current={groupsOnly}>{t('Groups & Meters', '组与计量器')}</Link>
+    <Link href={openFlowControllersRoute}>{t('Controllers', '控制器')}</Link>
   </nav>
 {/if}
 

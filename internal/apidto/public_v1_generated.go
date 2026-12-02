@@ -2060,6 +2060,30 @@ type EmptyCommand struct {
 type Reauthentication struct {
 	Password string `json:"password"`
 }
+type ManagementNetworkObservation struct {
+	Id                 Id                         `json:"id"`
+	State              string                     `json:"state"`
+	Sequence           Sequence                   `json:"sequence"`
+	ResourceKind       string                     `json:"resource_kind"`
+	Source             Source                     `json:"source"`
+	AllowedActions     []string                   `json:"allowed_actions"`
+	Reason             string                     `json:"reason"`
+	InterfaceRef       json.RawMessage            `json:"interface_ref"`
+	InstanceGeneration json.RawMessage            `json:"instance_generation"`
+	LinuxAssociation   string                     `json:"linux_association"`
+	LinuxObservedAt    json.RawMessage            `json:"linux_observed_at"`
+	ExtraFields        map[string]json.RawMessage `json:"-"`
+}
+
+func (v *ManagementNetworkObservation) UnmarshalJSON(data []byte) error {
+	type plain ManagementNetworkObservation
+	return decodeOpen(data, (*plain)(v), &v.ExtraFields)
+}
+func (v ManagementNetworkObservation) MarshalJSON() ([]byte, error) {
+	type plain ManagementNetworkObservation
+	return encodeOpen(plain(v), v.ExtraFields)
+}
+
 type AAACommand struct {
 	RequestId     RequestId                    `json:"request_id"`
 	Servers       []map[string]json.RawMessage `json:"servers"`

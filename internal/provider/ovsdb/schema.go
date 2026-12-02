@@ -20,6 +20,7 @@ import (
 )
 
 var selected = map[string][]string{
+	"Controller":   {"target", "is_connected", "role"},
 	"QoS":          {"type", "queues", "other_config", "external_ids"},
 	"Queue":        {"dscp", "other_config", "external_ids"},
 	"Mirror":       {"name", "select_all", "select_src_port", "select_dst_port", "select_vlan", "output_port", "output_vlan", "snaplen", "statistics", "external_ids"},
@@ -66,6 +67,7 @@ func discover(data []byte) (discovered, error) {
 		}
 	}
 	d.public.QoSConfiguration = qosReadSchema(d, raw)
+	d.public.ControllerObservation = controllerObservationSchema(d.native)
 	discoverTelemetry(&d, raw)
 	discoverTelemetryWrites(&d, raw)
 	for t, table := range d.native.Tables {
@@ -89,6 +91,9 @@ func discover(data []byte) (discovered, error) {
 			c := inventory.Column{Name: name, Type: col.Type, NativeType: typ, Mutable: col.Mutable(), Ephemeral: col.Ephemeral(), References: []inventory.Reference{}, Monitored: slices.Contains(selected[t], name)}
 			c.TelemetryCompatible = d.telemetryColumns[t][name]
 			c.Monitored = c.Monitored || c.TelemetryCompatible
+			if t == "Controller" {
+				c.Monitored = c.Monitored && d.public.ControllerObservation
+			}
 			if t == "QoS" || t == "Queue" {
 				c.Monitored = c.Monitored && d.public.QoSConfiguration && (name != "external_ids" || qosPrivateColumn(t, name, col))
 			}
@@ -158,7 +163,8 @@ func discover(data []byte) (discovered, error) {
 		}
 		sort.Slice(tt.Columns, func(i, j int) bool { return tt.Columns[i].Name < tt.Columns[j].Name })
 		d.public.Tables = append(d.public.Tables, tt)
-		if _, ok := selected[t]; (ok || len(d.telemetryColumns[t]) > 0 || len(d.telemetryPrivate[t]) > 0) && (t != "QoS" && t != "Queue" || d.public.QoSConfiguration) {
+		if _, ok := selected[t]; (ok || len(d.telemetryColumns[t]) > 0 || len(d.telemetryPrivate[t]) > 0) &&
+			(t != "QoS" && t != "Queue" || d.public.QoSConfiguration) && (t != "Controller" || d.public.ControllerObservation) {
 			sort.Strings(names)
 			d.requests[t] = []any{map[string]any{"columns": names, "select": map[string]bool{"initial": true, "insert": true, "delete": true, "modify": true}}}
 		}
@@ -394,6 +400,11 @@ func privateInventoryColumn(d discovered, table, name string) bool {
 }
 
 func sanitize(table, name string, n any) any {
+	if table == "Controller" && name == "target" {
+		if target, ok := n.(string); ok && target != "" && !inventory.SafeControllerTarget(target) {
+			return "withheld"
+		}
+	}
 	if telemetryTable(table) {
 		return constrainTelemetryField(table, name, n)
 	}

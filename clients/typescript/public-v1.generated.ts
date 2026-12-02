@@ -190,6 +190,7 @@ export type RoleCommand = { "request_id": RequestId; "name": string; "capabiliti
 export type TokenCommand = { "request_id": RequestId; "name": string; "scopes": Array<string>; "expires_at": DateTime };
 export type EmptyCommand = { "request_id": RequestId };
 export type Reauthentication = { "password": string };
+export type ManagementNetworkObservation = { "id": Id; "state": "unconfigured" | "unavailable" | "stale" | "unbound"; "sequence": Sequence; "resource_kind": "management_network"; "source": Source; "allowed_actions": Array<string>; "reason": string; "interface_ref": (ResourceRef | null); "instance_generation": (Id | null); "linux_association": "unavailable" | "stale" | "observed"; "linux_observed_at": (string | null); [key: string]: unknown };
 export type AAACommand = { "request_id": RequestId; "servers": Array<{ "host": string; "port": number; "secret_ref": Id; "timeout_seconds": number }>; "local_fallback": boolean };
 export type LocalAAAStatus = { "id": Id; "state": "local-only" | "degraded"; "sequence": Sequence; "resource_kind": "aaa"; "source": Source; "allowed_actions": Array<string>; "active_chain": Array<"local">; "local_administrator": "present" | "missing"; "fallback_mode": "manual-local-sign-in"; "tacacs_status": "unavailable"; "tacacs_reason": "AUTH_PROVIDER_UNAVAILABLE"; "provider_test": "not-supported"; [key: string]: unknown };
 export type CertificateCommand = { "request_id": RequestId; "certificate_pem": string; "private_key_pem": string };

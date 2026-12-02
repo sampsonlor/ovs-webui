@@ -49,7 +49,7 @@ export function captureResultRoute(
   return `${captureRoute}?job_id=${id}`;
 }
 
-export function captureCancellationID(path: string): string | null {
+export function jobCancellationID(path: string): string | null {
   const id = cancellation.exec(path)?.[1];
   return id && managementID.test(id) ? id : null;
 }

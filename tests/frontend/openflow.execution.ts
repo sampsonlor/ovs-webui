@@ -247,6 +247,34 @@ test('qualified OpenFlow observes exact native scope, exports its original snaps
     expect(await deniedExport.json()).toMatchObject({
       code: 'CAPABILITY_DENIED',
     });
+    const controllerAPI = `${api}/openflow/controllers`;
+    const controllerPage = '/switching/openflow/controllers';
+    const controllerRead = page.waitForResponse((reply) => {
+      const url = new URL(reply.url());
+      return url.pathname === controllerAPI && url.searchParams.get('limit') === '25' &&
+        reply.request().method() === 'GET';
+    });
+    await page.getByRole('link', { name: 'Controllers', exact: true }).click();
+    const controllerResponse = await controllerRead;
+    expect(controllerResponse.status()).toBe(200);
+    const currentControllers = await controllerResponse.json() as {
+      items: { id: string; ownership: string }[]; truncated: boolean; next_cursor: string | null;
+    };
+    await expect(page).toHaveURL(`${fixture.origin}${controllerPage}`);
+    await expect(page.getByRole('heading', { name: 'Controllers', exact: true })).toBeVisible();
+    const controllerRows = page.getByRole('region', { name: 'Controller observations', exact: true });
+    if (!currentControllers.items.length && !currentControllers.truncated && !currentControllers.next_cursor) {
+      await expect(controllerRows.getByText('The current OVS instance reports no controllers.', { exact: true })).toBeVisible();
+    }
+    for (const item of currentControllers.items) {
+      expect(item.ownership).toBe('unknown');
+      await expect(controllerRows.getByText(item.id.slice(0, 8), { exact: true })).toBeVisible();
+    }
+    await deniedPage.goto(`${fixture.origin}${controllerPage}`);
+    await expect(deniedPage.getByText('Current permissions do not allow controller observations.', { exact: true })).toBeVisible();
+    const deniedList = await deniedContext.request.get(`${fixture.origin}${controllerAPI}?limit=25`);
+    expect(deniedList.status()).toBe(403);
+    expect(await deniedList.json()).toMatchObject({ code: 'CAPABILITY_DENIED' });
     expect(deniedReads).toEqual([]);
     expect(captures).toHaveLength(1);
     expect(mutations).toEqual([]);

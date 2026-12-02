@@ -2,10 +2,14 @@
   import type { HealthChange, ResourceRef } from '../../clients/typescript/public-v1.generated';
   import type { Model } from './model';
   import { navigate, refPath } from './model';
+  import AuditPageDownload from './AuditPageDownload.svelte';
+  import type { Locale } from './preferences';
   import Link from './Link.svelte';
   import LoadNotice from './LoadNotice.svelte';
   import Status from './Status.svelte';
-  let { model, expert }: { model: Model; expert: boolean } = $props();
+  let { model, expert, desktop, locale, tick }: {
+    model: Model; expert: boolean; desktop: boolean; locale: Locale; tick: number;
+  } = $props();
   const collection = $derived(model.path.split('/')[2] === 'audit' ? 'audit' : 'events');
   const title = $derived(collection === 'audit' ? 'Audit' : 'Events');
   const base = $derived(`/operations/${collection}`);
@@ -40,6 +44,9 @@
 {#if model.resource.error === 'CURSOR_EXPIRED'}<p class="notice warning">This page snapshot expired or its permissions or retention changed. Refresh retained records to restart within the same object scope.</p>{/if}
 {#if resource}
   {#if Array.isArray(resource.items)}
+    {#if collection === 'audit' && !detail}
+      <AuditPageDownload {model} {desktop} {locale} {tick} />
+    {/if}
     <p class="notice">Only authorized retained records are shown. Older MTU records may lack Interface associations. An empty result does not prove that no change occurred.</p>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (Shared evidence tables must be keyboard scrollable.) -->
     <div class="table-scroll" tabindex="0" role="region" aria-label="Shared evidence records"><table><thead><tr><th>Operation</th><th>Result / reason</th><th>Origin / time</th>{#if expert}<th>Correlation</th>{/if}</tr></thead><tbody>{#each records as record}<tr><th scope="row">{#if recordURL(record)}<Link href={recordURL(record)!}>{text(record.operation)}</Link>{:else}{text(record.operation)}{/if}</th><td><Status value={text(record.result)} /><small>{text(record.reason_code)}</small></td><td>{text(record.origin)}<small>{text(record.occurred_at)}</small></td>{#if expert}<td class="mono">{text(record.correlation_id)}</td>{/if}</tr>{:else}<tr><td colspan={expert ? 4 : 3}>No authorized retained records in this scope.</td></tr>{/each}</tbody></table></div>

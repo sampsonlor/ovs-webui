@@ -25,13 +25,14 @@ const (
 // Static navigation serves the same shell for approved direct links. It does
 // not grant access to the data behind a page or act as a catch-all for APIs.
 var uiRoute = regexp.MustCompile(`^/(?:` +
+	`admin/backup-restore|` +
 	`overview|search|administration|` +
-	`switching(?:/(?:bonds|vlans|topology|openflow(?:/(?:flows|groups-meters))?|` +
+	`switching(?:/(?:bonds|vlans|topology|openflow(?:/(?:flows|groups-meters|controllers))?|` +
 	`(?:tunnels|mirrors)(?:/(?:new|` + routeID + `))?|(?:spanning-tree|isolation|multicast|qos)(?:/` + routeID + `)?))?|` +
 	`(?:switching/)?(?:ports(?:/` + routeID + `(?:/vlan)?)?|bridges(?:/` + routeID + `)?|interfaces(?:/` + routeID + `(?:/(?:mtu|policing))?)?)|` +
 	`changes/(?:candidate|drift|workspace(?:/diff)?|(?:candidates|validations|apply)/` + routeID + `|transactions(?:/` + routeID + `)?|checkpoints(?:/` + routeV4 + `)?)|` +
 	`operations/(?:health|diagnostics|support-bundles?|packet-capture|(?:jobs|events|audit)(?:/` + routeID + `)?)|` +
-	`admin/(?:settings|about|management-plane|configuration|configuration-transfer|ovs-lifecycle|access/(?:users|api-tokens|tls|aaa)|capabilities(?:/` + routeV4 + `)?)|` +
+	`admin/(?:settings|about|management-plane|management-network|configuration|configuration-transfer|ovs-lifecycle|access/(?:users|api-tokens|tls|aaa)|capabilities(?:/` + routeV4 + `)?)|` +
 	`visibility(?:/(?:local-topology|dpdk|offload|(?:telemetry|statistics|neighbors|lldp|fdb|endpoints)(?:/` + routeUUID + `)?))?` +
 	`)?$`)
 

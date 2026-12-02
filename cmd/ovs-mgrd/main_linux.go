@@ -137,6 +137,7 @@ func run() int {
 	probeAddress := flag.String("safe-apply-probe-address", "", "Reviewed numeric management endpoint IP:TCP-port; empty disables Safe Apply")
 	probeInterface := flag.String("safe-apply-probe-interface", "", "Reviewed management interface; probe sockets bind to this device")
 	inspectManagementPath := flag.String(managementPathPreviewFlag, "", "Root-only read of scoped kernel addresses and routes for source:index,destination:index")
+	managementNetworkObservation := flag.String("observe-management-network-interface", "", "Read-only scope for one Interface management ID,OVS UUID,instance generation")
 	flag.Parse()
 	if requestedManagementPathPreview(flag.CommandLine) {
 		return runManagementPathPreview(flag.CommandLine, *inspectManagementPath, os.Stdout, os.Stderr)
@@ -520,6 +521,10 @@ func run() int {
 			return 1
 		}
 		inventoryService = inventory.New(reg)
+		if err = inventoryService.ConfigureManagementNetworkObservation(*managementNetworkObservation); err != nil {
+			logger.Error("inventory_start_failed", "code", "INVALID_MANAGEMENT_NETWORK_OBSERVATION_SCOPE")
+			return 2
+		}
 		var mirrorIDs, mirrorTargets []string
 		if *localMirrorObjects != "" {
 			mirrorIDs = strings.Split(*localMirrorObjects, ",")

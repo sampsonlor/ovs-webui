@@ -13,12 +13,13 @@ import {
 } from '../../clients/typescript/recovery.ts';
 import type { RecoveryIdentity } from '../../clients/typescript/recovery';
 import {
+  canCancelInterfaceCounter,
   interfaceCounterPath,
   interfaceCounterPortID,
   linkLACPPath,
 } from './diagnostics.ts';
 import { supportBundlePath } from './support-bundles.ts';
-import { captureCancellationID, capturePath } from './packet-capture.ts';
+import { capturePath, jobCancellationID } from './packet-capture.ts';
 import { checkpointRestorePath, isManagementID } from './checkpoints.ts';
 import { vlanImportPath } from './vlan-transfer.ts';
 import {
@@ -131,7 +132,7 @@ export class API {
       !['workspace', 'management'].includes(p.request_domain) ||
       ((p.path === tokenIssuePath || tokenRevocationID(p.path)) && p.request_domain !== 'management') ||
       ((isUserCommand(p.path) || isTLSCommand(p.path)) && p.request_domain !== 'management') ||
-      (roleCommandPath(p.path) && p.request_domain !== 'management') ||
+      ((roleCommandPath(p.path) || jobCancellationID(p.path)) && p.request_domain !== 'management') ||
       (p.path === checkpointRestorePath &&
         (p.request_domain !== 'workspace' || !isManagementID(p.expected_candidate_id))) ||
       (p.path === interfaceCounterPath &&
@@ -208,6 +209,13 @@ export class API {
       );
     }
     return run();
+  }
+  cancelInterfaceCounter(job: Record<string, unknown>, stillCurrent: () => boolean): Promise<Accepted> {
+    return this.withRequestLock(() => {
+      if (!stillCurrent() || !canCancelInterfaceCounter(job, this.session))
+        throw new Error('COUNTER_CANCELLATION_REVIEW_CHANGED');
+      return this.dispatch<Accepted>(`/jobs/${job.id}/cancellations`, 'POST', 'management', {});
+    });
   }
   issueToken(input: TokenIssue, stillCurrent: () => boolean): Promise<IssuedToken> {
     return this.withRequestLock(() => {
@@ -409,6 +417,7 @@ export class API {
       | { kind?: unknown; id?: unknown }
       | null
       | undefined;
+    const cancelled = jobCancellationID(path);
     if (
       !data ||
       (domain === 'management'
@@ -416,6 +425,7 @@ export class API {
           data.request_domain !== domain ||
           data.request_epoch !== pending.request_epoch ||
           !uuid(data.job_id) ||
+          (cancelled && (!isManagementID(data.job_id) || data.job_id === cancelled)) ||
           ((roleCommandPath(path) || isUserCommand(path) || isTLSCommand(path)) && !isManagementID(data.job_id)) ||
           (isTLSCommand(path) && !isManagementID(data.correlation_id)) ||
           !this.resourceMatches(path, data.resource_ref, data.job_id) ||
@@ -484,6 +494,7 @@ export class API {
         receipt.state !== 'completed') return receipt;
     // Unknown future receipt states cannot unlock another configuration command.
     if (['accepted', 'completed'].includes(receipt.state)) {
+      const cancelled = jobCancellationID(pending.path);
       if (
         !this.resourceMatches(
           pending.path,
@@ -494,6 +505,8 @@ export class API {
           receipt.job_ref?.kind !== 'job' || !isManagementID(receipt.job_ref.id)
         )) ||
         (isTLSCommand(pending.path) && !isManagementID(receipt.correlation_id)) ||
+        (cancelled && (receipt.job_ref?.kind !== 'job' || !isManagementID(receipt.job_ref.id) ||
+          receipt.job_ref.id === cancelled)) ||
         ((pending.path === linkLACPPath ||
           pending.path === interfaceCounterPath ||
           pending.path === capturePath ||
@@ -550,7 +563,7 @@ export class API {
     const user = userChangeID(path) ?? userPasswordID(path);
     if (user) return this.referenceMatches('user', value) && (value as { id: string }).id === user;
     if (roleCommandPath(path)) return !!roleResultID(path, value);
-    const cancelled = captureCancellationID(path);
+    const cancelled = jobCancellationID(path);
     if (cancelled)
       return (
         this.referenceMatches('job', value) &&

@@ -31,23 +31,8 @@ func (s *Service) ResolveCaptureBinding(ctx context.Context, id string, allowed 
 	if !deviceViewFresh(v, s.failure, now) || v.observation.Evidence.ObservedAt.IsZero() || s.devices.observer == nil {
 		return capture.Binding{}, apitypes.Fail(503, "CAPTURE_EVIDENCE_UNAVAILABLE")
 	}
-	// The existing index excludes every candidate whose name or ifindex is
-	// shared by another active Interface, without an extra topology scan.
-	compareID := func(binding neighborBinding, target string) int {
-		return strings.Compare(binding.managementID, target)
-	}
-	scope := v.neighborScope
-	index, found := slices.BinarySearchFunc(scope.bindings, id, compareID)
-	if !found || index+1 < len(scope.bindings) && scope.bindings[index+1].managementID == id {
-		return capture.Binding{}, apitypes.Fail(409, "CAPTURE_INTERFACE_UNPROVEN")
-	}
-	if _, ambiguous := slices.BinarySearchFunc(scope.ambiguous, id, compareID); ambiguous {
-		return capture.Binding{}, apitypes.Fail(409, "CAPTURE_INTERFACE_UNPROVEN")
-	}
-	target := scope.bindings[index]
-	proof, eligible := deviceBinding(v, target.ovsUUID)
-	if !eligible || proof != target.deviceProof || !apitypes.ManagementID(target.port.id) || !apitypes.ManagementID(target.bridge.id) ||
-		v.observation.Rows["Interface"][target.ovsUUID].UUID != target.ovsUUID {
+	proof, eligible := scopedDeviceBinding(v, id)
+	if !eligible {
 		return capture.Binding{}, apitypes.Fail(409, "CAPTURE_INTERFACE_UNPROVEN")
 	}
 	entry, ok := s.devices.entries[id]
@@ -67,6 +52,26 @@ func (s *Service) ResolveCaptureBinding(ctx context.Context, id string, allowed 
 		return capture.Binding{}, err
 	}
 	return witness, nil
+}
+
+// scopedDeviceBinding requires the confirmed view's unique named/indexed
+// Interface and its exact Port and Bridge associations.
+func scopedDeviceBinding(v *view, id string) (deviceProof, bool) {
+	compareID := func(binding neighborBinding, target string) int {
+		return strings.Compare(binding.managementID, target)
+	}
+	scope := v.neighborScope
+	index, found := slices.BinarySearchFunc(scope.bindings, id, compareID)
+	if !found || index+1 < len(scope.bindings) && scope.bindings[index+1].managementID == id {
+		return deviceProof{}, false
+	}
+	if _, ambiguous := slices.BinarySearchFunc(scope.ambiguous, id, compareID); ambiguous {
+		return deviceProof{}, false
+	}
+	target := scope.bindings[index]
+	proof, eligible := deviceBinding(v, target.ovsUUID)
+	return proof, eligible && proof == target.deviceProof && apitypes.ManagementID(target.port.id) &&
+		apitypes.ManagementID(target.bridge.id) && v.observation.Rows["Interface"][target.ovsUUID].UUID == target.ovsUUID
 }
 
 func captureSampleFresh(now, observed time.Time) bool {

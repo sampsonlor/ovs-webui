@@ -76,6 +76,17 @@ func (r *Repository) ReadAuth(ctx context.Context, credential string, input auth
 			value = c // Private claims; webd adds its CSRF and workspace epoch.
 		case "readAAA":
 			value, err = r.localAAAStatus(ctx, tx)
+		case "readManagementNetwork":
+			if err = require(c, "inventory.read", false, 0); err != nil {
+				return err
+			}
+			observer, ok := r.inventory.(interface {
+				ObserveManagementNetwork(context.Context) inventory.ManagementNetworkObservation
+			})
+			if !ok {
+				return apitypes.Fail(503, "DOMAIN_SERVICE_UNAVAILABLE")
+			}
+			value = observer.ObserveManagementNetwork(ctx)
 		case "readRuntimeAcceleration":
 			value, err = r.readAcceleration(ctx, c)
 		case "readVLANConfigurationExport":

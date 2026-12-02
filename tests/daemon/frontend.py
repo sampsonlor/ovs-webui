@@ -83,6 +83,7 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                        ('browser-user-password-admin', 'Administrator'), ('browser-user-password-target', 'Reader'),
                        ('browser-page-search', 'Reader'),
                        ('browser-operator-guide', 'Reader'),
+                       ('browser-management-network', 'Reader'), ('browser-management-backup', 'Administrator'),
                        ('browser-reader', 'Reader'), ('browser-auth-diagnostics', 'Reader'), ('browser-revoke', 'NetworkAdmin'),
                        ('browser-bridge', 'NetworkAdmin'), ('browser-bridge-delete', 'NetworkAdmin'),
                        ('browser-qinq', 'NetworkAdmin'), ('browser-interfaces', 'Reader'),

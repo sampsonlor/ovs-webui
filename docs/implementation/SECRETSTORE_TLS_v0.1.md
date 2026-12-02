@@ -18,13 +18,23 @@ master key 不进入数据库备份。`secret.Value` 默认 JSON/fmt/slog 表示
 
 先按 #32/#34 创建数据库、session.key、auth.key 和本地管理员。以下命令分别由指定 UID 运行，不覆盖已有材料；不提供默认密码。
 
-```sh
-# root，mgrd 停止时
-ovs-mgrd --database /var/lib/ovs-webui/manager/manager.db --init-secret-store
+以 root 身份初始化 Manager 独立密钥。
 
-# webd UID，webd 停止时；Origin 必须是实际访问地址
-ovs-webd --database /var/lib/ovs-webui/web/web.db --public-origin https://switch.example --bootstrap-tls
-ovs-webd --database /var/lib/ovs-webui/web/web.db --public-origin https://switch.example --print-tls-certificate
+```sh
+sudo /usr/libexec/ovs-mgrd --database /var/lib/ovs-webui/manager/manager.db --init-secret-store
+```
+
+在 Web 服务停止时，从可信控制台设置 `public_origin` 为实际访问地址，再以 Web 所有者执行以下命令。获取公开证书后，核对主机名和指纹并通过可信渠道建立客户端信任。
+
+```sh
+sudo -u ovs-webui-web /usr/libexec/ovs-webd --database /var/lib/ovs-webui/web/web.db --public-origin "$public_origin" --bootstrap-tls
+sudo -u ovs-webui-web /usr/libexec/ovs-webd --database /var/lib/ovs-webui/web/web.db --public-origin "$public_origin" --print-tls-certificate
+```
+
+如果现有 Web 状态仍使用单文件 `session.key`，可在同一离线维护窗口执行以下命令，迁移并轮换为独立的版本化会话密钥。保留该密钥目录和独立的 TLS 密钥目录，供已验证的配对恢复使用。
+
+```sh
+sudo -u ovs-webui-web /usr/libexec/ovs-webd --database /var/lib/ovs-webui/web/web.db --public-origin "$public_origin" --rotate-secret-key session
 ```
 
 bootstrap 生成 ECDSA P-256 自签名、90 天有效的 HTTPS 身份，SAN 来自 canonical Origin。管理员通过可信本地通道取得公钥证书/指纹并建立初始信任；不会关闭客户端证书验证。导入正式证书默认使用系统信任根，也可显式设置 `--tls-trust-file` 为 webd 所有的 0600 PEM 根证书集合。私有 CA 信任文件随进程启动加载。
