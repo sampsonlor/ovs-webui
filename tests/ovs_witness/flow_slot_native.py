@@ -263,7 +263,7 @@ def qualification(f, mode, cases):
     def denied(ids, nonce=None, reason="FLOW_SOURCE_UNAVAILABLE"):
         reply = f.control(COMMAND, [*ids, nonce if nonce is not None else secrets.token_hex(32)])
         # The pinned OVS unixctl server terminates every nonempty error with LF.
-        assert reply["error"] == reason + "\n" and reply["result"] is None, (
+        assert reply["error"] == reason + "\n" and reply.get("result") is None, (
             f"Expected unixctl error {reason}, received {reply['error']!r}"
         )
 
