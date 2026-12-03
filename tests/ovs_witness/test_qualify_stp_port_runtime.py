@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import qualify_stp_port_runtime as qualification
 
@@ -25,6 +26,46 @@ def observed():
 
 def parse(report):
     return qualification.load_port_reply(json.dumps(report), NONCE)
+
+
+class RetiredPortProof(unittest.TestCase):
+    def setUp(self):
+        self.proof = parse(observed())
+        self.current = {**ANCHORS, "configuration_epoch": "13", "idl_seqno": "18",
+                        "root_next_cfg": "6", "runtime_input_digest": "f" * 64}
+        self.previous = {"owp-b": self.proof}
+        self.targets = {"owp-b": (TARGET, "1234")}
+        self.costs = {"owp-b": 1234}
+
+    def reject_retired(self):
+        return qualification.reject_retired_port_proofs(
+            self.previous, self.current, self.targets, self.costs,
+        )
+
+    def test_rejects_fresh_epoch_reuse_of_a_formerly_valid_port_proof(self):
+        self.assertEqual(self.reject_retired(), 1)
+
+    def test_requires_a_real_reconfiguration_on_the_same_authority(self):
+        for key in ("root_next_cfg", "runtime_input_digest", "configuration_epoch"):
+            with self.subTest(key=key):
+                updated = self.current
+                self.current = {**updated, key: ANCHORS[key]}
+                with self.assertRaisesRegex(qualification.QualificationError, "did not retire"):
+                    self.reject_retired()
+                self.current = updated
+        self.current["authority_epoch"] = "10"
+        with self.assertRaisesRegex(qualification.QualificationError, "changed source authority"):
+            self.reject_retired()
+
+    def test_rejects_a_nonmatching_independent_sibling_identity(self):
+        self.targets["owp-b"] = ({**TARGET, "ofport": 3}, "1234")
+        with self.assertRaisesRegex(qualification.QualificationError, "wrong target ofport"):
+            self.reject_retired()
+
+    def test_holds_if_the_validator_accepts_an_old_proof_under_a_new_fence(self):
+        with patch.object(qualification, "port_observation", return_value=RUNTIME_UUID):
+            with self.assertRaisesRegex(qualification.QualificationError, "was accepted under a fresh source fence"):
+                self.reject_retired()
 
 
 class PortWitnessSampleWindow(unittest.TestCase):

@@ -27,6 +27,7 @@ ANCHORS = {
 }
 SAMPLING_EPOCHS = {"configuration_epoch": (1 << 64) - 2, "idl_seqno": (1 << 32) - 1}
 TRANSIENT_PORT_REASONS = {"CONFIGURATION_IN_PROGRESS", "PORT_BINDING_UNPROVEN", "PORT_NOT_PARTICIPATING"}
+SOURCE_FENCE_MISMATCH = "source fence differs from the settled Bridge witness"
 REPORTABLE_CHECKS = {
     "the existing Bridge witness did not settle",
     "disposable Port table did not contain the exact fixture configuration",
@@ -34,7 +35,7 @@ REPORTABLE_CHECKS = {
     "native lab oracle had unexpected participants",
     "local installed RSTP costs differed",
     "eligible Port was withheld",
-    "source fence differs from the settled Bridge witness",
+    SOURCE_FENCE_MISMATCH,
     "source identity, authority or inputs changed during Port samples",
     "source sampling counter is not a canonical decimal string",
     "source sampling counter exceeds its native range",
@@ -46,6 +47,11 @@ REPORTABLE_CHECKS = {
     "installed cost differs from native lab oracle",
     "sibling runtime identity changed",
     "unchanged Port acquired a different runtime identity",
+    "previous Port proofs did not share one source fence",
+    "intentional reconfiguration changed source authority or Bridge identity",
+    "intentional reconfiguration did not retire the previous source fence",
+    "previous Port proof was accepted under a fresh source fence",
+    "missing independently verified prior sibling proof",
 }
 PORT_FIELDS = {
     "ovs_uuid", "interface_uuid", "ofport", "ifindex", "runtime_instance_id",
@@ -136,7 +142,7 @@ def port_observation(data, expected_fence, expected_port, expected_cost):
         raise QualificationError("eligible Port was withheld", data.get("reason"))
     require(all(type(data["fence"][key]) is type(expected_fence[key])
                 and data["fence"][key] == expected_fence[key] for key in ANCHORS),
-            "source fence differs from the settled Bridge witness")
+            SOURCE_FENCE_MISMATCH)
     port = data["port"]
     for key in ("ovs_uuid", "interface_uuid", "runtime_instance_id"):
         require(valid_uuid(port[key]), "invalid " + key)
@@ -346,10 +352,38 @@ def sample_ports(fixture, module, before, targets, costs, expected_denial):
         after = fence(settled_bridge(fixture))
         observed = check_sample_window(before, after, replies, targets, costs, expected_denial)
         if observed is not None:
-            return observed, retries
+            return observed, retries, before, {name: replies[name] for name in observed}
         require(time.monotonic() < deadline, "no stable Bridge epoch covered the complete Port observation")
         before = after
         retries += 1
+
+
+def reject_retired_port_proofs(previous, current, targets, costs):
+    require("owp-b" in previous, "missing independently verified prior sibling proof")
+    old_source = previous["owp-b"]["fence"]
+    unchanged = ANCHORS - SAMPLING_EPOCHS.keys() - {"root_next_cfg", "runtime_input_digest"}
+    require(all(type(current[key]) is type(old_source[key]) and current[key] == old_source[key]
+                for key in unchanged),
+            "intentional reconfiguration changed source authority or Bridge identity")
+    # Both source records came from independent, decoder-checked Bridge reads.
+    require(int(old_source["root_next_cfg"]) < int(current["root_next_cfg"])
+            and old_source["runtime_input_digest"] != current["runtime_input_digest"]
+            and sampling_epoch(old_source, "configuration_epoch") < sampling_epoch(current, "configuration_epoch")
+            and sampling_epoch(old_source, "idl_seqno") <= sampling_epoch(current, "idl_seqno"),
+            "intentional reconfiguration did not retire the previous source fence")
+    for name, proof in previous.items():
+        # Validate the retained proof against the same independently observed
+        # Port tuple and native cost before checking rejection in the new scope.
+        require(proof["fence"] == old_source, "previous Port proofs did not share one source fence")
+        port_observation(proof, old_source, targets[name][0], costs[name])
+        try:
+            port_observation(proof, current, targets[name][0], costs[name])
+        except QualificationError as error:
+            if str(error) != SOURCE_FENCE_MISMATCH:
+                raise
+        else:
+            raise QualificationError("previous Port proof was accepted under a fresh source fence")
+    return len(previous)
 
 
 def expect_unregistered(fixture, module, command, args):
@@ -381,8 +415,9 @@ def run_fixture(args, module, cases):
             fixture.vsctl("add-port", BRIDGE, name, "--", "set", "Interface", name, "type=system", "--",
                           "set", "Port", name, "other_config:rstp-path-cost=" + str(COST_BEFORE if name == "owp-a" else COST_SIBLING))
         incarnations = {}
+        previous_proofs = {}
 
-        def capture(label, configured, installed, expected_denial=None):
+        def capture(label, configured, installed, expected_denial=None, *, retire_previous=False):
             args.phase = label
             args.checkpoint = "bridge-witness"
             witness = settled_bridge(fixture)
@@ -396,19 +431,31 @@ def run_fixture(args, module, cases):
             costs = installed_costs(fixture, module)
             require(costs == {"owp-a": installed, "owp-b": COST_SIBLING}, "local installed RSTP costs differed")
             initial = dict(incarnations)
-            retries = 0
+            case = {"name": label, "legacy_bridge_witness": "known", "configured_path_cost": configured,
+                    "installed_path_cost": installed, "sibling_installed_path_cost": costs["owp-b"],
+                    "read_window_retries": 0}
             if args.mode == "port-witness":
                 args.checkpoint = "port-witness-overlap"
-                observed, retries = sample_ports(fixture, module, fence(witness), targets, costs, expected_denial)
-                args.checkpoint = "port-runtime-incarnations"
-                incarnations.update(observed)
-                if initial:
-                    require(incarnations["owp-b"] == initial["owp-b"], "sibling runtime identity changed")
+                observed, retries, current_fence, proofs = sample_ports(
+                    fixture, module, fence(witness), targets, costs, expected_denial,
+                )
+                case["read_window_retries"] = retries
+                if retire_previous:
+                    args.checkpoint = "retired-port-proofs"
+                    case["stale_port_proofs_rejected"] = reject_retired_port_proofs(
+                        previous_proofs, current_fence, targets, costs,
+                    )
+                    case["sibling_runtime_id_rotated"] = observed["owp-b"] != initial["owp-b"]
+                elif initial:
+                    args.checkpoint = "port-runtime-incarnations"
+                    require(observed["owp-b"] == initial["owp-b"], "sibling runtime identity changed")
                     if not expected_denial and label != "same_name_replacement" and "owp-a" in initial:
-                        require(incarnations["owp-a"] == initial["owp-a"], "unchanged Port acquired a different runtime identity")
-            cases.append({"name": label, "legacy_bridge_witness": "known", "configured_path_cost": configured,
-                          "installed_path_cost": installed, "sibling_installed_path_cost": costs["owp-b"],
-                          "read_window_retries": retries})
+                        require(observed["owp-a"] == initial["owp-a"], "unchanged Port acquired a different runtime identity")
+                incarnations.clear()
+                incarnations.update(observed)
+                previous_proofs.clear()
+                previous_proofs.update(proofs)
+            cases.append(case)
             args.checkpoint = "fixture-contract"
             return targets
 
@@ -432,9 +479,10 @@ def run_fixture(args, module, cases):
         fixture.vsctl("set", "Port", "owp-a", "other_config:rstp-path-cost=" + str(COST_BEFORE))
         capture("explicit_cost_restoration", COST_BEFORE, COST_BEFORE)
         fixture.vsctl("set", "Port", "owp-a", "other_config:rstp-path-cost=0")
-        capture("legacy_accepts_graph_despite_ignored_invalid_port_setter", 0, COST_BEFORE, UNAPPLIED)
+        capture("legacy_accepts_graph_despite_ignored_invalid_port_setter", 0, COST_BEFORE, UNAPPLIED,
+                retire_previous=True)
         fixture.vsctl("set", "Port", "owp-a", "other_config:rstp-path-cost=" + str(COST_BEFORE))
-        capture("recovered_explicit_cost", COST_BEFORE, COST_BEFORE)
+        capture("recovered_explicit_cost", COST_BEFORE, COST_BEFORE, retire_previous=True)
 
         original = baseline["owp-a"][0]
         args.phase = "nonparticipating_port_with_same_ovsdb_identity"
