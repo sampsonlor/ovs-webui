@@ -28,6 +28,15 @@ ANCHORS = {
 SAMPLING_EPOCHS = {"configuration_epoch": (1 << 64) - 2, "idl_seqno": (1 << 32) - 1}
 TRANSIENT_PORT_REASONS = {"CONFIGURATION_IN_PROGRESS", "PORT_BINDING_UNPROVEN", "PORT_NOT_PARTICIPATING"}
 SOURCE_FENCE_MISMATCH = "source fence differs from the settled Bridge witness"
+BINDING_DIAGNOSTICS = {
+    "CAPTURE_PRECONDITIONS", "CAPTURE_PROVIDER_UNAVAILABLE", "CAPTURE_COST_MISMATCH",
+    "DUPLICATE_PORT_RELATION", "INTERFACE_RELATION", "LIVE_PORT_RELATION",
+    "PROVIDER_ENGINE_MISSING", "PROVIDER_NETDEV_ASSOCIATION", "PROVIDER_ENGINE_NO_INCARNATION",
+    "PROVIDER_NETDEV_UNAVAILABLE", "PROVIDER_ENGINE_OWNER", "PROVIDER_NETDEV_CHANGED",
+    "PROVIDER_UNAVAILABLE", "CAPTURE_EPOCH_MISMATCH", "CAPTURE_NETDEV_CHANGED",
+    "CAPTURE_ENGINE_CHANGED", "CAPTURE_IDENTITY_MISMATCH", "CAPTURE_NO_INCARNATION",
+    "POSTREAD_SOURCE_CHANGED", "POSTREAD_NETDEV_CHANGED", "DIAGNOSTIC_UNAVAILABLE",
+}
 REPORTABLE_CHECKS = {
     "the existing Bridge witness did not settle",
     "disposable Port table did not contain the exact fixture configuration",
@@ -83,6 +92,7 @@ class QualificationError(Exception):
     def __init__(self, message, withheld_reason=None):
         super().__init__(message)
         self.withheld_reason = withheld_reason
+        self.binding_diagnostic = None
 
 
 def require(ok, message):
@@ -207,6 +217,8 @@ def approved_build(args):
             "wrong witness build configuration")
     require(variant["sanitizers"] == (["address", "undefined"] if args.variant == "sanitized" else []),
             "wrong sanitizer build mode")
+    require(variant["port_binding_diagnostics"] is (args.variant == "sanitized"),
+            "port binding diagnostics require the isolated sanitizer build")
     inputs = manifest[source + "_inputs"]
     expected_inputs = strict_json((extension / "rstp-port-witness-3.3.9-inputs.json").read_text())
     names = set(expected_inputs)
@@ -311,7 +323,7 @@ def sampling_epoch(source, key):
     return number
 
 
-def check_sample_window(before, after, replies, targets, costs, expected_denial):
+def check_sample_window(before, after, replies, targets, costs, expected_denial, diagnostics=None):
     check_fence_scope(before, after)
     first = {key: sampling_epoch(before, key) for key in SAMPLING_EPOCHS}
     last = {key: sampling_epoch(after, key) for key in SAMPLING_EPOCHS}
@@ -336,21 +348,69 @@ def check_sample_window(before, after, replies, targets, costs, expected_denial)
             expected = {**before, **{key: sampled[key] for key in SAMPLING_EPOCHS}}
         else:
             expected = before
-        observed[name] = port_observation(reply, expected, targets[name][0], costs[name])
+        try:
+            observed[name] = port_observation(reply, expected, targets[name][0], costs[name])
+        except QualificationError as error:
+            if diagnostics is not None and error.withheld_reason == "PORT_BINDING_UNPROVEN":
+                error.binding_diagnostic = {
+                    "slot": "target" if name == "owp-a" else "sibling",
+                    "code": diagnostics.get(name, "DIAGNOSTIC_MISSING"),
+                }
+            raise
     return None if changed else observed
 
 
-def sample_ports(fixture, module, before, targets, costs, expected_denial):
+def binding_diagnostic(path, offset):
+    try:
+        with path.open("rb") as source:
+            source.seek(offset)
+            block = source.read(8193)
+    except OSError:
+        return "DIAGNOSTIC_UNAVAILABLE"
+    if len(block) > 8192:
+        return "DIAGNOSTIC_LOG_LIMIT"
+    codes = []
+    # Only one complete, code-only Bridge log entry for this single RPC is
+    # admissible. Paths, timestamps, UUIDs and ordinary daemon logs stay private.
+    for line in block.split(b"\n")[:-1]:
+        matched = re.fullmatch(
+            rb"[^\r\n]*\|bridge(?:\([^|]*\))?\|INFO\|ovs-webui-rstp-port-diagnostic=([A-Z_]+)", line,
+        )
+        if matched and matched[1].decode("ascii") in BINDING_DIAGNOSTICS:
+            codes.append(matched[1].decode("ascii"))
+    if len(codes) == 1:
+        return codes[0]
+    return "DIAGNOSTIC_AMBIGUOUS" if codes else "DIAGNOSTIC_MISSING"
+
+
+def collect_port_samples(fixture, module, targets, diagnostics):
+    replies = {}
+    log = fixture.root / "ovs-vswitchd.log"
+    for name, target in targets.items():
+        offset = None
+        if diagnostics is not None:
+            try:
+                offset = log.stat().st_size
+            except OSError:
+                diagnostics[name] = "DIAGNOSTIC_UNAVAILABLE"
+        reply = port_reply(fixture, module, target[0]["ovs_uuid"])
+        if offset is not None and reply.get("reason") == "PORT_BINDING_UNPROVEN":
+            diagnostics[name] = binding_diagnostic(log, offset)
+        replies[name] = reply
+    return replies
+
+
+def sample_ports(fixture, module, before, targets, costs, expected_denial, diagnose):
     # Interface notifications can advance the Bridge configuration epoch even
     # when OVSDB inputs are unchanged. Only read again after proving overlap
     # was lost within the same authority, binding and configuration input.
     deadline = time.monotonic() + 8
     retries = 0
     while True:
-        replies = {name: port_reply(fixture, module, target[0]["ovs_uuid"])
-                   for name, target in targets.items()}
+        diagnostics = {} if diagnose else None
+        replies = collect_port_samples(fixture, module, targets, diagnostics)
         after = fence(settled_bridge(fixture))
-        observed = check_sample_window(before, after, replies, targets, costs, expected_denial)
+        observed = check_sample_window(before, after, replies, targets, costs, expected_denial, diagnostics)
         if observed is not None:
             return observed, retries, before, {name: replies[name] for name in observed}
         require(time.monotonic() < deadline, "no stable Bridge epoch covered the complete Port observation")
@@ -438,6 +498,7 @@ def run_fixture(args, module, cases):
                 args.checkpoint = "port-witness-overlap"
                 observed, retries, current_fence, proofs = sample_ports(
                     fixture, module, fence(witness), targets, costs, expected_denial,
+                    diagnose=args.variant == "sanitized",
                 )
                 case["read_window_retries"] = retries
                 if retire_previous:
@@ -565,6 +626,8 @@ def main():
             failure["assertion"] = str(error)
             if error.withheld_reason in PUBLIC_WITHHELD_REASONS:
                 failure["withheld_reason"] = error.withheld_reason
+            if error.binding_diagnostic is not None:
+                failure["binding_diagnostic"] = error.binding_diagnostic
         write_report(args, "failed", cases, failure)
         raise
     result = {

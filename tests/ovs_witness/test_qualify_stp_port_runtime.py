@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import tempfile
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -26,6 +27,33 @@ def observed():
 
 def parse(report):
     return qualification.load_port_reply(json.dumps(report), NONCE)
+
+
+class BindingDiagnosticLog(unittest.TestCase):
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.log = Path(temp) / "ovs-vswitchd.log"
+
+    def test_collects_only_one_fixed_code_after_the_rpc_offset(self):
+        old = b"2026-12-03T00:00:00Z|00001|bridge|INFO|ovs-webui-rstp-port-diagnostic=LIVE_PORT_RELATION\n"
+        ignored = b"2026-12-03T00:00:01Z|00002|bridge|INFO|ovs-webui-rstp-port-diagnostic=/private/path\n"
+        current = b"2026-12-03T00:00:01Z|00003|bridge|INFO|ovs-webui-rstp-port-diagnostic=CAPTURE_NETDEV_CHANGED\n"
+        self.log.write_bytes(old + ignored + current)
+        self.assertEqual(qualification.binding_diagnostic(self.log, len(old)), "CAPTURE_NETDEV_CHANGED")
+
+    def test_discards_truncated_and_unknown_entries_and_does_not_guess(self):
+        prefix = b"2026-12-03T00:00:00Z|00001|bridge|INFO|ovs-webui-rstp-port-diagnostic="
+        self.log.write_bytes(prefix + b"CAPTURE_NETDEV_CHANGED")
+        self.assertEqual(qualification.binding_diagnostic(self.log, 0), "DIAGNOSTIC_MISSING")
+        self.log.write_bytes(prefix + b"UNKNOWN_TOKEN\n")
+        self.assertEqual(qualification.binding_diagnostic(self.log, 0), "DIAGNOSTIC_MISSING")
+        self.log.write_bytes((prefix + b"CAPTURE_NETDEV_CHANGED\n") * 2)
+        self.assertEqual(qualification.binding_diagnostic(self.log, 0), "DIAGNOSTIC_AMBIGUOUS")
+
+    def test_caps_reads_and_missing_logs(self):
+        self.assertEqual(qualification.binding_diagnostic(self.log, 0), "DIAGNOSTIC_UNAVAILABLE")
+        self.log.write_bytes(b"x" * 8193)
+        self.assertEqual(qualification.binding_diagnostic(self.log, 0), "DIAGNOSTIC_LOG_LIMIT")
 
 
 class RetiredPortProof(unittest.TestCase):
@@ -131,6 +159,17 @@ class PortWitnessSampleWindow(unittest.TestCase):
             self.check(self.before)
         self.assertEqual(raised.exception.withheld_reason, "PORT_BINDING_UNPROVEN")
         self.assertIsNone(self.check({**self.before, "configuration_epoch": "10"}))
+
+    def test_diagnostic_does_not_accept_stable_withholding(self):
+        denied = {"schema_version": qualification.SCHEMA, "nonce": NONCE,
+                  "state": "withheld", "reason": "PORT_BINDING_UNPROVEN"}
+        with self.assertRaises(qualification.QualificationError) as raised:
+            qualification.check_sample_window(
+                self.before, self.before, {"owp-a": parse(denied)}, self.targets, self.costs, None,
+                {"owp-a": "CAPTURE_NETDEV_CHANGED"},
+            )
+        self.assertEqual(raised.exception.withheld_reason, "PORT_BINDING_UNPROVEN")
+        self.assertEqual(raised.exception.binding_diagnostic, {"slot": "target", "code": "CAPTURE_NETDEV_CHANGED"})
 
 
 class PortWitnessContract(unittest.TestCase):

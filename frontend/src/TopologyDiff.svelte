@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { DiffField, TopologyMemberName, TopologyNode } from '../../clients/typescript/public-v1.generated';
   import { label, type Locale } from './preferences';
-  import { capturedTopologyName, topologyBindingKey } from './topology-diff';
+  import { capturedTopologyName, topologyBindingKey, topologyTunnelFields } from './topology-diff';
 
   let { field, expert, locale }: { field: DiffField; expert: boolean; locale: Locale } = $props();
   const t = (en: string, zh: string) => label(locale, en, zh);
@@ -123,13 +123,22 @@
               {@const entry = side.nodes.find(node => topologyBindingKey(node.binding) === topologyBindingKey(object.binding))}
               <td>
                 {#if entry}
-                  <p>{entry.binding.table === 'Port' && entry.links.length > 1 ? t('Bond Port', 'Bond 端口') : objectName(entry.binding.table)}{entry.native_type ? ` · ${entry.native_type}` : ''}</p>
+                  <p>{entry.binding.table === 'Port' && entry.links.length > 1 ? t('Bond Port', 'Bond 端口') : objectName(entry.binding.table)}{entry.native_type && !entry.configuration_summary?.tunnel ? ` · ${entry.native_type}` : ''}</p>
                   {#if entry.links.length}<p>{t('Members', '成员')}: {membership(entry, side.nodes, side.names)}</p>{/if}
                   {#if entry.configuration_summary}
                     <dl>
                       {#each Object.entries(entry.configuration_summary) as [key, value]}
-                        <dt>{fieldName(key)}</dt>
-                        <dd>{key === 'mirror' ? mirrorSummary(value, side.nodes) : displayValue(value)}</dd>
+                        {#if key === 'tunnel'}
+                          {#each topologyTunnelFields(value, entry.configuration_summary.tunnel_reason, locale, expert) as setting (setting.field)}
+                            <dt>{#if expert}<code>{setting.name}</code>{:else}{setting.name}{/if}</dt>
+                            <dd>{setting.value}</dd>
+                          {:else}
+                            <dt>{fieldName(key)}</dt><dd>{t('Unknown', '未知')}</dd>
+                          {/each}
+                        {:else}
+                          <dt>{fieldName(key)}</dt>
+                          <dd>{key === 'mirror' ? mirrorSummary(value, side.nodes) : displayValue(value)}</dd>
+                        {/if}
                       {/each}
                     </dl>
                   {/if}

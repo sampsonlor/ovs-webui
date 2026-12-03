@@ -1,7 +1,7 @@
 diff --git a/configure.ac b/configure.ac
 --- a/configure.ac
 +++ b/configure.ac
-@@ -106,6 +106,18 @@
+@@ -106,6 +106,30 @@
          [AC_MSG_ERROR([OVS WebUI witness requires OpenSSL SHA-256])])
    AC_DEFINE([ENABLE_OVS_WEBUI_WITNESS], [1],
              [Build the optional read-only OVS WebUI witness])
@@ -17,13 +17,25 @@ diff --git a/configure.ac b/configure.ac
 +        [AC_MSG_ERROR([RSTP Port witness requires the existing Bridge witness])])
 +  AC_DEFINE([ENABLE_OVS_WEBUI_STP_PORT_WITNESS], [1],
 +            [Build the optional read-only OVS WebUI RSTP Port witness])
++])
++AC_ARG_ENABLE([ovs-webui-stp-port-witness-diagnostics],
++  [AS_HELP_STRING([--enable-ovs-webui-stp-port-witness-diagnostics],
++                  [log fixed RSTP Port witness failure codes (default: no)])],
++  [], [enable_ovs_webui_stp_port_witness_diagnostics=no])
++AS_CASE([$enable_ovs_webui_stp_port_witness_diagnostics], [yes|no], [],
++        [AC_MSG_ERROR([invalid ovs-webui-stp-port-witness-diagnostics option])])
++AS_IF([test "$enable_ovs_webui_stp_port_witness_diagnostics" = yes], [
++  AS_IF([test "$enable_ovs_webui_stp_port_witness" != yes],
++        [AC_MSG_ERROR([RSTP Port diagnostics require the Port witness])])
++  AC_DEFINE([ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS], [1],
++            [Build private fixed-code diagnostics for the RSTP Port witness])
  ])
  OVS_CHECK_LIBCAPNG
  OVS_CHECK_LOGDIR
 diff --git a/lib/ovs-webui-witness.h b/lib/ovs-webui-witness.h
 --- a/lib/ovs-webui-witness.h
 +++ b/lib/ovs-webui-witness.h
-@@ -32,6 +32,22 @@
+@@ -32,6 +32,32 @@
  void rstp_webui_snapshot(const struct rstp *, struct webui_local *);
  int ofproto_webui_snapshot(struct ofproto *, struct webui_native *);
 
@@ -36,7 +48,17 @@ diff --git a/lib/ovs-webui-witness.h b/lib/ovs-webui-witness.h
 +    uint32_t path_cost;
 +    int ifindex;
 +    bool participating;
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
++    const char *diagnostic;  /* A static identifier, never runtime data. */
++#endif
 +};
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
++#define WEBUI_RSTP_DIAG_SET(SAMPLE, CODE) ((SAMPLE)->diagnostic = #CODE)
++#define WEBUI_RSTP_DIAG_COPY(TO, FROM) ((TO)->diagnostic = (FROM)->diagnostic)
++#else
++#define WEBUI_RSTP_DIAG_SET(SAMPLE, CODE) ((void) 0)
++#define WEBUI_RSTP_DIAG_COPY(TO, FROM) ((void) 0)
++#endif
 +bool rstp_webui_port_snapshot(const struct rstp *, const struct rstp_port *,
 +                              const void *expected_aux, uint32_t *, bool *);
 +int ofproto_webui_rstp_port_snapshot(const struct ofproto *, uint16_t,
@@ -140,7 +162,7 @@ diff --git a/ofproto/ofproto-dpif.c b/ofproto/ofproto-dpif.c
      }
 
      rstp_port_set(rp, s->port_num, s->priority, s->path_cost,
-@@ -3076,6 +3082,38 @@
+@@ -3076,6 +3082,53 @@
      /* Synchronize operational status. */
      rstp_port_set_mac_operational(rp, ofport->up.may_enable);
  }
@@ -155,19 +177,34 @@ diff --git a/ofproto/ofproto-dpif.c b/ofproto/ofproto-dpif.c
 +{
 +    const struct ofproto_dpif *ofproto = ofproto_dpif_cast(ofproto_);
 +    const struct ofport_dpif *port = ofp_port_to_ofport(ofproto, number);
-+    if (!ofproto->rstp || ofproto->stp || !port || !port->rstp_port ||
-+        !expected || port->up.netdev != expected ||
-+        strcmp(netdev_get_type(expected), "system") ||
-+        uuid_is_zero(&port->webui_rstp_instance)) {
++    if (!ofproto->rstp || ofproto->stp || !port || !port->rstp_port) {
++        WEBUI_RSTP_DIAG_SET(sample, PROVIDER_ENGINE_MISSING);
 +        return EOPNOTSUPP;
 +    }
++    if (!expected || port->up.netdev != expected ||
++        strcmp(netdev_get_type(expected), "system")) {
++        WEBUI_RSTP_DIAG_SET(sample, PROVIDER_NETDEV_ASSOCIATION);
++        return EOPNOTSUPP;
++    }
++    if (uuid_is_zero(&port->webui_rstp_instance)) {
++        WEBUI_RSTP_DIAG_SET(sample, PROVIDER_ENGINE_NO_INCARNATION);
++        return EOPNOTSUPP;
++    }
++
 +    uint64_t seq = netdev_get_change_seq(expected);
 +    int ifindex = netdev_get_ifindex(expected);
-+    if (ifindex <= 0 || !seq || seq == UINT64_MAX ||
-+        !rstp_webui_port_snapshot(ofproto->rstp, port->rstp_port, port,
-+                                  &sample->path_cost, &sample->participating) ||
-+        seq != netdev_get_change_seq(expected) ||
++    if (ifindex <= 0 || !seq || seq == UINT64_MAX) {
++        WEBUI_RSTP_DIAG_SET(sample, PROVIDER_NETDEV_UNAVAILABLE);
++        return EAGAIN;
++    }
++    if (!rstp_webui_port_snapshot(ofproto->rstp, port->rstp_port, port,
++                                  &sample->path_cost, &sample->participating)) {
++        WEBUI_RSTP_DIAG_SET(sample, PROVIDER_ENGINE_OWNER);
++        return EAGAIN;
++    }
++    if (seq != netdev_get_change_seq(expected) ||
 +        ifindex != netdev_get_ifindex(expected)) {
++        WEBUI_RSTP_DIAG_SET(sample, PROVIDER_NETDEV_CHANGED);
 +        return EAGAIN;
 +    }
 +    sample->link_seq = seq;
@@ -179,7 +216,7 @@ diff --git a/ofproto/ofproto-dpif.c b/ofproto/ofproto-dpif.c
 
  static void
  get_rstp_port_status(struct ofport *ofport_,
-@@ -7026,6 +7064,9 @@
+@@ -7026,6 +7079,9 @@
      set_rstp,
  #ifdef ENABLE_OVS_WEBUI_WITNESS
      webui_snapshot,
@@ -265,9 +302,23 @@ diff --git a/vswitchd/ovs-webui-stp-port-witness.inc b/vswitchd/ovs-webui-stp-po
 new file mode 100644
 --- /dev/null
 +++ b/vswitchd/ovs-webui-stp-port-witness.inc
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,322 @@
 +/* SPDX-License-Identifier: Apache-2.0 */
 +/* Optional, main-thread read-only RSTP Port evidence. No write authority. */
++
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
++static void
++webui_rstp_diagnostic(const char *code)
++{
++    VLOG_INFO("ovs-webui-rstp-port-diagnostic=%s",
++              code ? code : "DIAGNOSTIC_UNAVAILABLE");
++}
++#define WEBUI_RSTP_DIAG_LOG(CODE) webui_rstp_diagnostic(#CODE)
++#define WEBUI_RSTP_DIAG_LOG_SAMPLE(SAMPLE) webui_rstp_diagnostic((SAMPLE)->diagnostic)
++#else
++#define WEBUI_RSTP_DIAG_LOG(CODE) ((void) 0)
++#define WEBUI_RSTP_DIAG_LOG_SAMPLE(SAMPLE) ((void) 0)
++#endif
 +
 +static bool
 +webui_explicit_port_cost(const struct ovsrec_port *port, uint32_t *cost)
@@ -322,14 +373,22 @@ new file mode 100644
 +    uint32_t cost;
 +
 +    old->valid = false;
++    WEBUI_RSTP_DIAG_SET(&old->native, CAPTURE_PRECONDITIONS);
 +    if (!settings->enable || !br->cfg || br->cfg->stp_enable ||
 +        !br->cfg->rstp_enable || !port->cfg ||
 +        !webui_exact_rstp_iface(br, port, iface, port->cfg) ||
 +        !webui_explicit_port_cost(port->cfg, &cost) ||
-+        settings->path_cost != cost ||
-+        ofproto_webui_rstp_port_snapshot(br->ofproto, ofp_to_u16(iface->ofp_port),
-+                                       iface->netdev, &native) ||
-+        native.path_cost != cost) {
++        settings->path_cost != cost) {
++        return;
++    }
++    WEBUI_RSTP_DIAG_SET(&native, CAPTURE_PROVIDER_UNAVAILABLE);
++    if (ofproto_webui_rstp_port_snapshot(br->ofproto, ofp_to_u16(iface->ofp_port),
++                                       iface->netdev, &native)) {
++        WEBUI_RSTP_DIAG_COPY(&old->native, &native);
++        return;
++    }
++    if (native.path_cost != cost) {
++        WEBUI_RSTP_DIAG_SET(&old->native, CAPTURE_COST_MISMATCH);
 +        return;
 +    }
 +    if (!webui_same_rstp_port(old, br, port->cfg, iface, &native)) {
@@ -429,6 +488,7 @@ new file mode 100644
 +    for (size_t i = 0; i < br->cfg->n_ports; i++) {
 +        if (uuid_equals(&br->cfg->ports[i]->header_.uuid, id)) {
 +            if (cfg) {
++                WEBUI_RSTP_DIAG_LOG(DUPLICATE_PORT_RELATION);
 +                return "PORT_BINDING_UNPROVEN";
 +            }
 +            cfg = br->cfg->ports[i];
@@ -438,27 +498,52 @@ new file mode 100644
 +        return "PORT_NOT_CONFIGURED";
 +    }
 +    if (cfg->n_interfaces != 1) {
++        WEBUI_RSTP_DIAG_LOG(INTERFACE_RELATION);
 +        return "PORT_BINDING_UNPROVEN";
 +    }
 +    const struct port *port = port_lookup(br, cfg->name);
 +    const struct iface *iface = iface_lookup(br, cfg->interfaces[0]->name);
 +    if (!webui_exact_rstp_iface(br, port, iface, cfg)) {
++        WEBUI_RSTP_DIAG_LOG(LIVE_PORT_RELATION);
 +        return "PORT_BINDING_UNPROVEN";
 +    }
 +    if (!webui_explicit_port_cost(cfg, cost)) {
 +        return "PORT_COST_UNQUALIFIED";
 +    }
++    WEBUI_RSTP_DIAG_SET(native, PROVIDER_UNAVAILABLE);
 +    if (ofproto_webui_rstp_port_snapshot(br->ofproto, ofp_to_u16(iface->ofp_port),
 +                                       iface->netdev, native)) {
++        WEBUI_RSTP_DIAG_LOG_SAMPLE(native);
 +        return "PORT_BINDING_UNPROVEN";
 +    }
 +    if (!native->participating) {
 +        return "PORT_NOT_PARTICIPATING";
 +    }
 +    const struct webui_port_binding *bound = &iface->webui_rstp;
-+    if (!bound->valid || bound->epoch != br->webui.configuration_epoch ||
-+        !webui_same_rstp_port(bound, br, cfg, iface, native) ||
-+        uuid_is_zero(&bound->instance)) {
++    if (!bound->valid) {
++        WEBUI_RSTP_DIAG_LOG_SAMPLE(&bound->native);
++        return "PORT_BINDING_UNPROVEN";
++    }
++    if (bound->epoch != br->webui.configuration_epoch) {
++        WEBUI_RSTP_DIAG_LOG(CAPTURE_EPOCH_MISMATCH);
++        return "PORT_BINDING_UNPROVEN";
++    }
++    if (!webui_same_rstp_port(bound, br, cfg, iface, native)) {
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
++        if (bound->native.ifindex != native->ifindex ||
++            bound->native.link_seq != native->link_seq) {
++            WEBUI_RSTP_DIAG_LOG(CAPTURE_NETDEV_CHANGED);
++        } else if (!uuid_equals(&bound->native.engine_instance,
++                               &native->engine_instance)) {
++            WEBUI_RSTP_DIAG_LOG(CAPTURE_ENGINE_CHANGED);
++        } else {
++            WEBUI_RSTP_DIAG_LOG(CAPTURE_IDENTITY_MISMATCH);
++        }
++#endif
++        return "PORT_BINDING_UNPROVEN";
++    }
++    if (uuid_is_zero(&bound->instance)) {
++        WEBUI_RSTP_DIAG_LOG(CAPTURE_NO_INCARNATION);
 +        return "PORT_BINDING_UNPROVEN";
 +    }
 +    if (bound->native.path_cost != *cost || native->path_cost != *cost) {
@@ -491,9 +576,13 @@ new file mode 100644
 +    }
 +    if (!reason) {
 +        reason = webui_port_parent(&bridge_id, &checked, &after);
-+        if (!reason && (br != checked || authority != after ||
-+            netdev_get_change_seq(iface->netdev) != native.link_seq ||
-+            netdev_get_ifindex(iface->netdev) != native.ifindex)) {
++        if (!reason && (br != checked || authority != after)) {
++            WEBUI_RSTP_DIAG_LOG(POSTREAD_SOURCE_CHANGED);
++            reason = "PORT_BINDING_UNPROVEN";
++        }
++        if (!reason && (netdev_get_change_seq(iface->netdev) != native.link_seq ||
++                        netdev_get_ifindex(iface->netdev) != native.ifindex)) {
++            WEBUI_RSTP_DIAG_LOG(POSTREAD_NETDEV_CHANGED);
 +            reason = "PORT_BINDING_UNPROVEN";
 +        }
 +    }

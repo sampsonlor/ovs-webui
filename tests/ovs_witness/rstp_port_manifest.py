@@ -48,6 +48,7 @@ def main():
         expected = {
             "ENABLE_OVS_WEBUI_WITNESS": bridge_witness,
             "ENABLE_OVS_WEBUI_STP_PORT_WITNESS": port_witness,
+            "ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS": mode == "sanitized",
         }
         for name, enabled in expected.items():
             if bool(re.search(rf"^#define {name} 1$", header, re.MULTILINE)) != enabled:
@@ -57,6 +58,7 @@ def main():
             "port_witness": port_witness,
             "source": "baseline" if mode == "baseline" else "patched",
             "sanitizers": ["address", "undefined"] if mode == "sanitized" else [],
+            "port_binding_diagnostics": mode == "sanitized",
             "binaries": {
                 executable: sha256(root / executable)
                 for executable in (

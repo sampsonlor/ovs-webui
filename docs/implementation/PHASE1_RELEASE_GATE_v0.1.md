@@ -110,6 +110,18 @@ Core Gate 覆盖声明的 userspace 和内核环境。DPDK、实际 NIC offload�
 当前保留 Observe，缺少直接硬件证据的字段按 Unknown 或 Unavailable 显示。记录所用 NIC、驱动、固件、
 拓扑及测试证据后，再审阅对应能力是否进入支持矩阵。
 
+### 模板、VLAN 工作流与主线复验
+
+| 受测提交 | 正式检查 | 安装和恢复 |
+| --- | --- | --- |
+| [`b150e54` 主线](https://github.com/sampsonlor/ovs-webui/commit/b150e54ac531cdab8788105d4bf71b9bc1dde55e) | [独立 CI 19/19](https://github.com/sampsonlor/ovs-webui/actions/runs/47106764255)、[固定上游 TACACS+ 2/2](https://github.com/sampsonlor/ovs-webui/actions/runs/47106764236) | [独立安装包 10/10](https://github.com/sampsonlor/ovs-webui/actions/runs/47106764381)，包含 Ubuntu 24.04 amd64 DEB 托管 TLS 恢复 |
+| [`1507353` 合并前候选](https://github.com/sampsonlor/ovs-webui/commit/15073532d2749c032aec6332fd7d76d4e60da6e6) | [正式 CI 19/19](https://github.com/sampsonlor/ovs-webui/actions/runs/47116226743)，两种架构各通过 102 项正式浏览器用例；[固定上游 TACACS+ 2/2](https://github.com/sampsonlor/ovs-webui/actions/runs/47116633583) | [安装包 10/10](https://github.com/sampsonlor/ovs-webui/actions/runs/47116226987)，[独立托管 TLS 恢复归档](https://github.com/sampsonlor/ovs-webui/actions/runs/47116226987/artifacts/15732241960) |
+| [`6c28cf9` 主线](https://github.com/sampsonlor/ovs-webui/commit/6c28cf95aba3d2ec7cfb1b2429422ba55441ff53) | [独立 CI 19/19](https://github.com/sampsonlor/ovs-webui/actions/runs/47127264951)，代码树与上行候选一致 | [独立安装包 7/10](https://github.com/sampsonlor/ovs-webui/actions/runs/47127264693)。两项 Ubuntu amd64 和一项 Debian arm64 在获取 Ubuntu 官方固定快照时收到 HTTP 502 或 503，三项均停在虚拟机启动前 |
+
+真实 OVS 浏览器验证了跨端口 VLAN 安全应用、模板绑定和覆盖、固定修订重新应用，以及原请求的审计回执。
+合并前的恢复归档含证书摘要、密钥权限、旧凭据失效、新 Local 管理员及原 OVSDB 转发。
+Ubuntu 固定源恢复后须保留主线三个失败任务的重跑证据。
+
 在 [#51](https://github.com/sampsonlor/ovs-webui/issues/51) 汇总上游 #42–#50、关联主单 #20–#28，
 以及 #52–#55 的处置。当前 #49 的生产写入与恢复尚待验收。#53 需完成条件处置，缺少权威证明时保留 Observe。
 逐页验收、管理员/API 手册演练及发布审阅完成后，再记录最终发布结论。

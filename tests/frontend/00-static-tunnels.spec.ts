@@ -64,11 +64,24 @@ async function apply(page: Page, label: string) {
   await expect(
     page.getByRole('heading', { name: 'Candidate Workspace', exact: true }),
   ).toBeVisible();
-  await expect(
-    page.getByRole('table', {
-      name: 'Original → Current → Yours · immutable objects and native settings',
-    }),
-  ).toContainText('tunnel');
+  const comparison = page.getByRole('table', {
+    name: 'Original → Current → Yours · immutable objects and native settings',
+  });
+  await expect(comparison.getByText('Tunnel type', { exact: true }).first()).toBeVisible();
+  if (label === 'configure') {
+    const tunnel = comparison.getByRole('row', { name: /^tun-ui-data Interface/ });
+    const original = tunnel.getByRole('cell').nth(0);
+    const proposed = tunnel.getByRole('cell').nth(2);
+    await expect(original.getByText('Remote IP', { exact: true })).toBeVisible();
+    await expect(original.getByText('192.0.2.20', { exact: true })).toBeVisible();
+    await expect(original.getByText('Native default (unset)', { exact: true })).toHaveCount(2);
+    await expect(proposed.getByText('2002', { exact: true })).toBeVisible();
+    await expect(original.getByText('options.remote_ip', { exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Standard', exact: true }).click();
+    await expect(original.getByText('options.remote_ip', { exact: true })).toBeVisible();
+    await expect(original.getByText('192.0.2.20', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Expert', exact: true }).click();
+  }
   await screen(page, 'candidate-' + label);
   await page
     .getByRole('button', { name: 'Validate Candidate', exact: true })

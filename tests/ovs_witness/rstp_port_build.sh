@@ -22,7 +22,7 @@ baseline="$out/baseline-source"
 patched="$out/patched-source"
 archive="$out/upstream.tar.gz"
 patch="$extension/rstp-port-witness-3.3.9.patch"
-patch_digest='515a7bb573a6c9c750d161756b536d7941bcf38bb9089ecdf1bfcc29d4799c7c'
+patch_digest='31374f412f74c0e8d706d0208ca408c299eaf6c5abc19b66509235d62f330082'
 export GIT_CEILING_DIRECTORIES="$out"
 
 stage=source-pins
@@ -79,6 +79,7 @@ for mode in baseline default legacy enabled sanitized; do
     flags+=(--enable-ovs-webui-stp-port-witness)
   fi
   if [ "$mode" = sanitized ]; then
+    flags+=(--enable-ovs-webui-stp-port-witness-diagnostics)
     cflags+=' -fsanitize=address,undefined -fno-omit-frame-pointer'
     ldflags='-fsanitize=address,undefined'
   fi
@@ -121,14 +122,19 @@ for mode in baseline default legacy enabled sanitized; do
     legacy) probe=legacy-only ;;
     enabled|sanitized) probe=port-witness ;;
   esac
-  sudo -- env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+  if ! sudo -- env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
     GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" OVS_RSTP_PORT_QUALIFICATION=1 \
     ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
     unshare --net -- python3 -I -B "$tests/qualify_stp_port_runtime.py" \
     --repo "$repo" --source "$source" --build "$out/$mode" --mode "$probe" --variant "$mode" \
     --build-commit "$FIXTURE_REVISION" --version 3.3.9 --decoder "$out/decoder" \
     --manifest "$manifest" --manifest-sha256 "$manifest_digest" \
-    --report "$report/$stage.json" > "$out/$stage.log" 2>&1
+    --report "$report/$stage.json" > "$out/$stage.log" 2>&1; then
+    if [[ "$mode" = sanitized && -f "$report/$stage.json" ]]; then
+      python3 -I -B -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["failure"]))' "$report/$stage.json"
+    fi
+    false
+  fi
 done
 stage=completed
 status passed
