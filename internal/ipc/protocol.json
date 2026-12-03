@@ -24,7 +24,7 @@
     {"name":"security.execute","queue":"heavy","request":["method","uri","epoch","request_id","precondition","payload"]},
     {"name":"tls.execute","queue":"heavy","request":["method","uri","epoch","request_id","precondition","candidate","served_id"],"authority":"compiled certificate operation, current elevated grant; metadata only"},
     {"name":"tls.state","queue":"control","request":{},"authority":"trusted webd consumer; durable previously authorized activation and recovery"},
-    {"name":"candidate.prepare","queue":"heavy","request":["envelope","command"],"authority":"current principal and compiled stage policy; signed native originals; no live write"},
+    {"name":"candidate.prepare","queue":"heavy","request":["envelope","command","profile_vlan_tag"],"authority":"current principal and compiled stage policy; signed native originals; no live write"},
     {"name":"candidate.read","queue":"read","request":["envelope","validation_id"],"authority":"current owner and capability; monotonic workspace witness; live dependency invalidation"},
     {"name":"candidate.validate","queue":"heavy","request":["envelope","command"],"authority":"independent native schema, field authority and current credential; atomic immutable validation, Job, audit and receipt"}
   ],

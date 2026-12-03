@@ -204,6 +204,20 @@ the holder's effective authority.
 Choose an expiry within the current 365-day token limit before sending the
 command. [Token scope and expiry](AUTH_GRANTS_v0.1.md)
 
+**Revoke a scoped token.** With a reauthenticated browser session, submit
+`POST /api/v1/tokens/{token_id}/revocations` for the exact token ID from the
+issued metadata. Use a fresh idempotency key, the management request epoch and
+the browser CSRF token.
+
+<!-- example POST /api/v1/tokens/{token_id}/revocations -->
+```json
+{"request_id":"01900a00-0000-7000-8000-000000000005"}
+```
+
+Recover the original revocation receipt and check its token and Job references.
+Use an isolated client to verify that the old bearer returns HTTP 401 for the
+same inventory request. Check the browser session separately.
+
 **Stage and apply.** Read `GET /api/v1/ports` and `GET /api/v1/candidate`. Use the
 Port's complete binding and current Candidate ETag. `PATCH /api/v1/candidate`
 uses the workspace `X-OVS-Request-Epoch` and the single strong

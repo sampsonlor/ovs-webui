@@ -1,12 +1,13 @@
 <script lang="ts">
   import Diff from './Diff.svelte';
   import Link from './Link.svelte';
+  import AccessVLANProfiles from './AccessVLANProfiles.svelte';
   import type { Model } from './model';
   import { label, type Locale } from './preferences';
   import { workspaceDrift, type WorkspaceDrift } from './workspace-drift';
 
-  let { model, expert, tick, locale }: {
-    model: Model; expert: boolean; tick: number; locale: Locale;
+  let { model, expert, tick, locale, desktop }: {
+    model: Model; expert: boolean; tick: number; locale: Locale; desktop: boolean;
   } = $props();
   const t = (en: string, zh: string) => label(locale, en, zh);
   const evidence = $derived(workspaceDrift(model.workspace, model.session, model.sessionReady, tick));
@@ -61,6 +62,8 @@
     <p><Link href="/changes/workspace/diff">{t('Open configuration diff', '打开配置差异')}</Link></p>
   {/if}
 </section>
+
+<AccessVLANProfiles {model} {expert} {desktop} {locale} />
 
 <section class="panel" aria-labelledby="profile-drift-heading">
   <h2 id="profile-drift-heading">{t('Profile drift', '配置模板漂移')}</h2>

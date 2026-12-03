@@ -61,6 +61,27 @@ OpenFlow 在两个架构各完成 15 项限定观察和默认关闭对照。既�
 三个 OVS 版本分别涵盖提交回复丢失、提交后进程终止和实例换代拒绝旧回滚。
 [安全与恢复原始归档](https://github.com/sampsonlor/ovs-webui/actions/runs/46841599519#artifacts)
 
+## 2026-12-03 主线独立复验
+
+阶段标签 `phase1-operator-evidence-and-localization-v0.1` 指向主线提交
+`32a8b0cd9e153f8be5b2657056896c0b6fec9594`。以下五项工作流均对应同一提交，
+运行尝试均为 1。
+[阶段标签](https://github.com/sampsonlor/ovs-webui/tree/phase1-operator-evidence-and-localization-v0.1)
+
+| 工作流 | 结论与范围 |
+| --- | --- |
+| [CI](https://github.com/sampsonlor/ovs-webui/actions/runs/47015512779) | 19 项检查通过。amd64、arm64 各通过 95 项正式 Chromium 测试。原生恢复报告涵盖管理链路、托管 TLS、OVSDB 提交回复丢失和跨代次保护。 |
+| [Linux 安装包](https://github.com/sampsonlor/ovs-webui/actions/runs/47015512840) | 10 项检查通过。Ubuntu 24.04 amd64 的 DEB 操作手册分别在独立来宾核对首次登录、静态恢复与托管 TLS 恢复。 |
+| [Noble](https://github.com/sampsonlor/ovs-webui/actions/runs/47016283154) | 两种架构通过签名库存目标和隔离转换演练。产品升级执行仍由 #49 跟踪。 |
+| [AlmaLinux](https://github.com/sampsonlor/ovs-webui/actions/runs/47016283162) | 两种架构通过库存预检，可选 RPM 生命周期按本次运行配置跳过。 |
+| [TACACS+](https://github.com/sampsonlor/ovs-webui/actions/runs/47015512763) | 两种架构各通过 15 项 TLS/PAP 与 6 项签名 CRL 验证。正式认证仍为 Local。 |
+
+Noble DEB 恢复报告分别记录了精确包摘要、独立 boot ID、十步手册恢复、旧凭据拒绝、新 Local
+管理员、托管私钥与服务端证书核对，以及原有 OVS 实例的真实转发。原始报告还记录了实际平台，
+因此带托管证书的操作手册演练按 Ubuntu 24.04 amd64 发布证据引用。
+[静态恢复报告](https://github.com/sampsonlor/ovs-webui/actions/runs/47015512840/artifacts/15678389381) ·
+[托管 TLS 恢复报告](https://github.com/sampsonlor/ovs-webui/actions/runs/47015512840/artifacts/15679116989)
+
 ## 发布状态
 
 主线 `84257f3b86ad99e88f073bbe244292005fb06964` 的双架构 Chromium 各完成 93 项。

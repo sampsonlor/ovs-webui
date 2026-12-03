@@ -1,6 +1,8 @@
 import { writable } from 'svelte/store';
 import type {
   Accepted,
+  AccessVLANProfile,
+  AccessVLANProfileList,
   Candidate,
   ContractInfo,
   CaptureArtifact,
@@ -36,7 +38,7 @@ import {
   canStageVlans, canUseVlanTransfer, currentVlanTransferInventory, vlanImportPath,
   vlanTransferQuery, vlanTransferRoute, vlanTransferURL,
 } from './vlan-transfer.ts';
-import { accelerationKind } from './acceleration.ts';
+import { accelerationKind, validAccelerationEvidence } from './acceleration.ts';
 import { ovsLifecycleEvidencePath, ovsLifecycleRoute } from './ovs-lifecycle.ts';
 import { isOpenFlowRoute, openFlowBridgePage, openFlowLocation, openFlowSnapshotPath, validOpenFlowPage } from './openflow.ts';
 import { openFlowControllerCursor, openFlowControllerPath, openFlowControllersRoute } from './openflow-controllers.ts';
@@ -90,7 +92,7 @@ import {
   type SwitchingOverview,
 } from './switching-read.ts';
 import { checkedVlanPortPage, vlanOverviewEndpoint, vlanOverviewRoute, type VlanPortPage } from './vlan-overview.ts';
-import { checkpointEvidence, checkpointLocation, checkpointPath, checkpointRestorePath, type CheckpointEvidence } from './checkpoints.ts';
+import { checkpointEvidence, checkpointLocation, checkpointPath, checkpointRestorePath, isManagementID, type CheckpointEvidence } from './checkpoints.ts';
 import {
   canRestoreCheckpoint, checkpointDestinationQuery, checkpointPortTarget,
   checkpointRestoreReview, checkpointTarget, type CheckpointTarget,
@@ -136,6 +138,16 @@ import {
   isCaptureJob,
   type CaptureProfile,
 } from './packet-capture.ts';
+
+import {
+  accessVLANProfilePath, canReadAccessVLANProfiles, checkedAccessVLANProfiles,
+  validAccessVLANProfile, type AccessVLANProfileDraft,
+} from './access-vlan-profile.ts';
+import { workspaceDriftRoute } from './workspace-drift.ts';
+import {
+  canDraftPortProfile, checkedProfilePortDraftReview, isReviewedEmptyCandidate, portProfileDraftPath,
+  portProfileTarget, sameProfilePortTarget, sameProfileRevision, type ProfilePortDraftReview,
+} from './profile-port-draft.ts';
 
 export type Load<T> = {
   status: 'loading' | 'ready' | 'unavailable' | 'denied';
@@ -183,6 +195,7 @@ export type Model = {
   portLabelFilter: string;
   port: Load<Port>;
   portLabel: Load<UserPortLabel>;
+  accessVLANProfiles: Load<AccessVLANProfileList>;
   interfaces: Load<InterfacePage>;
   interface: Load<Interface>;
   interfaceFilter: string;
@@ -217,6 +230,39 @@ export type Model = {
   switchingBonds: Load<SwitchingBonds>;
   switchingVlans: Load<VlanPortPage>;
 };
+function profileDetailPortID(path: string): string | null {
+  const parts = path.split('/');
+  return parts.length === 3 && parts[1] === 'ports' && isManagementID(parts[2]) ? parts[2] : null;
+}
+
+export function currentAccessVLANProfiles(model: Model): AccessVLANProfileList | null {
+  return (model.path === workspaceDriftRoute || profileDetailPortID(model.path)) &&
+    model.sessionReady && canReadAccessVLANProfiles(model.session) &&
+    model.accessVLANProfiles.status === 'ready' ? model.accessVLANProfiles.value : null;
+}
+
+export function currentPortProfileDraft(model: Model, profile: AccessVLANProfile | undefined) {
+  const portID = profileDetailPortID(model.path);
+  if (!portID || !model.sessionReady || !canDraftPortProfile(model.session) ||
+    model.port.status !== 'ready' || model.workspace.status !== 'ready') return null;
+  const target = portProfileTarget(model.port.value, portID);
+  const liveProfile = currentAccessVLANProfiles(model)?.items.find((item) => item.id === profile?.id);
+  const candidate = model.workspace.value?.candidate;
+  if (!target || !profile || !liveProfile || !sameProfileRevision(profile, liveProfile) ||
+    !isReviewedEmptyCandidate(candidate)) return null;
+  return { target, profile: liveProfile, candidate_id: candidate.id, candidate_revision: candidate.revision };
+}
+
+function matchesPortProfileDraft(expected: ProfilePortDraftReview, current: ProfilePortDraftReview | null) {
+  return !!current && expected.candidate_id === current.candidate_id && expected.candidate_revision === current.candidate_revision &&
+    sameProfileRevision(expected.profile, current.profile) && sameProfilePortTarget(expected.target, current.target);
+}
+
+function profileDesktop(desktop: boolean) {
+  return desktop && (typeof window === 'undefined' ||
+    (window.isSecureContext && window.location.protocol === 'https:' && window.innerWidth >= 1100));
+}
+
 export function currentUserPortLabel(model: Model): UserPortLabel | null {
   const port = model.port.value;
   if (!model.sessionReady || !canReadUserPortLabel(model.session) ||
@@ -256,6 +302,7 @@ function initial(path: string): Model {
     portLabelFilter: '',
     port: empty(),
     portLabel: empty(),
+    accessVLANProfiles: empty(),
     interfaces: empty(),
     interface: empty(),
     ...readInterfaceQuery(route(path).query),
@@ -420,6 +467,7 @@ export class Controller {
         : {}),
       port: empty(),
       portLabel: empty(),
+      accessVLANProfiles: empty(),
       interfaces: empty(),
       interface: empty(),
       validation: empty(),
@@ -528,6 +576,15 @@ export class Controller {
       if (parts[1] === 'transactions') transactionID = parts[2];
       const tasks: Promise<void>[] = [];
       const changes: Partial<Model> = { workspace };
+      if (path === workspaceDriftRoute || (profileDetailPortID(path) && canDraftPortProfile(session))) {
+        if (canReadAccessVLANProfiles(session)) {
+          tasks.push(read<AccessVLANProfileList>(accessVLANProfilePath).then((load) => {
+            changes.accessVLANProfiles = checkedRead(load, checkedAccessVLANProfiles);
+          }));
+        } else {
+          changes.accessVLANProfiles = { status: 'denied', value: null, error: 'CAPABILITY_DENIED', received: 0 };
+        }
+      }
       if (path === switchingRoute) {
         tasks.push(read<SwitchingOverview>('/inventory', 'inventory.read').then((load) => {
           changes.switchingOverview = checkedRead(load, checkedSwitchingOverview);
@@ -719,7 +776,9 @@ export class Controller {
       } else if (accelerationKind(path)) {
         const required = has(session, 'state.read') ? 'inventory.read' : 'state.read';
         tasks.push(read<RuntimeAccelerationEvidence>('/runtime/acceleration', required).then((acceleration) => {
-          changes.acceleration = acceleration;
+          changes.acceleration = acceleration.status === 'ready' && !validAccelerationEvidence(acceleration.value)
+            ? { status: 'unavailable', value: null, error: 'ACCELERATION_EVIDENCE_INVALID', received: acceleration.received }
+            : acceleration;
         }));
       } else if (path === ovsLifecycleRoute) {
         const required = has(session, 'state.read') ? 'inventory.read' : 'state.read';
@@ -1061,6 +1120,7 @@ export class Controller {
           ports: empty(),
           port: empty(),
           portLabel: empty(),
+          accessVLANProfiles: empty(),
           interfaces: empty(),
           interface: empty(),
           workspace: empty(),
@@ -1161,7 +1221,7 @@ export class Controller {
     this.update({ portLabelFilter: label });
     return this.page();
   }
-  async mutate<T extends Candidate | Accepted | UserPortLabel>(
+  async mutate<T extends Candidate | Accepted | UserPortLabel | AccessVLANProfile>(
     run: () => Promise<T>,
     after?: (value: T) => string | null,
   ) {
@@ -1194,6 +1254,71 @@ export class Controller {
         await this.refresh();
       }
     }
+  }
+  async reviewPortProfile(profile: AccessVLANProfile, desktop: boolean): Promise<ProfilePortDraftReview | null> {
+    const expected = currentPortProfileDraft(this.state, profile);
+    if (!expected || !profileDesktop(desktop) || this.state.pending || this.state.busy) return null;
+    const context = this.context;
+    const route = this.routeGeneration;
+    const session = this.state.session;
+    const port = expected.target.object.management_id;
+    const url = portProfileDraftPath(port);
+    if (!url) return null;
+    const query = new URLSearchParams({profile_id: profile.id, profile_revision: profile.revision});
+    const response = await this.api.read<unknown>(url + '?' + query);
+    const checked = checkedProfilePortDraftReview(response, port);
+    if (!checked || !matchesPortProfileDraft(checked, expected))
+      throw new Error('PROFILE_REVIEW_CHANGED');
+    if (context !== this.context || route !== this.routeGeneration ||
+      this.state.session?.csrf_token !== session?.csrf_token ||
+      this.state.session?.request_epochs.workspace !== session?.request_epochs.workspace ||
+      !profileDesktop(desktop) || !matchesPortProfileDraft(checked, currentPortProfileDraft(this.state, profile)))
+      return null;
+    return checked;
+  }
+
+  stagePortProfile(review: ProfilePortDraftReview, desktop: boolean) {
+    const context = this.context;
+    const route = this.routeGeneration;
+    const session = this.state.session;
+    const stillCurrent = () => profileDesktop(desktop) && context === this.context &&
+      route === this.routeGeneration && this.state.session?.csrf_token === session?.csrf_token &&
+      this.state.session?.request_epochs.workspace === session?.request_epochs.workspace &&
+      matchesPortProfileDraft(review, currentPortProfileDraft(this.state, review.profile));
+    if (!stillCurrent()) return;
+    return this.mutate(() => this.api.stagePortProfile(review, stillCurrent), () => '/changes/candidate');
+  }
+
+  saveAccessVLANProfile(review: AccessVLANProfile | null, draft: AccessVLANProfileDraft, desktop: boolean) {
+    const context = this.context;
+    const route = this.routeGeneration;
+    const session = this.state.session;
+    const stillCurrent = () => {
+      const profiles = currentAccessVLANProfiles(this.state);
+      const current = profiles?.items.find((item) => item.id === review?.id);
+      return desktop && (typeof window === 'undefined' ||
+        (window.isSecureContext && window.location.protocol === 'https:' && window.innerWidth >= 1100)) &&
+        context === this.context && route === this.routeGeneration &&
+        !!session && this.state.session?.principal_id === session.principal_id &&
+        this.state.session.csrf_token === session.csrf_token &&
+        this.state.session.request_epochs.workspace === session.request_epochs.workspace &&
+        has(this.state.session, 'workspace.write') && !!profiles &&
+        (review
+          ? current?.revision === review.revision && current.name === review.name &&
+            current.vlan_tag === review.vlan_tag && current.version === review.version && current.version < 16 &&
+            (draft.name !== review.name || draft.vlan_tag !== review.vlan_tag)
+          : profiles.items.length < 32);
+    };
+    if (!stillCurrent() || !validAccessVLANProfile(draft)) return;
+    let saved = false;
+    return this.mutate(
+      () => this.api.saveAccessVLANProfile(review, draft, stillCurrent),
+      () => {
+        saved = true;
+        this.update({ accessVLANProfiles: empty() });
+        return null;
+      },
+    ).then(() => saved);
   }
   setUserPortLabel(review: UserPortLabel, draft: string, desktop: boolean) {
     const context = this.context;

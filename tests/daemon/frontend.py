@@ -82,6 +82,8 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                        ('browser-role-admin', 'Administrator'),
                        ('browser-user-roles-admin', 'Administrator'), ('browser-user-role-target', 'Reader'),
                        ('browser-user-password-admin', 'Administrator'), ('browser-user-password-target', 'Reader'),
+                       ('browser-profile-recipes', 'NetworkAdmin'), ('browser-profile-recipes-other', 'Reader'),
+                       ('browser-profile-draft', 'NetworkAdmin'),
                        ('browser-page-search', 'Reader'),
                        ('browser-operator-guide', 'Reader'),
                        ('browser-port-label-owner', 'NetworkAdmin'), ('browser-port-label-reader', 'Reader'),

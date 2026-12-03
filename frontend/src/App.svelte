@@ -12,6 +12,7 @@
   import VlanEditor from './VlanEditor.svelte';
   import PortFavorites from './PortFavorites.svelte';
   import UserPortLabel from './UserPortLabel.svelte';
+  import PortProfileDraft from './PortProfileDraft.svelte';
   import PortLabelFilter from './PortLabelFilter.svelte';
   import Changes from './Changes.svelte';
   import Checkpoints from './Checkpoints.svelte';
@@ -531,11 +532,11 @@
           <OpenFlowControllers model={$model} {expert} {locale} {tick} />
         {:else if isOpenFlowRoute(path)}
           {#await import('./OpenFlow.svelte')}
-            <p class="notice" role="status">Loading OpenFlow viewer…</p>
+            <p class="notice" role="status">{label(locale, 'Loading OpenFlow viewer…', '正在加载 OpenFlow 查看器…')}</p>
           {:then { default: OpenFlow }}
             {#key path + $model.query}<OpenFlow model={$model} {expert} {locale} />{/key}
           {:catch}
-            <p class="notice warning" role="alert">The OpenFlow viewer could not load. Reload the page to try again.</p>
+            <p class="notice warning" role="alert">{label(locale, 'The OpenFlow viewer could not load. Reload the page to try again.', '无法加载 OpenFlow 查看器。请重新加载页面。')}</p>
           {/await}
         {:else if path === '/switching/topology'}
           <TopologyEditor model={$model} {desktop} {expert}/>
@@ -655,6 +656,12 @@
             {/snippet}
           </PortFavorites>
         {:else if path.startsWith('/ports/')}
+          {#if !port}
+            <header class="page-heading">
+              <h1>{t('Port details', '端口详情')}</h1>
+              <Link href="/ports">{t('Back to Ports', '返回端口清单')}</Link>
+            </header>
+          {/if}
           <LoadNotice load={$model.port} {locale} />
           {#if port}
             {#if path.endsWith('/vlan')}{#key port.management_id}<VlanEditor
@@ -681,6 +688,7 @@
               {#key JSON.stringify([$model.session?.principal_id, port.management_id, port.instance_generation])}
                 <UserPortLabel model={$model} {desktop} {locale} />
               {/key}
+              <PortProfileDraft model={$model} {desktop} {expert} {locale} />
               <p class="actions">
                 <Link href={`/visibility/statistics?port_id=${encodeURIComponent(port.management_id)}`}>{t('Review member Interface statistics', '查看成员接口统计')}</Link>
                 <Link href={`/visibility/fdb?port=${encodeURIComponent(port.management_id)}`}>{t('Review Port FDB', '查看端口转发表')}</Link>
@@ -760,9 +768,9 @@
         {:else if path === '/switching/spanning-tree' || path.startsWith('/switching/spanning-tree/')}
           <SpanningTree model={$model} {expert} {desktop} {locale} />
         {:else if path === '/switching/mirrors' || path.startsWith('/switching/mirrors/')}
-          <Mirrors model={$model} {expert} {desktop}/>
+          <Mirrors model={$model} {expert} {desktop} {locale} />
         {:else if path === '/switching/qos' || path.startsWith('/switching/qos/')}
-          <QoS model={$model} {expert} {desktop} />
+          <QoS model={$model} {expert} {desktop} {locale} />
         {:else if accelerationView}
           <Acceleration kind={accelerationView} load={$model.acceleration} {expert} {locale} />
         {:else if path === '/visibility/telemetry' || path.startsWith('/visibility/telemetry/')}
@@ -778,7 +786,7 @@
         {:else if path === '/visibility/fdb' || path.startsWith('/visibility/fdb/')}
           <Fdb model={$model} {expert} {locale} />
         {:else if path === '/switching/tunnels' || path.startsWith('/switching/tunnels/')}
-          <Tunnels model={$model} {expert} {desktop}/>
+          <Tunnels model={$model} {expert} {desktop} {locale} />
         {:else if path === '/switching/multicast' || path.startsWith('/switching/multicast/')}
  <Multicast model={$model} {expert} {desktop} {locale} />
  {:else if path === '/switching/isolation' || path.startsWith('/switching/isolation/')}
@@ -792,7 +800,7 @@
             {#key path}<PolicingEditor item={$model.interface.value} model={$model} {desktop} {locale} />{/key}
           {:else}<InterfaceDetail model={$model} {expert} {desktop} {locale} />{/if}
         {:else if path === workspaceDriftRoute}
-          <WorkspaceDrift model={$model} {expert} {tick} {locale} />
+          <WorkspaceDrift model={$model} {expert} {tick} {locale} {desktop} />
         {:else if checkpointLocation(path)}
           <Checkpoints model={$model} {expert} {desktop} {locale} />
         {:else if path.startsWith('/changes/') && path !== '/changes/transactions'}

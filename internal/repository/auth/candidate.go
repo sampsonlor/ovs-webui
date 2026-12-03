@@ -73,15 +73,19 @@ func (r *Repository) candidateCommand(input authn.Command, id string) (*apicontr
 }
 func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in plan.PrepareRequest) (plan.Envelope, error) {
 	var out plan.Envelope
-	op, _, _, err := r.operation(in.Command.Method, in.Command.URI)
+	op, path, _, err := r.operation(in.Command.Method, in.Command.URI)
 	if err != nil {
 		return out, err
 	}
 	importing := op.ID == importVLANOperation
 	restoring := op.ID == restoreVLANCheckpointOperation
 	transferring := importing || restoring
+	profileDraft := op.ID == "stageAccessVLANProfileDraft"
+	if !profileDraft && in.ProfileVLANTag != 0 {
+		return out, apitypes.Fail(403, "OPERATION_DENIED")
+	}
 	operation := "changeCandidate"
-	if transferring {
+	if transferring || profileDraft {
 		operation = op.ID
 	}
 	_, body, err := r.candidateCommand(in.Command, operation)
@@ -91,7 +95,7 @@ func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in
 	var cmd plan.Command
 	// The frozen union includes future operations. Reject every operation not
 	// implemented by this typed service, even if it passes the public schema.
-	if !transferring && json.Unmarshal(body, &cmd) != nil {
+	if !transferring && !profileDraft && json.Unmarshal(body, &cmd) != nil {
 		return out, apitypes.Fail(422, "INVALID_INTENT")
 	}
 	var checkpoint vlanCheckpointRestoreRequest
@@ -120,6 +124,21 @@ func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in
 		return out, apitypes.Fail(410, "REQUEST_EPOCH_CHANGED")
 	}
 	var snapshot plan.Snapshot
+	var profileReview struct {
+		TargetRevision string `json:"target_revision"`
+	}
+	if profileDraft {
+		if err := require(c, "ovs.port.vlan.write", false, 0); err != nil {
+			return out, err
+		}
+		if json.Unmarshal(body, &profileReview) != nil {
+			return out, apitypes.Fail(422, "INVALID_ACCESS_VLAN_PROFILE")
+		}
+		snapshot, err = r.candidateSnapshot(ctx, []plan.Binding{{Table: "Port", ManagementID: path["port_id"]}})
+		if err != nil {
+			return out, err
+		}
+	}
 	if transferring && !canStageVLANImport(c) {
 		return out, apitypes.Fail(403, "CAPABILITY_DENIED")
 	}
@@ -191,6 +210,20 @@ func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in
 		}
 		if err := candidateFence(ctx, tx, in.Envelope, false); err != nil {
 			return err
+		}
+		if profileDraft {
+			for _, cap := range []string{"workspace.read", "state.read", "ovs.port.vlan.write"} {
+				if err := require(currentClaims, cap, false, 0); err != nil {
+					return err
+				}
+			}
+			if err := checkRefs(ctx, tx, currentClaims, refsFor(op, path)); err != nil {
+				return err
+			}
+			cmd, err = plan.BuildAccessVLANProfileDraft(in.Envelope.Candidate, snapshot, path["port_id"], profileReview.TargetRevision, in.ProfileVLANTag, in.Command.RequestID)
+			if err != nil {
+				return err
+			}
 		}
 		if restoring {
 			cmd, snapshot, err = r.buildVLANCheckpointRestore(ctx, tx, currentClaims, in.Envelope, in.Command.RequestID, checkpoint)

@@ -1,5 +1,7 @@
 import type {
   Accepted,
+  AccessVLANProfile,
+  Candidate,
   Problem,
   RequestReceipt,
   Role,
@@ -24,6 +26,14 @@ import { capturePath, jobCancellationID } from './packet-capture.ts';
 import { checkpointRestorePath, isManagementID } from './checkpoints.ts';
 import { canReadUserPortLabel, checkedUserPortLabel, userPortLabelID, userPortLabelPath, validUserPortLabel } from './port-label.ts';
 import { has } from './policy.ts';
+import {
+  accessVLANProfileID, accessVLANProfileKind, accessVLANProfilePath, canReadAccessVLANProfiles,
+  checkedAccessVLANProfile, isAccessVLANProfileCommand, validAccessVLANProfile, type AccessVLANProfileDraft,
+} from './access-vlan-profile.ts';
+import {
+  canDraftPortProfile, checkedProfilePortDraftReview, isPortProfileDraftPath,
+  matchesStagedPortProfile, portProfileDraftPath, type ProfilePortDraftReview,
+} from './profile-port-draft.ts';
 import { vlanImportPath } from './vlan-transfer.ts';
 import {
   canRevokeToken,
@@ -189,6 +199,7 @@ export class API {
   ): Promise<T> {
     return this.withRequestLock(() => {
       if (userPortLabelID(path)) throw new Error('PORT_LABEL_REVIEW_CHANGED');
+      if (isAccessVLANProfileCommand(path) || isPortProfileDraftPath(path)) throw new Error('PROFILE_REVIEW_CHANGED');
       if (roleCommandPath(path)) throw new Error('ROLE_REVIEW_CHANGED');
       if (isUserCommand(path)) throw new Error('USER_REVIEW_CHANGED');
       if (isTLSCommand(path)) throw new Error('TLS_REVIEW_CHANGED');
@@ -207,6 +218,34 @@ export class API {
       return this.dispatch<UserPortLabel>(userPortLabelPath(view.port_id), 'PATCH', 'workspace', {
         label, expected_generation: view.instance_generation,
       }, view.revision);
+    });
+  }
+  saveAccessVLANProfile(review: AccessVLANProfile | null, draft: AccessVLANProfileDraft,
+    stillCurrent: () => boolean): Promise<AccessVLANProfile> {
+    return this.withRequestLock(() => {
+      if (!stillCurrent() || !canReadAccessVLANProfiles(this.session) || !has(this.session, 'workspace.write') ||
+          !validAccessVLANProfile(draft) || (review && (!checkedAccessVLANProfile(review) || review.version >= 16 ||
+            (draft.name === review.name && draft.vlan_tag === review.vlan_tag))))
+        throw new Error('PROFILE_REVIEW_CHANGED');
+      const path = review ? accessVLANProfilePath + '/' + review.id : accessVLANProfilePath;
+      return this.dispatch<AccessVLANProfile>(
+        path, review ? 'PATCH' : 'POST', 'workspace', draft, review?.revision,
+        undefined, undefined, { version: (review?.version ?? 0) + 1 },
+      );
+    });
+  }
+  stagePortProfile(review: ProfilePortDraftReview, stillCurrent: () => boolean): Promise<Candidate> {
+    return this.withRequestLock(() => {
+      const port = review.target.object.management_id;
+      const path = portProfileDraftPath(port);
+      const verified = checkedProfilePortDraftReview(review, port);
+      if (!path || !verified || !stillCurrent() || !canDraftPortProfile(this.session))
+        throw new Error('PROFILE_REVIEW_CHANGED');
+      return this.dispatch<Candidate>(path, 'PATCH', 'workspace', {
+        profile_id: verified.profile.id,
+        profile_revision: verified.profile.revision,
+        target_revision: verified.target.target_revision,
+      }, verified.candidate_revision, verified.candidate_id, undefined, { review: verified });
     });
   }
   private async withRequestLock<T>(run: () => Promise<T>): Promise<T> {
@@ -365,6 +404,7 @@ export class API {
     revision?: string,
     expectedCandidateID?: string,
     tokenReview?: TokenReview,
+    profile?: { version: number } | { review: ProfilePortDraftReview },
   ): Promise<T> {
     const session = this.session;
     if (!session) throw new Error('SESSION_REQUIRED');
@@ -424,6 +464,23 @@ export class API {
       return { id: issued.id, secret: current ? issued.secret : null } as T;
     }
     const data = result as Record<string, unknown> | undefined;
+    if (isAccessVLANProfileCommand(path)) {
+      const proposed = body as AccessVLANProfileDraft;
+      const parsed = checkedAccessVLANProfile(result);
+      const target = accessVLANProfileID(path);
+      if (!parsed || parsed.name !== proposed.name || parsed.vlan_tag !== proposed.vlan_tag ||
+          !profile || !('version' in profile) || parsed.version !== profile.version ||
+          (target && (parsed.id !== target || parsed.revision === revision)))
+        throw new Error('COMMAND_RESPONSE_IDENTITY_MISMATCH');
+      this.forget(pending);
+      return result;
+    }
+    if (isPortProfileDraftPath(path)) {
+      if (!profile || !('review' in profile) || !matchesStagedPortProfile(result, profile.review))
+        throw new Error('COMMAND_RESPONSE_IDENTITY_MISMATCH');
+      this.forget(pending);
+      return result;
+    }
     const labelPort = userPortLabelID(path);
     if (labelPort) {
       const submitted = body as { label: string; expected_generation: string };
@@ -514,6 +571,21 @@ export class API {
       this.forget(pending);
       return receipt;
     }
+    if (isAccessVLANProfileCommand(pending.path) && ['accepted', 'completed'].includes(receipt.state)) {
+      if (receipt.state !== 'completed' || receipt.command_effect !== 'linked-resource' || receipt.job_ref !== null ||
+          !this.resourceMatches(pending.path, receipt.resource_ref) || !isManagementID(receipt.correlation_id))
+        throw new Error('RECEIPT_RESOURCE_MISMATCH');
+      this.forget(pending);
+      return receipt;
+    }
+    if (isPortProfileDraftPath(pending.path) && ['accepted', 'completed'].includes(receipt.state)) {
+      if (receipt.state !== 'completed' || receipt.command_effect !== 'linked-resource' || receipt.job_ref !== null ||
+          !isManagementID(pending.expected_candidate_id) || !this.referenceMatches('candidate', receipt.resource_ref) ||
+          receipt.resource_ref?.id !== pending.expected_candidate_id || !isManagementID(receipt.correlation_id))
+        throw new Error('RECEIPT_RESOURCE_MISMATCH');
+      this.forget(pending);
+      return receipt;
+    }
     if (pending.path === tokenIssuePath) {
       if (!tokenIssueReceiptID(receipt, pending)) throw new Error('RECEIPT_RESOURCE_MISMATCH');
       this.forget(pending);
@@ -580,6 +652,11 @@ export class API {
     if (path === supportBundlePath)
       return this.referenceMatches('artifact', value);
     if (path === capturePath) return this.referenceMatches('interface', value);
+    if (isAccessVLANProfileCommand(path)) {
+      const expected = accessVLANProfileID(path);
+      return this.referenceMatches(accessVLANProfileKind, value) &&
+        (!expected || (value as { id: string }).id === expected);
+    }
     const labelPort = userPortLabelID(path);
     if (labelPort) return this.referenceMatches('port', value) && (value as { id: string }).id === labelPort;
     const token = tokenRevocationID(path);

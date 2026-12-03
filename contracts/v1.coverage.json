@@ -238,14 +238,25 @@
       "paths": [
         "/profiles",
         "/drift",
-        "/candidate"
+        "/candidate",
+        "/access-vlan-profiles",
+        "/access-vlan-profiles/{profile_id}",
+        "/access-vlan-profiles/{profile_id}/revisions/{revision_id}",
+        "/ports/{port_id}/access-vlan-profile-draft"
       ],
       "operations": [
         "listProfiles",
         "createProfile",
         "listDrift",
         "readCandidate",
-        "changeCandidate"
+        "changeCandidate",
+        "listAccessVLANProfiles",
+        "createAccessVLANProfile",
+        "readAccessVLANProfile",
+        "reviseAccessVLANProfile",
+        "readAccessVLANProfileRevision",
+        "readAccessVLANProfileDraft",
+        "stageAccessVLANProfileDraft"
       ],
       "status": "transport-contract; service acceptance remains with linked engineering issue"
     },
@@ -867,14 +878,17 @@
       "paths": [
         "/ports/{port_id}",
         "/ports/{port_id}/user-label",
-        "/candidate"
+        "/candidate",
+        "/ports/{port_id}/access-vlan-profile-draft"
       ],
       "operations": [
         "readPort",
         "readUserPortLabel",
         "saveUserPortLabel",
         "readCandidate",
-        "changeCandidate"
+        "changeCandidate",
+        "readAccessVLANProfileDraft",
+        "stageAccessVLANProfileDraft"
       ],
       "status": "transport-contract; service acceptance remains with linked engineering issue"
     },

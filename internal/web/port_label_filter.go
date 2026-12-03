@@ -35,7 +35,7 @@ func (w *Workspace) readUserLabelPorts(ctx context.Context, s publicapi.Subject,
 	if err := w.checkPortLabelAuthority(ctx, s, "", "workspace.read"); err != nil {
 		return out, err
 	}
-	state, err := w.readPortLabelInventory(ctx, s, "/api/v1/inventory", nil)
+	state, err := w.readWorkspaceInventory(ctx, s, "/api/v1/inventory", nil)
 	if err != nil {
 		return out, err
 	}
@@ -66,7 +66,7 @@ func (w *Workspace) readUserLabelPorts(ctx context.Context, s publicapi.Subject,
 	}
 	// Manager reauthorizes this credential and intersects the complete list
 	// with its current native snapshot. Only the matching IDs leave Web DB.
-	result, err := w.readPortLabelInventory(ctx, s, uri, &selection)
+	result, err := w.readWorkspaceInventory(ctx, s, uri, &selection)
 	return publicapi.Response{Status: result.Status, Body: result.Body}, err
 }
 

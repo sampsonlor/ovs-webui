@@ -126,7 +126,12 @@
   <button onclick={() => controller.refresh()}>{t('Refresh observations', '刷新观测')}</button>
 </header>
 
-<LoadNotice {load} {locale} />
+{#if load.error === 'ACCELERATION_EVIDENCE_INVALID'}
+  <p class="notice warning" role="status">{t('The server returned incomplete acceleration evidence.', '服务端返回的加速观测证据不完整。')}</p>
+  {#if expert}<p><code>{load.error}</code></p>{/if}
+{:else}
+  <LoadNotice {load} {locale} />
+{/if}
 {#if evidence}
   <section class="panel" aria-labelledby="acceleration-config-heading">
     <h2 id="acceleration-config-heading">{t('OVSDB configuration', 'OVSDB 配置')}</h2>
