@@ -961,12 +961,13 @@ func (v Bond) MarshalJSON() ([]byte, error) {
 }
 
 type User struct {
-	Id          Id                         `json:"id"`
-	Revision    Revision                   `json:"revision"`
-	Username    string                     `json:"username"`
-	Disabled    bool                       `json:"disabled"`
-	RoleIds     []Id                       `json:"role_ids"`
-	ExtraFields map[string]json.RawMessage `json:"-"`
+	Id                     Id                         `json:"id"`
+	Revision               Revision                   `json:"revision"`
+	Username               string                     `json:"username"`
+	Disabled               bool                       `json:"disabled"`
+	RoleIds                []Id                       `json:"role_ids"`
+	NewSessionCapabilities []string                   `json:"new_session_capabilities,omitempty"`
+	ExtraFields            map[string]json.RawMessage `json:"-"`
 }
 
 func (v *User) UnmarshalJSON(data []byte) error {

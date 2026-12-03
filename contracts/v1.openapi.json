@@ -972,6 +972,17 @@
               "minLength": 1,
               "maxLength": 1024
             }
+          },
+          {
+            "name": "user_label",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 48,
+              "description": "Exact, case-sensitive match of the current principal’s private label. Requires workspace.read and a fresh confirmed OVS generation. Applies to the full authorized selection before native pagination."
+            }
           }
         ],
         "x-capability": "state.read",
@@ -36250,6 +36261,19 @@
             },
             "minItems": 0,
             "maxItems": 64
+          },
+          "new_session_capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$"
+            },
+            "minItems": 0,
+            "maxItems": 128,
+            "uniqueItems": true,
+            "description": "Detail only, for callers with both user and role read authority. Manager role capabilities available at new Local sign-in. Empty for disabled accounts. An existing session or API token has its own grant limits."
           }
         },
         "required": [

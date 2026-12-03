@@ -14,7 +14,7 @@
   import { has } from './policy';
   import Status from './Status.svelte';
   import TelemetryExporterEditor from './TelemetryExporterEditor.svelte';
-  import { telemetryLabels, telemetrySettingLabels, type TelemetryProtocol } from './telemetry';
+  import { telemetryLabels, telemetrySettingLabels, telemetrySettingLabelsZh, type TelemetryProtocol } from './telemetry';
 
   let { model, expert, desktop, locale }: { model: Model; expert: boolean; desktop: boolean; locale: Locale } = $props();
   const t = (en: string, zh: string) => label(locale, en, zh);
@@ -38,11 +38,7 @@
     'enable-output-sampling': 'Output sampling',
   };
   const settingLabelsZh: Record<keyof typeof names, string> = {
-    sampling: '采样率',
-    polling: '轮询间隔（秒）',
-    active_timeout: '活动超时（秒）',
-    obs_domain_id: '观测域 ID',
-    obs_point_id: '观测点 ID',
+    ...telemetrySettingLabelsZh,
     header: '样本报头大小（字节）',
     agent: 'sFlow 代理设备',
     engine_type: '引擎类型',
@@ -256,7 +252,7 @@
           {/if}
           {#if authorized && desktop && !stale && write}
             {#key write.object.ovs_uuid + '/' + write.object.instance_generation}
-              <TelemetryExporterEditor {protocol} object={write.object} status={write.protocols[protocol]} {model} />
+              <TelemetryExporterEditor {protocol} object={write.object} status={write.protocols[protocol]} {model} {locale} />
             {/key}
           {/if}
         </article>

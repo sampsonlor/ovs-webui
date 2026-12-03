@@ -1610,14 +1610,16 @@ test('native topology stages immutable creation, compares native images and reco
     context,
     `/audit?object_id=${created.binding.management_id}`,
   );
-  expect(
-    audit.items.some(
-      (r: Record<string, unknown>) =>
-        r.transaction_id === transaction &&
-        r.operation === 'safe-apply-state' &&
-        r.result === 'rolled-back',
-    ),
-  ).toBe(true);
+  const rollbackRecord = audit.items.find(
+    (record: Record<string, unknown>) =>
+      record.transaction_id === transaction &&
+      record.operation === 'safe-apply-state' &&
+      record.result === 'rolled-back',
+  );
+  expect(rollbackRecord?.id).toMatch(/^[0-9a-f-]{36}$/);
+  expect(rollbackRecord.object_refs).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: created.binding.management_id }),
+  ]));
   await page.goto(
     fixture.origin + `/interfaces/${created.binding.management_id}`,
   );
@@ -1633,7 +1635,20 @@ test('native topology stages immutable creation, compares native images and reco
   await expect(
     page.getByRole('region', { name: 'Evidence object scope' }),
   ).toContainText(created.binding.management_id);
+  const retained = page.getByRole('region', { name: 'Shared evidence records', exact: true });
+  const rollbackPath = `/operations/audit/${rollbackRecord.id}?object_id=${created.binding.management_id}`;
+  const rollbackRow = retained.getByRole('row').filter({
+    has: page.locator(`a[href="${rollbackPath}"]`),
+  });
+  const rollbackLink = rollbackRow.getByRole('link', { name: 'safe-apply-state', exact: true });
+  await expect(rollbackRow.getByRole('cell', { name: /^rolled-back/ })).toBeVisible();
   await screen(page, 'topology-retired-audit');
+  await rollbackLink.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'safe-apply-state', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: `Open transaction · ${transaction.slice(0, 8)}`, exact: true }))
+    .toHaveAttribute('href', `/changes/transactions/${transaction}`);
+  await screen(page, 'topology-retired-audit-record');
 });
 
 test('topology drift requires a fresh review and preserves the external change', async ({
@@ -2154,6 +2169,26 @@ test('Interface selections combine immutable Bridge, native type and OVS state b
       page.getByRole('link', { name: 'br-filter-ui', exact: true }),
     ).toBeVisible();
     await screen(page, 'interface-selection-bridge-picker');
+    const bridgeListURL = fixture.origin + '/bridges?filter=br-filter-ui&limit=1';
+    await page.goto(fixture.origin + '/admin/settings');
+    await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+    await page.goto(bridgeListURL);
+    const bridgesTable = page.getByRole('region', { name: '网桥清单', exact: true });
+    await expect(bridgesTable.getByRole('link', { name: 'br-filter-ui', exact: true })).toBeVisible();
+    await bridgesTable.focus();
+    await expect(bridgesTable).toBeFocused();
+    await bridgesTable.getByRole('link', { name: 'br-filter-ui', exact: true }).click();
+    const bridgeDetail = page.getByRole('region', { name: 'br-filter-ui', exact: true });
+    await expect(bridgeDetail.getByText('dummy', { exact: true })).toBeVisible();
+    await expect(bridgeDetail.getByRole('link', { name: '查看本网桥的接口 →', exact: true }))
+      .toHaveAttribute('href', '/interfaces?bridge_id=' + bridgeID);
+    await expect(bridgeDetail.locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}T/);
+    await screen(page, 'bridge-detail-zh');
+    await page.goto(fixture.origin + '/admin/settings');
+    await page.getByLabel('语言', { exact: true }).selectOption('en-US');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
+    await page.goto(bridgeListURL);
     await page
       .getByRole('link', { name: 'Review Interfaces', exact: true })
       .click();
@@ -4277,6 +4312,14 @@ test('explicit internal Interface MTU follows responsive Candidate review, actua
       }
     }
     await page.setViewportSize({ width: 1280, height: 1000 });
+    await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+    const objectLink = diff.getByRole('link', { name: /^Interface · / });
+    await expect(objectLink).toBeVisible();
+    expect(await objectLink.evaluate((link) => getComputedStyle(link).whiteSpace)).toBe('nowrap');
+    expect(await diff.evaluate((region) => region.scrollWidth > region.clientWidth)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    await screen(page, 'interface-mtu-large-text');
+    await page.evaluate(() => document.documentElement.style.removeProperty('font-size'));
     await validate(page);
     await prepareApply(page, account);
     await page
@@ -5708,6 +5751,25 @@ test('native types and reciprocal patch configuration preserve exact navigation 
     await nativeTypeDepth(page, 'Expert');
     await expect(panel).toContainText('PATCH_RECIPROCAL_CONFIGURATION');
     await screen(page, 'interface-native-types-expert');
+    await page.goto(fixture.origin + '/admin/settings');
+    await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+    await page.goto(fixture.origin + `/interfaces/${a.management_id}`);
+    const localizedPanel = page.getByRole('region', { name: '原生类型和关联' });
+    await expect(localizedPanel.getByRole('heading', { name: '已配置的 Patch 对端' })).toBeVisible();
+    await expect(localizedPanel.getByRole('link', { name: '对端接口 →', exact: true }))
+      .toHaveAttribute('href', `/interfaces/${b.management_id}`);
+    await expect(localizedPanel).toContainText('PATCH_RECIPROCAL_CONFIGURATION');
+    await expect(localizedPanel.locator('time')).toHaveAttribute(
+      'datetime',
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/,
+    );
+    await screen(page, 'interface-native-types-zh');
+    await page.goto(fixture.origin + '/admin/settings');
+    await page.getByLabel('语言', { exact: true }).selectOption('en-US');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
+    await page.goto(fixture.origin + `/interfaces/${a.management_id}`);
+    await nativeTypeDepth(page, 'Expert');
     await page
       .getByRole('button', { name: 'Toggle color theme', exact: true })
       .click();

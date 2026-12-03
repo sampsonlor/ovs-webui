@@ -166,6 +166,10 @@ type cursor struct {
 }
 
 func (s *Service) Read(ctx context.Context, op string, path map[string]string, q url.Values, c authn.Claims) (any, error) {
+	return s.read(ctx, op, path, q, c, nil)
+}
+
+func (s *Service) read(ctx context.Context, op string, path map[string]string, q url.Values, c authn.Claims, portLabels *authn.PortLabelSelection) (any, error) {
 	if !Operation(op) {
 		return nil, apitypes.Fail(403, "OPERATION_DENIED")
 	}
@@ -229,6 +233,17 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 	}
 	if op != "readInventorySchema" && v.decision.State != "confirmed" {
 		return nil, apitypes.Fail(503, "INSTANCE_RECONCILIATION_REQUIRED")
+	}
+	if portLabels != nil {
+		if fresh != "fresh" || availability != "complete" {
+			return nil, apitypes.Fail(503, "PORT_LABEL_SCOPE_UNAVAILABLE")
+		}
+		if portLabels.Generation != v.decision.Generation {
+			if q.Get("cursor") != "" {
+				return nil, apitypes.Fail(410, "CURSOR_EXPIRED")
+			}
+			return nil, apitypes.Fail(409, "PORT_LABEL_SCOPE_CHANGED")
+		}
 	}
 	allowedConfig := slices.Contains(c.Capabilities, "configuration.read")
 	bindingIndex := v.decision.Bindings
@@ -625,6 +640,9 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 		}
 		cur.Selection, cur.Order = Digest(selection), "name-natural-v1"
 	}
+	if portLabels != nil {
+		cur.Selection, cur.Order = Digest(portLabels), "name-natural-v1"
+	}
 	if token := q.Get("cursor"); token != "" {
 		if len(token) > 4096 {
 			return nil, apitypes.Fail(410, "CURSOR_EXPIRED")
@@ -658,6 +676,9 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 			if kindFor(b.Table) != tableKind(kind) {
 				continue
 			}
+			if portLabels != nil && (b.State != "active" || !slices.Contains(portLabels.PortIDs, b.ManagementID)) {
+				continue
+			}
 			row := v.observation.Rows[b.Table][b.UUID]
 			if kind == "tunnel" && !portHasTunnel(v, row) {
 				continue
@@ -689,10 +710,10 @@ func (s *Service) Read(ctx context.Context, op string, path map[string]string, q
 		}
 	}
 	sort.Strings(ids)
-	if op == "listInterfaces" {
+	if op == "listInterfaces" || portLabels != nil {
 		slices.SortFunc(ids, func(a, b string) int {
-			nameA := textValue(v.observation.Rows["Interface"][bindings[a].UUID].Values["name"])
-			nameB := textValue(v.observation.Rows["Interface"][bindings[b].UUID].Values["name"])
+			nameA := textValue(v.observation.Rows[bindings[a].Table][bindings[a].UUID].Values["name"])
+			nameB := textValue(v.observation.Rows[bindings[b].Table][bindings[b].UUID].Values["name"])
 			if n := naturalNameCompare(nameA, nameB); n != 0 {
 				return n
 			}

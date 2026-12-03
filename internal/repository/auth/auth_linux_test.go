@@ -208,6 +208,10 @@ func TestCurrentPermissionsGrantCeilingAndRoleTemplates(t *testing.T) {
 	if !slices.Equal(session.AssignedRoleNames, []string{"Scoped Writer"}) || len(session.Capabilities) != 0 {
 		t.Fatal("role projection is stale or enlarged the existing grant ceiling")
 	}
+	user := read(t, r, admin, "/users/"+reader.Claims.PrincipalID)
+	if !slices.Equal(user["new_session_capabilities"].([]any), []any{"configuration.apply"}) {
+		t.Fatal("current role policy was not reflected for new sessions")
+	}
 	_, err := r.CheckAuth(testContext, reader.Grant, authn.Check{Capability: "state.read"})
 	wantCode(t, err, "CAPABILITY_DENIED")
 	_, err = r.CheckAuth(testContext, reader.Grant, authn.Check{Capability: "configuration.apply"})
@@ -219,6 +223,44 @@ func TestCurrentPermissionsGrantCeilingAndRoleTemplates(t *testing.T) {
 	templates := Templates()
 	if slices.Contains(templates["NetworkAdmin"], "access.users.manage") || slices.Contains(templates["SecurityAdmin"], "configuration.apply") {
 		t.Fatal("role templates conflate security and network permissions")
+	}
+}
+
+func TestUserSessionCapabilityProjectionRequiresBothReadAuthorities(t *testing.T) {
+	r, _ := fixture(t)
+	admin := login(t, r, "admin", true)
+	userOnlyRole := execute(t, r, admin, "POST", "/roles", map[string]any{
+		"name": "User administrator", "capabilities": []string{"access.users.manage"},
+	}, "").Receipt.Resource.ID
+	createUser(t, r, admin, "user-only", userOnlyRole)
+	userOnly := login(t, r, "user-only", false)
+	target := createUser(t, r, admin, "projection-target", roleID(t, r, admin, "Operator"))
+	path := "/users/" + target
+
+	current := read(t, r, admin, path)
+	caps := current["new_session_capabilities"].([]any)
+	for _, want := range Templates()["Operator"] {
+		if !slices.Contains(caps, any(want)) {
+			t.Fatal("a new session capability was dropped", want)
+		}
+	}
+	if len(caps) != len(Templates()["Operator"]) {
+		t.Fatal("projection includes extra or duplicate capabilities")
+	}
+	if _, exists := read(t, r, userOnly, path)["new_session_capabilities"]; exists {
+		t.Fatal("user-only reader received the target's role capabilities")
+	}
+	for _, entry := range read(t, r, admin, "/users")["items"].([]any) {
+		if _, exists := entry.(map[string]any)["new_session_capabilities"]; exists {
+			t.Fatal("collection included the detail-only capability projection")
+		}
+	}
+	execute(t, r, admin, "PATCH", path, map[string]any{
+		"disabled": true, "role_ids": current["role_ids"],
+	}, `"`+current["revision"].(string)+`"`)
+	disabled := read(t, r, admin, path)
+	if disabled["disabled"] != true || len(disabled["new_session_capabilities"].([]any)) != 0 {
+		t.Fatal("disabled account has capabilities for a new session")
 	}
 }
 func TestTokenScopeOneTimeSecretAndReceiptRecovery(t *testing.T) {

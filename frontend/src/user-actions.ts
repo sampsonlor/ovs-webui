@@ -8,6 +8,7 @@ const userPath = /^\/users\/([^/]+)$/;
 const passwordPath = /^\/users\/([^/]+)\/password$/;
 const revisionPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const usernamePattern = /^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,127}$/;
+const capabilityCode = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$/;
 
 export function canOperateUsers(session: Session | null) {
   return has(session, 'access.users.manage') && has(session, 'requests.read');
@@ -50,7 +51,18 @@ export function checkedUser(value: unknown, expected: string): User | null {
       !usernamePattern.test(user.username) || typeof user.disabled !== 'boolean' ||
       typeof user.revision !== 'string' || !revisionPattern.test(user.revision) || !roleIDs(user.role_ids))
     return null;
-  return { id: user.id, username: user.username, disabled: user.disabled, revision: user.revision, role_ids: [...user.role_ids] };
+  const checked: User = {
+    id: user.id, username: user.username, disabled: user.disabled, revision: user.revision, role_ids: [...user.role_ids],
+  };
+  const caps = user.new_session_capabilities;
+  if (caps !== undefined) {
+    if (!Array.isArray(caps) || caps.length > 128 || new Set(caps).size !== caps.length ||
+        (checked.disabled && caps.length > 0) ||
+        !caps.every((cap) => typeof cap === 'string' && cap.length <= 128 && cap.trim() === cap &&
+          capabilityCode.test(cap))) return null;
+    checked.new_session_capabilities = [...caps];
+  }
+  return checked;
 }
 export function validUserStatus(user: User, disabled: boolean, session: Session | null) {
   return canOperateUsers(session) && !!checkedUser(user, user.id) && disabled !== user.disabled &&

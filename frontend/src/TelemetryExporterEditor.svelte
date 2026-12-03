@@ -7,17 +7,21 @@
     TelemetryExporterWriteStatus,
   } from '../../clients/typescript/public-v1.generated';
   import { controller, type Model } from './model';
+  import { label, type Locale } from './preferences';
   import {
     collectorTargetKey,
     telemetryLabels,
     telemetryMessage,
-    telemetrySettingLabels,
+    telemetrySettingLabel,
+    type telemetrySettingLabels,
     telemetrySettings,
     type TelemetryProtocol,
   } from './telemetry';
 
   type Setting = keyof typeof telemetrySettingLabels;
   type Draft = { mode: 'configure' | 'disable'; revision: string };
+  type DraftError = { code: 'target-format' | 'duplicate-targets' | 'unchanged' } |
+    { code: 'invalid-setting'; key: Setting; min: number; max: number };
   type Review = { targets: string[]; settings: Partial<Record<Setting, number | null>> };
 
   let {
@@ -25,7 +29,10 @@
     object,
     status,
     model,
-  }: { protocol: TelemetryProtocol; object: TelemetryBridgeBinding; status: TelemetryExporterWriteStatus; model: Model } = $props();
+    locale,
+  }: { protocol: TelemetryProtocol; object: TelemetryBridgeBinding; status: TelemetryExporterWriteStatus; model: Model; locale: Locale } = $props();
+  const t = (en: string, zh: string) => label(locale, en, zh);
+  const name = $derived(telemetryLabels[protocol]);
 
   const candidate = $derived(model.workspace.value?.candidate);
   const available = $derived(status.available && !!status.revision && model.resource.status === 'ready' &&
@@ -36,19 +43,32 @@
   let review = $state<Review | null>(null);
   let targets = $state('');
   let values = $state<Partial<Record<Setting, string>>>({});
-  let error = $state('');
+  let error = $state<DraftError | null>(null);
   let configureButton = $state<HTMLButtonElement>();
   let disableButton = $state<HTMLButtonElement>();
   let targetsField = $state<HTMLTextAreaElement>();
   let stageButton = $state<HTMLButtonElement>();
   const changed = $derived(!!draft && (!status.available || status.revision !== draft.revision));
 
+  function errorText(draftError: DraftError): string {
+    switch (draftError.code) {
+      case 'target-format': return t('Enter 1 to 16 numeric unicast IP addresses with UDP ports, one per line.', '请输入 1 到 16 个单播 IP 地址及其 UDP 端口，每行一个。');
+      case 'duplicate-targets': return t('Each collector target must be unique.', '采集器目标不能重复。');
+      case 'unchanged': return t('Change a collector target or setting to continue.', '请修改一个采集器目标或设置后继续。');
+      case 'invalid-setting':
+        return t(
+          `${telemetrySettingLabel(draftError.key, locale)} must be a whole number from ${draftError.min} to ${draftError.max}.`,
+          `${telemetrySettingLabel(draftError.key, locale)}必须是 ${draftError.min} 到 ${draftError.max} 之间的整数。`,
+        );
+    }
+  }
+
   async function open(mode: Draft['mode']) {
     if (!available || !status.revision || (mode === 'disable' && !status.configured)) return;
     targets = status.targets?.join('\n') ?? '';
     values = Object.fromEntries(telemetrySettings[protocol].map(({ key }) => [key, String(status.settings[key] ?? '')]));
     review = null;
-    error = '';
+    error = null;
     draft = { mode, revision: status.revision };
     await tick();
     if (mode === 'configure') targetsField?.focus();
@@ -67,16 +87,16 @@
   async function prepare(event: SubmitEvent) {
     event.preventDefault();
     if (!available || changed || draft?.mode !== 'configure') return;
-    error = '';
+    error = null;
     const lines = targets.split('\n').map(target => target.trim()).filter(Boolean);
     const normalized = lines.map(collectorTargetKey);
     if (lines.length < 1 || lines.length > 16 || normalized.includes(null)) {
-      error = 'Enter 1 to 16 numeric unicast IP addresses with UDP ports, one per line.';
+      error = { code: 'target-format' };
       targetsField?.focus();
       return;
     }
     if (new Set(normalized).size !== normalized.length) {
-      error = 'Each collector target must be unique.';
+      error = { code: 'duplicate-targets' };
       targetsField?.focus();
       return;
     }
@@ -91,7 +111,7 @@
       const value = Number(next);
       if (value === previous) continue;
       if (!/^-?\d+$/.test(next) || !Number.isInteger(value) || value < min || value > max) {
-        error = `${telemetrySettingLabels[key]} must be a whole number from ${min} to ${max}.`;
+        error = { code: 'invalid-setting', key, min, max };
         return;
       }
       settings[key] = value;
@@ -99,7 +119,7 @@
     const original = new Set((status.targets ?? []).map(collectorTargetKey));
     if (status.configured && !Object.keys(settings).length && original.size === normalized.length &&
       normalized.every(target => original.has(target))) {
-      error = 'Change a collector target or setting to continue.';
+      error = { code: 'unchanged' };
       return;
     }
     review = { targets: lines, settings };
@@ -142,20 +162,20 @@
 
 {#if draft}
   {#if changed}
-    <p class="notice warning" role="status">The exporter configuration or authority changed. Reopen the editor to review the current configuration.</p>
-    <button onclick={cancel}>Cancel</button>
+    <p class="notice warning" role="status">{t('The exporter configuration or authority changed. Reopen the editor to review the current configuration.', '导出器配置或权限已变更，请重新打开编辑器查看当前配置。')}</p>
+    <button onclick={cancel}>{t('Cancel', '取消')}</button>
   {:else if draft.mode === 'disable'}
     <form class="form-panel" onsubmit={stage}>
-      <p>Disabling {telemetryLabels[protocol]} stops this Bridge from sending to its current collector destinations. Safe Apply can restore the exporter configuration.</p>
+      <p>{t(`Disabling ${name} stops this Bridge from sending to its current collector destinations. Safe Apply can restore the exporter configuration.`, `禁用 ${name} 后，此网桥将停止向当前采集器目标发送数据。安全应用可恢复导出器配置。`)}</p>
       <div class="actions">
-        <button class="primary" type="submit" bind:this={stageButton} disabled={!available}>Stage {telemetryLabels[protocol]} disablement</button>
-        <button type="button" onclick={cancel}>Cancel</button>
+        <button class="primary" type="submit" bind:this={stageButton} disabled={!available}>{t(`Stage ${name} disablement`, `暂存禁用 ${name}`)}</button>
+        <button type="button" onclick={cancel}>{t('Cancel', '取消')}</button>
       </div>
     </form>
   {:else if review}
     <form class="form-panel" onsubmit={stage}>
-      <h4>Review {telemetryLabels[protocol]} configuration</h4>
-      <p>Flow records or samples go to these UDP destinations. Export traffic and switch load may change.</p>
+      <h4>{t(`Review ${name} configuration`, `审阅 ${name} 配置`)}</h4>
+      <p>{t('Flow records or samples go to these UDP destinations. Export traffic and switch load may change.', '流记录或采样数据会发送到这些 UDP 目标。导出流量和交换机负载可能发生变化。')}</p>
       <ul class="review-targets">
         {#each review.targets as target (target)}<li class="mono">{target}</li>{/each}
       </ul>
@@ -163,21 +183,21 @@
         <dl>
           {#each telemetrySettings[protocol] as { key } (key)}
             {#if key in review.settings}
-              <dt>{telemetrySettingLabels[key]}</dt>
-              <dd>{review.settings[key] ?? 'Unset native value'}</dd>
+              <dt>{telemetrySettingLabel(key, locale)}</dt>
+              <dd>{review.settings[key] ?? t('Unset native value', '清除原生值')}</dd>
             {/if}
           {/each}
         </dl>
       {/if}
       <div class="actions">
-        <button class="primary" type="submit" bind:this={stageButton} disabled={!available}>Stage {telemetryLabels[protocol]} configuration</button>
-        <button type="button" onclick={edit}>Back to edit</button>
-        <button type="button" onclick={cancel}>Cancel</button>
+        <button class="primary" type="submit" bind:this={stageButton} disabled={!available}>{t(`Stage ${name} configuration`, `暂存 ${name} 配置`)}</button>
+        <button type="button" onclick={edit}>{t('Back to edit', '返回编辑')}</button>
+        <button type="button" onclick={cancel}>{t('Cancel', '取消')}</button>
       </div>
     </form>
   {:else}
     <form class="form-panel" onsubmit={prepare}>
-      <label for={`${protocol}-collector-targets`}>Collector targets</label>
+      <label for={`${protocol}-collector-targets`}>{t('Collector targets', '采集器目标')}</label>
       <textarea
         id={`${protocol}-collector-targets`}
         aria-describedby={`${protocol}-collector-hint`}
@@ -187,28 +207,28 @@
         rows="3"
         spellcheck="false"
       ></textarea>
-      <p id={`${protocol}-collector-hint`} class="muted">One IPv4:port or [IPv6]:port per line.</p>
+      <p id={`${protocol}-collector-hint`} class="muted">{t('One IPv4:port or [IPv6]:port per line.', '每行输入一个 IPv4:端口 或 [IPv6]:端口。')}</p>
       {#each telemetrySettings[protocol] as { key, optional } (key)}
-        <label for={`${protocol}-${key}`}>{telemetrySettingLabels[key]}</label>
+        <label for={`${protocol}-${key}`}>{telemetrySettingLabel(key, locale)}</label>
         <input id={`${protocol}-${key}`} inputmode="numeric" maxlength="16" bind:value={values[key]} />
-        <p class="muted">{optional ? 'Clear to unset the native value.' : 'Leave blank to keep the native value.'}</p>
+        <p class="muted">{optional ? t('Clear to unset the native value.', '清空后会取消设置该原生值。') : t('Leave blank to keep the native value.', '留空可保留原生值。')}</p>
       {/each}
-      {#if error}<p class="notice warning" role="alert">{error}</p>{/if}
+      {#if error}<p class="notice warning" role="alert">{errorText(error)}</p>{/if}
       <div class="actions">
-        <button class="primary" type="submit" disabled={!available}>Review changes</button>
-        <button type="button" onclick={cancel}>Cancel</button>
+        <button class="primary" type="submit" disabled={!available}>{t('Review changes', '审阅变更')}</button>
+        <button type="button" onclick={cancel}>{t('Cancel', '取消')}</button>
       </div>
     </form>
   {/if}
 {:else if status.available}
   <div class="actions editor-actions">
-    <button bind:this={configureButton} onclick={() => open('configure')} disabled={!available}>Configure {telemetryLabels[protocol]}</button>
+    <button bind:this={configureButton} onclick={() => open('configure')} disabled={!available}>{t(`Configure ${name}`, `配置 ${name}`)}</button>
     {#if status.configured}
-      <button bind:this={disableButton} onclick={() => open('disable')} disabled={!available}>Disable {telemetryLabels[protocol]}</button>
+      <button bind:this={disableButton} onclick={() => open('disable')} disabled={!available}>{t(`Disable ${name}`, `禁用 ${name}`)}</button>
     {/if}
   </div>
 {:else}
-  <p class="muted">{telemetryMessage(status.reason, 'Protected exporter configuration is unavailable.')}</p>
+  <p class="muted" title={status.reason}>{telemetryMessage(status.reason, t('Protected exporter configuration is unavailable.', '当前无法执行受保护的导出器配置变更。'), locale)}</p>
 {/if}
 
 <style>

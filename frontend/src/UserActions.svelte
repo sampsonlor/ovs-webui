@@ -436,6 +436,21 @@
             <p>{reviewed.username} · {reviewed.disabled ? t('Disabled', '已停用') : t('Enabled', '已启用')}</p>
             <p class="mono">{reviewed.id}</p>
             <p>{t('Current role assignments', '当前角色分配')} · {reviewed.role_ids.length}</p>
+            {#if rolePermission && reviewed.new_session_capabilities}
+              <details>
+                <summary>{t('Capabilities for new sessions', '新会话可用权限')}</summary>
+                {#if reviewed.disabled}
+                  <p>{t('This account is disabled and cannot sign in.', '此账号已停用，无法登录。')}</p>
+                {:else if !reviewed.new_session_capabilities.length}
+                  <p>{t('No capabilities are assigned for new sessions.', '新会话暂无分配的权限。')}</p>
+                {:else}
+                  <p>{t('Based on current roles. Existing sessions and API tokens have their own grant limits.', '根据当前角色计算。现有会话和 API 令牌受各自的授权范围限制。')}</p>
+                  <ul class="mono">
+                    {#each reviewed.new_session_capabilities as capability (capability)}<li>{capability}</li>{/each}
+                  </ul>
+                {/if}
+              </details>
+            {/if}
             {#if ownAccount}
               <p>{t('Use a separate administrator account to change this account and recover its receipt.', '请使用另一个管理员账号变更此账号并恢复回执。')}</p>
             {:else if reviewAction === 'status'}

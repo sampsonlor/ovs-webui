@@ -180,6 +180,7 @@ export type Model = {
   path: string;
   query: string;
   ports: Load<PortsPage>;
+  portLabelFilter: string;
   port: Load<Port>;
   portLabel: Load<UserPortLabel>;
   interfaces: Load<InterfacePage>;
@@ -252,6 +253,7 @@ function initial(path: string): Model {
     pending: null,
     ...route(path),
     ports: empty(),
+    portLabelFilter: '',
     port: empty(),
     portLabel: empty(),
     interfaces: empty(),
@@ -343,6 +345,7 @@ export class Controller {
   private reset(session: Session | null) {
     this.context++;
     this.fence.reset();
+    this.portCursor = '';
     this.api.session = session;
     this.state = {
       ...initial(this.state.path + this.state.query),
@@ -601,18 +604,16 @@ export class Controller {
               changes.portLabel = checkedRead(load, (value) => checkedUserPortLabel(value, portID));
             }));
           }
-        } else
-          tasks.push(
-            read<PortsPage>(
-              '/ports' +
-                (this.portCursor
-                  ? `?cursor=${encodeURIComponent(this.portCursor)}`
-                  : ''),
-              'inventory.read',
-            ).then((ports) => {
+        } else {
+          const portQuery = new URLSearchParams();
+          if (this.portCursor) portQuery.set('cursor', this.portCursor);
+          if (this.state.portLabelFilter) portQuery.set('user_label', this.state.portLabelFilter);
+          const encoded = portQuery.toString();
+          tasks.push(read<PortsPage>(encoded ? '/ports?' + encoded : '/ports', 'inventory.read').then((ports) => {
               changes.ports = ports;
             }),
           );
+        }
       }
       if (parts[0] === 'interfaces') {
         if (parts[1])
@@ -1149,8 +1150,16 @@ export class Controller {
   }
   page(cursor = '') {
     this.portCursor = cursor;
+    this.fence.reset();
     this.update({ ports: empty() });
-    void this.refresh();
+    return this.refresh();
+  }
+  setPortLabelFilter(label: string) {
+    if (this.state.path !== '/ports' || !this.state.sessionReady ||
+        !canReadUserPortLabel(this.state.session) || !validUserPortLabel(label) ||
+        label === this.state.portLabelFilter) return;
+    this.update({ portLabelFilter: label });
+    return this.page();
   }
   async mutate<T extends Candidate | Accepted | UserPortLabel>(
     run: () => Promise<T>,

@@ -18,6 +18,8 @@ func (f policingObserverFunc) ObservePolicing(ctx context.Context, r DeviceReque
 
 func TestInterfacePolicingPermissionsScopeAndRevision(t *testing.T) {
 	s, o, d, c := fixture(t)
+	// Contract validation can take longer than the observation window on slow test runners.
+	s.now = func() time.Time { return o.Evidence.ObservedAt }
 	var b Binding
 	for _, binding := range d.Bindings {
 		if binding.Table == "Interface" {

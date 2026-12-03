@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { DiffField, TopologyNode } from '../../clients/typescript/public-v1.generated';
   import { label, type Locale } from './preferences';
+  import { capturedTopologyName, topologyBindingKey } from './topology-diff';
 
   let { field, expert, locale }: { field: DiffField; expert: boolean; locale: Locale } = $props();
   const t = (en: string, zh: string) => label(locale, en, zh);
@@ -39,10 +40,12 @@
   const original = $derived(nodes(field.before));
   const current = $derived(nodes(field.current));
   const yours = $derived(nodes(field.after));
-  const objects = $derived([...new Map([...original, ...current, ...yours].map(node => [node.binding.management_id, node])).values()]);
+  const objects = $derived([...new Map([...original, ...current, ...yours].map(
+    (node) => [topologyBindingKey(node.binding), node],
+  )).values()]);
   function membership(node: TopologyNode, side: TopologyNode[]) {
-    return node.links.map(binding => side.find(member => member.binding.management_id === binding.management_id)?.name ??
-      `${objectName(binding.table)} ${binding.management_id.slice(0, 8)}`).join(', ');
+    return node.links.map((binding) => capturedTopologyName(binding, side) ??
+      `${t('Name unavailable', '名称不可用')} (${objectName(binding.table)} ${binding.management_id.slice(0, 8)})`).join(', ');
   }
   function displayValue(value: unknown): string {
     if (Array.isArray(value))
@@ -104,7 +107,7 @@
         </tr>
       </thead>
       <tbody>
-        {#each objects as object (object.binding.management_id)}
+        {#each objects as object (topologyBindingKey(object.binding))}
           <tr>
             <th scope="row">
               <span class="object-name">{object.name}</span>
@@ -112,7 +115,7 @@
               {#if expert}<small class="mono">{object.binding.management_id}<br />{object.binding.ovs_uuid}</small>{/if}
             </th>
             {#each [original, current, yours] as side}
-              {@const entry = side.find(node => node.binding.management_id === object.binding.management_id)}
+              {@const entry = side.find(node => topologyBindingKey(node.binding) === topologyBindingKey(object.binding))}
               <td>
                 {#if entry}
                   <p>{entry.binding.table === 'Port' && entry.links.length > 1 ? t('Bond Port', 'Bond 端口') : objectName(entry.binding.table)}{entry.native_type ? ` · ${entry.native_type}` : ''}</p>

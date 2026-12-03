@@ -11,13 +11,14 @@ import (
 )
 
 const (
-	SessionIdle     = 15 * time.Minute
-	SessionAbsolute = 8 * time.Hour
-	Elevation       = 5 * time.Minute
-	MaxPrincipals   = 1000
-	MaxRoles        = 128
-	MaxGrants       = 4096
-	MaxTokens       = 4096
+	SessionIdle           = 15 * time.Minute
+	SessionAbsolute       = 8 * time.Hour
+	Elevation             = 5 * time.Minute
+	MaxPrincipals         = 1000
+	MaxRoles              = 128
+	MaxGrants             = 4096
+	MaxTokens             = 4096
+	MaxPortLabelSelection = 64
 )
 
 type Login struct {
@@ -54,8 +55,19 @@ type Reauthentication struct {
 	Password string `json:"password"`
 }
 type Query struct {
-	Method string `json:"method"`
-	URI    string `json:"uri"`
+	Method             string              `json:"method"`
+	URI                string              `json:"uri"`
+	PortLabelSelection *PortLabelSelection `json:"port_label_selection,omitempty"`
+}
+
+// PortLabelSelection carries an exact, bounded Web-owned selection. The
+// Manager independently verifies the current caller and native scope.
+type PortLabelSelection struct {
+	PrincipalID   string   `json:"principal_id"`
+	Generation    string   `json:"generation"`
+	LabelRevision string   `json:"label_revision"`
+	MatchKey      string   `json:"match_key"`
+	PortIDs       []string `json:"port_ids"`
 }
 type Command struct {
 	Method       string          `json:"method"`

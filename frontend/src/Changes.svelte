@@ -115,7 +115,7 @@
         {copy('Revision', '版本')} {c.revision} · {copy('generation', '实例世代')} {c.instance_generation ?? copy('Unknown', '未知')}
       </p>{/if}
     {#each c.checks ?? [] as gate}<div class="notice warning">
-        <strong>{telemetry ? telemetryMessage(gate.code, gate.reason || gate.code) : qos ? qosMessage(gate.code) : mirror ? mirrorMessage(gate.code) : tunnel ? tunnelMessage(gate.code) : multicast ? multicastMessage(gate.code) : isolation ? isolationMessage(gate.code) : spanningTree ? treeGateMessage(gate.code) : gate.code}</strong>
+        <strong>{telemetry ? telemetryMessage(gate.code, gate.reason || gate.code, locale) : qos ? qosMessage(gate.code) : mirror ? mirrorMessage(gate.code) : tunnel ? tunnelMessage(gate.code) : multicast ? multicastMessage(gate.code) : isolation ? isolationMessage(gate.code) : spanningTree ? treeGateMessage(gate.code) : gate.code}</strong>
         {#if telemetry || qos || mirror || tunnel || spanningTree || isolation || multicast}{#if expert}<code>{gate.code}</code>{/if}{:else}<p>{gate.reason}</p>{/if}
       </div>{/each}
     {#if c.diff_truncated}<p class="notice warning">{copy('Review is incomplete. Applying this Candidate is blocked.', '审阅尚未完成，当前候选变更无法应用。')}</p>{/if}
@@ -229,7 +229,7 @@
         class="notice"
         class:warning={gate.state !== 'allowed'}
       >
-        <Status value={gate.state} /> <strong>{telemetryValidation ? telemetryMessage(gate.code, gate.reason || gate.code) : qosValidation ? qosMessage(gate.code) : mirrorValidation ? mirrorMessage(gate.code) : tunnelValidation ? tunnelMessage(gate.code) : multicastValidation ? multicastMessage(gate.code) : isolationValidation ? isolationMessage(gate.code) : treeValidation ? treeGateMessage(gate.code) : gate.code}</strong>
+        <Status value={gate.state} /> <strong>{telemetryValidation ? telemetryMessage(gate.code, gate.reason || gate.code, locale) : qosValidation ? qosMessage(gate.code) : mirrorValidation ? mirrorMessage(gate.code) : tunnelValidation ? tunnelMessage(gate.code) : multicastValidation ? multicastMessage(gate.code) : isolationValidation ? isolationMessage(gate.code) : treeValidation ? treeGateMessage(gate.code) : gate.code}</strong>
         {#if telemetryValidation || qosValidation || mirrorValidation || tunnelValidation || treeValidation || isolationValidation || multicastValidation}{#if expert}<code>{gate.code}</code>{/if}{:else}<p>{gate.reason}</p>{/if}
       </div>{/each}
     <Diff fields={v.diff} {expert} {locale} />

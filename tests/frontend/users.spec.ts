@@ -170,6 +170,12 @@ test('rejects a stale role review and applies a fresh review while preserving th
   const username = 'browser-user-role-target';
   const { actions, original, resource } = await reviewAccount(page, 'browser-user-roles-admin', username);
   expect(original.disabled).toBe(false);
+  const capabilities = actions.locator('details').filter({
+    hasText: 'Capabilities for new sessions',
+  });
+  await capabilities.getByText('Capabilities for new sessions', { exact: true }).click();
+  await expect(capabilities.getByText('inventory.read', { exact: true })).toBeVisible();
+  await expect(capabilities.getByText('diagnostics.active', { exact: true })).toHaveCount(0);
   const save = actions.getByRole('button', { name: 'Save role assignments', exact: true });
   async function prepareRoleReplacement() {
     await actions.getByRole('button', { name: 'Edit role assignments', exact: true }).click();
@@ -253,6 +259,7 @@ test('rejects a stale role review and applies a fresh review while preserving th
   expect(updated.disabled).toBe(original.disabled);
   expect(updated.role_ids).toEqual([operator.id]);
   expect(updated.revision).not.toBe(current.revision);
+  expect(updated.new_session_capabilities).toContain('diagnostics.active');
 
   const target = await fixtureRequest();
   try {
@@ -260,6 +267,7 @@ test('rejects a stale role review and applies a fresh review while preserving th
     const targetSession = await currentFixtureSession(target);
     expect(targetSession.principal_id).toBe(original.id);
     expect(targetSession.effective_capabilities).toContain('diagnostics.active');
+    expect(targetSession.effective_capabilities).toEqual(updated.new_session_capabilities);
     expect(reader.capabilities).not.toContain('diagnostics.active');
   } finally {
     await target.dispose();
