@@ -4,6 +4,7 @@ import type {
   OVSLifecyclePreflightEvidence,
   OVSLifecyclePreflightCheck,
 } from '../../clients/typescript/public-v1.generated';
+import { label, type Locale } from './preferences.ts';
 
 export const ovsLifecycleRoute = '/admin/ovs-lifecycle';
 export const ovsLifecycleEvidencePath = '/ovs-lifecycle/evidence';
@@ -31,65 +32,69 @@ const build = /^[A-Za-z0-9][A-Za-z0-9.:+~_-]{0,127}$/;
 const reasonCode = /^[a-z][a-z0-9-]{0,95}$/;
 const wireTime = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/;
 
-const labels: Record<ProofState, string> = {
-  verified: 'Verified',
-  unknown: 'Unknown',
-  missing: 'Missing',
-  contradicted: 'Evidence mismatch',
+type Copy = readonly [string, string];
+
+const labels: Record<ProofState, Copy> = {
+  verified: ['Verified', '已验证'],
+  unknown: ['Unknown', '未知'],
+  missing: ['Missing', '缺失'],
+  contradicted: ['Evidence mismatch', '证据不匹配'],
 };
 
-export function lifecycleProofLabel(value: ProofState): string {
-  return labels[value];
+export function lifecycleProofLabel(value: ProofState, locale: Locale = 'en-US'): string {
+  const copy = Object.hasOwn(labels, value) ? labels[value] : labels.unknown;
+  return label(locale, ...copy);
 }
 
-const reasons: Record<string, string> = {
-  'source-unavailable': 'The observation source is unavailable.',
+const reasons: Record<string, Copy> = {
+  'source-unavailable': ['The observation source is unavailable.', '观测来源不可用。'],
   'observation-busy':
-    'Another observation is in progress. Refresh to request current evidence.',
+    ['Another observation is in progress. Refresh to request current evidence.', '另一次观测正在进行，请刷新以请求当前证据。'],
   'observation-interrupted':
-    'The observation ended before it could be verified.',
-  'daemon-socket-missing': 'The reviewed local daemon socket was missing.',
+    ['The observation ended before it could be verified.', '观测在完成验证前中断。'],
+  'daemon-socket-missing': ['The reviewed local daemon socket was missing.', '缺少已审阅的本地守护进程套接字。'],
   'daemon-executable-mismatch':
-    'The running executable differs from the reviewed executable.',
+    ['The running executable differs from the reviewed executable.', '运行中的可执行文件与审阅记录不符。'],
   'running-build-digest-mismatch':
-    'The running executable differs from the reviewed build.',
+    ['The running executable differs from the reviewed build.', '运行中的可执行文件与已审阅的构建不符。'],
   'running-executable-verified':
-    'The process was verified. Its version is unknown.',
-  'monitor-binding-unavailable': 'The monitor has no current binding evidence.',
-  'reviewed-transition-unavailable': 'The configured transition review could not be verified.',
-  'installation-unproven': 'The installed package could not be bound to this review.',
-  'installation-unavailable': 'Installed package evidence is unavailable.',
-  'transition-not-reviewed': 'The running source does not match the reviewed transition.',
-  'required-evidence-unproven': 'Some required evidence is still unknown.',
-  'required-evidence-failed': 'Required evidence is missing or differs from the review.',
-  'explicit-major-review-required': 'The major version change requires explicit review.',
-  'package-source-unproven': 'The package source has not been verified.',
-  'custom-package-observe-only': 'Custom packages are supported for observation only.',
-  'target-or-generation-unbound': 'The reviewed target or instance generation is unbound.',
+    ['The process was verified. Its version is unknown.', '进程已验证，版本未知。'],
+  'monitor-binding-unavailable': ['The monitor has no current binding evidence.', '监视器缺少当前的绑定证据。'],
+  'reviewed-transition-unavailable': ['The configured transition review could not be verified.', '无法验证已配置的版本转换审阅记录。'],
+  'installation-unproven': ['The installed package could not be bound to this review.', '无法将已安装软件包绑定到此审阅记录。'],
+  'installation-unavailable': ['Installed package evidence is unavailable.', '已安装软件包的证据不可用。'],
+  'transition-not-reviewed': ['The running source does not match the reviewed transition.', '当前运行版本与已审阅的起始版本不符。'],
+  'required-evidence-unproven': ['Some required evidence is still unknown.', '部分必要证据尚未知。'],
+  'required-evidence-failed': ['Required evidence is missing or differs from the review.', '必要证据缺失或与审阅记录不符。'],
+  'explicit-major-review-required': ['The major version change requires explicit review.', '主版本变更需要明确审阅。'],
+  'package-source-unproven': ['The package source has not been verified.', '软件包来源尚未验证。'],
+  'custom-package-observe-only': ['Custom packages are supported for observation only.', '自定义软件包仅支持观测。'],
+  'target-or-generation-unbound': ['The reviewed target or instance generation is unbound.', '已审阅目标或实例代次尚未绑定。'],
 };
 
-export function lifecycleReason(value: string | undefined): string | undefined {
-  return value && Object.hasOwn(reasons, value) ? reasons[value] : undefined;
+export function lifecycleReason(value: string | undefined, locale: Locale = 'en-US'): string | undefined {
+  return value && Object.hasOwn(reasons, value) ? label(locale, ...reasons[value]) : undefined;
 }
 
-export const lifecyclePreflightLabels: Record<OVSLifecyclePreflightEvidence['state'], string> = {
-  'unknown': 'Unknown',
-  'evidence-current': 'Evidence current',
-  'missing-prerequisites': 'Prerequisites missing',
-  'unsupported': 'Unsupported',
+export const lifecyclePreflightLabels: Record<OVSLifecyclePreflightEvidence['state'], Copy> = {
+  'unknown': ['Unknown', '未知'],
+  'evidence-current': ['Evidence current', '证据当前有效'],
+  'missing-prerequisites': ['Prerequisites missing', '缺少前置条件'],
+  'unsupported': ['Unsupported', '不支持'],
 };
 
-export const lifecycleCheckLabels: Record<OVSLifecyclePreflightCheck['key'], string> = {
-  'ovsdb-server': 'OVS database server',
-  'ovs-vswitchd': 'OVS switch daemon',
-  'native-schema': 'Native OVSDB schema',
-  'instance-generation': 'Reviewed instance generation',
-  'target-artifacts': 'Target package artifacts',
-  'live-management-path': 'Current management path',
-  'management-backup-pair': 'Management backup pair',
-  'package-recovery': 'Previous package recovery',
-  'native-configuration-recovery': 'Native configuration recovery',
-  'management-path-recovery': 'Management path recovery',
+export const lifecycleCheckLabels: Record<OVSLifecyclePreflightCheck['key'], Copy> = {
+  'ovsdb-server': ['OVS database server', 'OVS 数据库服务'],
+  'ovs-vswitchd': ['OVS switch daemon', 'OVS 交换守护进程'],
+  'native-schema': ['Native OVSDB schema', '原生 OVSDB schema'],
+  'instance-generation': ['Reviewed instance generation', '已审阅的实例代次'],
+  'target-artifacts': ['Target package artifacts', '目标软件包制品'],
+  'live-management-path': ['Current management path', '当前管理路径'],
+  'management-backup-pair': ['Management backup pair', '管理双库备份'],
+  'package-recovery': ['Previous package recovery', '原软件包恢复'],
+  'installed-package-state': ['Installed OVS packages', '已安装的 OVS 软件包'],
+  'native-configuration-recovery': ['Native configuration recovery', '原生配置恢复'],
+  'management-path-recovery': ['Management path recovery', '管理路径恢复'],
 };
 
 function proof(value: unknown): ProofState {
@@ -122,13 +127,13 @@ function daemon(wire: OVSLifecycleDaemonEvidence | undefined) {
   };
 }
 
-function packageSource(source: unknown): string | undefined {
-  if (source === 'deb') return 'DEB package';
-  if (source === 'rpm') return 'RPM package';
-  if (source === 'custom') return 'Custom build';
+function packageSource(source: unknown, locale: Locale): string | undefined {
+  if (source === 'deb') return label(locale, 'DEB package', 'DEB 软件包');
+  if (source === 'rpm') return label(locale, 'RPM package', 'RPM 软件包');
+  if (source === 'custom') return label(locale, 'Custom build', '自定义构建');
 }
 
-export function ovsLifecycleView(evidence: OVSLifecycleEvidence) {
+export function ovsLifecycleView(evidence: OVSLifecycleEvidence, locale: Locale = 'en-US') {
   const database = daemon(evidence.database);
   const switchDaemon = daemon(evidence.switch_daemon);
   const binding = evidence.binding;
@@ -145,7 +150,7 @@ export function ovsLifecycleView(evidence: OVSLifecycleEvidence) {
 
   const installed = evidence.package;
   const packageState = proof(installed?.state);
-  const source = packageSource(installed?.source);
+  const source = packageSource(installed?.source, locale);
   const distribution = text(installed?.distribution, platform);
   const release = text(installed?.os_release, platform);
   const architecture = installed?.architecture;

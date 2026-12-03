@@ -46,4 +46,16 @@
       {/if}
     </dl>
   </section>
+  <section class="panel" aria-labelledby="local-emergency-sign-in">
+    <h2 id="local-emergency-sign-in">{t('Verify Local emergency sign-in', '验证本地应急登录')}</h2>
+    {#if load.value.local_admin_sign_in_at}
+      <p>{t('This session signed in as a protected Local administrator.', '当前会话由受保护的本地管理员登录。')}
+        <time datetime={load.value.local_admin_sign_in_at}>{formatTime(locale, load.value.local_admin_sign_in_at)}</time>
+      </p>
+    {:else}
+      <p>{t('Local emergency sign-in is unverified for this session.', '当前会话尚未验证本地应急登录。')}</p>
+    {/if}
+    <p>{t('To check emergency access, keep this session open. In a separate browser profile or private window, choose Local, sign in with the emergency administrator, and open this page.',
+      '检查应急访问时，请保留当前会话。在另一个浏览器配置或隐私窗口中选择本地认证，使用应急管理员登录后打开此页面。')}</p>
+  </section>
 {/if}

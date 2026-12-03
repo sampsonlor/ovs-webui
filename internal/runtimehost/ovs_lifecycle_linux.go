@@ -384,9 +384,22 @@ func ReadApprovedOVSLifecycleReview(ctx context.Context, path, pin string) ([]by
 	return raw, true
 }
 
+// ReadNobleDpkgStatus samples the fixed package database path without running
+// the package manager. Successful reads are stable snapshots, not write fences.
+func ReadNobleDpkgStatus(ctx context.Context) ([]byte, string, bool) {
+	return readBoundedOVSFile(ctx, "/var/lib/dpkg/status", 8<<20, true)
+}
+
 func readTrustedOVSFile(ctx context.Context, path string) ([]byte, string, bool) {
+	return readBoundedOVSFile(ctx, path, ovsDeclarationLimit, false)
+}
+
+func readBoundedOVSFile(ctx context.Context, path string, limit int64, exactPath bool) ([]byte, string, bool) {
+	if ctx.Err() != nil {
+		return nil, "", false
+	}
 	resolved, before, err := ovsPathIdentity(path, 0)
-	if err != nil || !ovsTrustedRegular(before, 0, ovsDeclarationLimit) {
+	if err != nil || !ovsTrustedRegular(before, 0, limit) || exactPath && (resolved != path || before.Nlink != 1) {
 		return nil, "", false
 	}
 	fd, err := unix.Open(resolved, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
@@ -396,13 +409,16 @@ func readTrustedOVSFile(ctx context.Context, path string) ([]byte, string, bool)
 	file := os.NewFile(uintptr(fd), "ovs-build-source")
 	defer file.Close()
 	var held unix.Stat_t
-	if unix.Fstat(fd, &held) != nil || !ovsSameFile(before, held) {
+	if unix.Fstat(fd, &held) != nil || !ovsSameFile(before, held) || exactPath && held.Nlink != 1 {
 		return nil, "", false
 	}
 	raw := make([]byte, 0, before.Size)
-	sha, ok := ovsFileDigest(ctx, file, before, ovsDeclarationLimit, &raw)
+	sha, ok := ovsFileDigest(ctx, file, before, limit, &raw)
 	afterResolved, after, err := ovsPathIdentity(path, 0)
-	return raw, sha, ok && err == nil && afterResolved == resolved && ovsSameFile(before, after)
+	if !ok || err != nil || afterResolved != resolved || !ovsSameFile(before, after) || exactPath && after.Nlink != 1 {
+		return nil, "", false
+	}
+	return raw, sha, true
 }
 
 func ovsFileDigest(ctx context.Context, file *os.File, before unix.Stat_t, max int64, raw *[]byte) (string, bool) {

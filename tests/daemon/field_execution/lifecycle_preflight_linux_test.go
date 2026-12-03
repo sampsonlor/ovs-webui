@@ -210,6 +210,18 @@ func TestNativeLifecyclePreflight(t *testing.T) {
 			selected, _ := lifecycle.ParseReviewedTransition(raw, pin)
 			return selected
 		})
+		statusPin := strings.Repeat("d", 64)
+		var installedReads int
+		observer.WithInstalledPackageObserver(func(ctx context.Context, p lifecycle.Platform, b lifecycle.Build) lifecycle.BoundObservation {
+			must(t, ctx.Err())
+			if p != review.Platform || b != review.From {
+				t.Fatal("installed-state provider received an unreviewed build")
+			}
+			installedReads++
+			return lifecycle.BoundObservation{
+				Proof: lifecycle.Proof{State: lifecycle.ProofVerified, ObservedAt: time.Now().UTC()}, Value: statusPin,
+			}
+		})
 		passive := lifecycle.NewPreflightObserver(nil, reviewed, inv, nil).Status(t.Context())
 		if passive.Preflight != nil {
 			t.Fatal("default observation advertised an opted-in review")
@@ -221,10 +233,20 @@ func TestNativeLifecyclePreflight(t *testing.T) {
 			current.Preflight.Rollback.Effective != lifecycle.RollbackUnknown {
 			t.Fatalf("approved file did not produce bounded read-only evidence: %+v", current.Preflight)
 		}
+		if installedReads != 1 || !slices.Contains(current.Preflight.Checks,
+			lifecycle.Check{Key: "installed-package-state", State: lifecycle.ProofVerified}) {
+			t.Fatalf("bound package status did not reach the public preflight check: %+v", current.Preflight)
+		}
+		wire, err := json.Marshal(current)
+		must(t, err)
+		if strings.Contains(string(wire), statusPin) {
+			t.Fatal("the private status digest appeared in the public preflight")
+		}
 		must(t, os.Chmod(path, 0620))
 		revoked := observer.Status(t.Context())
 		if revoked.Preflight == nil || revoked.Preflight.Reason != "reviewed-transition-unavailable" ||
-			revoked.Preflight.TargetVersion != "" || revoked.Package.State != lifecycle.ProofVerified {
+			revoked.Preflight.TargetVersion != "" || revoked.Package.State != lifecycle.ProofVerified ||
+			installedReads != 1 || len(revoked.Preflight.Checks) != 0 {
 			t.Fatalf("untrusted file retained an approved target or concealed live state: %+v", revoked)
 		}
 	})

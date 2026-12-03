@@ -12,6 +12,7 @@
     componentName,
     managementPlaneRoute,
     observationReason,
+    observationStatus,
   } from './management-observation';
 
   let { model, expert, desktop, locale }: { model: Model; expert: boolean; desktop: boolean; locale: Locale } = $props();
@@ -43,11 +44,11 @@
   });
   const blocked = $derived(!model.sessionReady || model.busy || !!model.pending);
   const routes = [
-    { label: 'Jobs', href: '/operations/jobs', permission: 'jobs.read' },
-    { label: 'Events', href: '/operations/events', permission: 'events.read' },
-    { label: 'Audit', href: '/operations/audit', permission: 'audit.read' },
-    { label: 'Transactions', href: '/changes/transactions', permission: 'configuration.read' },
-    { label: 'Capabilities', href: capabilitiesRoute, permission: 'capabilities.read' },
+    { label: 'Jobs', chinese: '作业', href: '/operations/jobs', permission: 'jobs.read' },
+    { label: 'Events', chinese: '事件', href: '/operations/events', permission: 'events.read' },
+    { label: 'Audit', chinese: '审计', href: '/operations/audit', permission: 'audit.read' },
+    { label: 'Transactions', chinese: '事务', href: '/changes/transactions', permission: 'configuration.read' },
+    { label: 'Capabilities', chinese: '能力', href: capabilitiesRoute, permission: 'capabilities.read' },
   ];
   const evidenceLinks = $derived(
     routes.filter((route) => has(model.session, route.permission)),
@@ -60,6 +61,10 @@
   }
 </script>
 
+{#snippet status(value: string)}
+  <Status {value} text={expert ? undefined : observationStatus(value, locale)} />
+{/snippet}
+
 <header class="page-heading">
   <div>
     <p class="eyebrow">{managementPlane ? t('Administration', '系统管理') : t('Operations', '运维')}</p>
@@ -70,57 +75,59 @@
   </div>
   <button onclick={() => controller.refresh()}>{t('Refresh health', '刷新健康状态')}</button>
 </header>
-<LoadNotice load={model.resource} />
+<LoadNotice load={model.resource} {locale} />
 
 {#if health}
   <section class="panel" aria-labelledby="management-health">
-    <h2 id="management-health">Management readiness</h2>
+    <h2 id="management-health">{t('Management readiness', '管理服务就绪情况')}</h2>
     <dl>
-      <dt>Health state</dt><dd><Status value={health.state} /></dd>
-      <dt>Observation freshness</dt><dd><Status value={health.source.freshness} /></dd>
-      <dt>Authentication readiness</dt>
-      <dd>{health.authentication_ready === true ? 'Ready' : 'Readiness not established'}</dd>
-      <dt>Configuration readiness</dt>
-      <dd>{health.configuration_ready === true ? 'Ready for validation' : 'Readiness not established'}</dd>
+      <dt>{t('Health state', '健康状态')}</dt><dd>{@render status(health.state)}</dd>
+      <dt>{t('Observation freshness', '观测时效')}</dt><dd>{@render status(health.source.freshness)}</dd>
+      <dt>{t('Authentication readiness', '身份验证就绪情况')}</dt>
+      <dd>{health.authentication_ready === true ? t('Ready', '就绪') : t('Readiness not established', '尚未确认就绪')}</dd>
+      <dt>{t('Configuration readiness', '配置就绪情况')}</dt>
+      <dd>{health.configuration_ready === true ? t('Ready for validation', '可以进行校验') : t('Readiness not established', '尚未确认就绪')}</dd>
       {#if expert}
-        <dt>Provider</dt><dd>{health.source.provider_id}</dd>
-        <dt>Authority</dt><dd>{health.source.authority}</dd>
-        <dt>Confidence</dt><dd>{health.source.confidence}</dd>
-        <dt>Observed</dt>
+        <dt>{t('Provider', '提供方')}</dt><dd>{health.source.provider_id}</dd>
+        <dt>{t('Authority', '证据依据')}</dt><dd>{health.source.authority}</dd>
+        <dt>{t('Confidence', '置信度')}</dt><dd>{health.source.confidence}</dd>
+        <dt>{t('Observed', '观测时间')}</dt>
         <dd>
           {#if health.source.observed_at}
             <time datetime={health.source.observed_at}>{health.source.observed_at}</time>
-          {:else}Not sampled{/if}
+          {:else}{t('Not sampled', '尚未采样')}{/if}
         </dd>
       {/if}
     </dl>
   </section>
 
   <section class="panel">
-    <h2 id="health-components-heading">Management components</h2>
+    <h2 id="health-components-heading">{t('Management components', '管理组件')}</h2>
     {#if !components.length}
-      <p>Current component observations are unavailable.</p>
+      <p>{t('Current component observations are unavailable.', '当前组件观测不可用。')}</p>
     {:else}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users must be able to scroll component observations.) -->
       <div class="table-scroll" role="region" aria-labelledby="health-components-heading" tabindex="0">
         <table>
           <thead>
             <tr>
-              <th>Component</th><th>State</th><th>Observation</th>
-              {#if expert}<th>Source</th>{/if}
+              <th scope="col">{t('Component', '组件')}</th>
+              <th scope="col">{t('State', '状态')}</th>
+              <th scope="col">{t('Observation', '观测')}</th>
+              {#if expert}<th scope="col">{t('Source', '来源')}</th>{/if}
             </tr>
           </thead>
           <tbody>
             {#each components as component (component.key)}
               <tr>
-                <th scope="row">{componentName(component.key)}{#if expert}<small>{component.key}</small>{/if}</th>
-                <td><Status value={component.state} /></td>
+                <th scope="row">{componentName(component.key, locale)}{#if expert}<small>{component.key}</small>{/if}</th>
+                <td>{@render status(component.state)}</td>
                 <td>
-                  {#if component.reason}{observationReason(component.reason)}{/if}
+                  {#if component.reason}{observationReason(component.reason, locale)}{/if}
                   {#if component.active !== undefined || component.capacity !== undefined}
                     <div class="activity">
-                      {#if component.active !== undefined}<span>{component.active} active</span>{/if}
-                      {#if component.capacity !== undefined}<span>{component.capacity} capacity</span>{/if}
+                      {#if component.active !== undefined}<span>{t(`${component.active} active`, `活动请求 ${component.active}`)}</span>{/if}
+                      {#if component.capacity !== undefined}<span>{t(`${component.capacity} capacity`, `容量 ${component.capacity}`)}</span>{/if}
                     </div>
                   {/if}
                   {#if expert && component.reason}<small>{component.reason}</small>{/if}
@@ -132,7 +139,7 @@
                     <small>{component.source.freshness} / {component.source.confidence}</small>
                     {#if component.source.observed_at}
                       <small><time datetime={component.source.observed_at}>{component.source.observed_at}</time></small>
-                    {:else}<small>Not sampled</small>{/if}
+                    {:else}<small>{t('Not sampled', '尚未采样')}</small>{/if}
                   </td>
                 {/if}
               </tr>
@@ -145,51 +152,56 @@
 
   {#if mayDebug || mayRestart}
     <section class="panel" aria-labelledby="management-controls-heading">
-      <h2 id="management-controls-heading">Management service controls</h2>
+      <h2 id="management-controls-heading">{t('Management service controls', '管理服务控制')}</h2>
       {#if !elevated}
         <form onsubmit={authorize}>
-          <label for="management-control-password">Confirm your password</label>
+          <label for="management-control-password">{t('Confirm your password', '确认密码')}</label>
           <input id="management-control-password" type="password" autocomplete="current-password" required bind:value={password} />
-          <button disabled={blocked}>Reauthenticate</button>
+          <button disabled={blocked}>{t('Reauthenticate', '重新验证身份')}</button>
         </form>
       {/if}
       {#if mayDebug && debug}
-        <h3>Temporary manager Debug</h3>
-        <p>Debug logs use the normal redacted journal and return to the default level at expiry.</p>
-        <label for="management-debug-duration">Duration</label>
+        <h3>{t('Temporary manager Debug', '管理服务临时调试')}</h3>
+        <p>{t('Debug logs use the normal redacted journal and return to the default level at expiry.',
+          '调试日志写入常规脱敏日志，调试到期后恢复默认日志级别。')}</p>
+        <label for="management-debug-duration">{t('Duration', '时长')}</label>
         <select id="management-debug-duration" bind:value={duration}>
-          <option value={300}>5 minutes</option><option value={600}>10 minutes</option><option value={900}>15 minutes</option>
+          <option value={300}>{t('5 minutes', '5 分钟')}</option>
+          <option value={600}>{t('10 minutes', '10 分钟')}</option>
+          <option value={900}>{t('15 minutes', '15 分钟')}</option>
         </select>
-        <button disabled={blocked || !elevated} onclick={() => controller.setManagementDebug(duration)}>Enable Debug</button>
+        <button disabled={blocked || !elevated} onclick={() => controller.setManagementDebug(duration)}>{t('Enable Debug', '启用调试')}</button>
         {#if debug.state === 'ready'}
-          <button disabled={blocked || !elevated} onclick={() => controller.setManagementDebug(0)}>End Debug</button>
+          <button disabled={blocked || !elevated} onclick={() => controller.setManagementDebug(0)}>{t('End Debug', '结束调试')}</button>
         {/if}
       {/if}
       {#if mayRestart && restart}
-        <h3>Restart a management service</h3>
+        <h3>{t('Restart a management service', '重启管理组件')}</h3>
         {#if restart.state === 'ready'}
-          <p>Restarting an OVS WebUI service can interrupt the console connection. Review the Job after reconnecting.</p>
-          <label for="management-restart-service">Service</label>
+          <p>{t('Restarting an OVS WebUI service can interrupt the console connection. Review the Job after reconnecting.',
+            '重启 OVS WebUI 服务可能会中断控制台连接。重新连接后请查看作业。')}</p>
+          <label for="management-restart-service">{t('Service', '服务')}</label>
           <select id="management-restart-service" bind:value={service} onchange={() => (armed = false)}>
-            <option value="web">OVS WebUI web service</option><option value="manager">OVS WebUI manager</option>
+            <option value="web">{t('OVS WebUI web service', 'OVS WebUI Web 服务')}</option>
+            <option value="manager">{t('OVS WebUI manager', 'OVS WebUI 管理服务')}</option>
           </select>
-          <label><input type="checkbox" bind:checked={armed} /> I reviewed the selected service</label>
+          <label><input type="checkbox" bind:checked={armed} /> {t('I reviewed the selected service', '我已核对所选服务')}</label>
           <button disabled={blocked || !elevated || !armed} onclick={() => {
             armed = false;
             void controller.restartManagementService(service);
-          }}>Request restart</button>
+          }}>{t('Request restart', '请求重启')}</button>
         {:else}
-          <p>{observationReason(restart.reason || 'MANAGEMENT_RESTART_UNAVAILABLE')}</p>
+          <p>{observationReason(restart.reason || 'MANAGEMENT_RESTART_UNAVAILABLE', locale)}</p>
         {/if}
       {/if}
     </section>
   {/if}
 
   {#if model.sessionReady && (evidenceLinks.length || canObserveDiagnostics(model.session))}
-    <nav class="actions" aria-label="Related operational evidence">
-      {#if canObserveDiagnostics(model.session)}<Link href={diagnosticsRoute}>Diagnostics</Link>{/if}
+    <nav class="actions" aria-label={t('Related operational evidence', '相关运维证据')}>
+      {#if canObserveDiagnostics(model.session)}<Link href={diagnosticsRoute}>{t('Diagnostics', '诊断')}</Link>{/if}
       {#each evidenceLinks as route (route.href)}
-        <Link href={route.href}>{route.label}</Link>
+        <Link href={route.href}>{t(route.label, route.chinese)}</Link>
       {/each}
     </nav>
   {/if}

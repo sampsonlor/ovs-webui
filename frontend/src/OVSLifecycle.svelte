@@ -1,8 +1,9 @@
 <script lang="ts">
-  import type { OVSLifecycleEvidence } from '../../clients/typescript/public-v1.generated';
+  import type { OVSLifecycleEvidence, OVSLifecycleRollbackAxis } from '../../clients/typescript/public-v1.generated';
   import LoadNotice from './LoadNotice.svelte';
   import Status from './Status.svelte';
   import type { Load } from './model';
+  import { formatTime, label, type Locale } from './preferences';
   import {
     lifecycleCheckLabels,
     lifecyclePreflightLabels,
@@ -11,32 +12,42 @@
     ovsLifecycleView,
   } from './ovs-lifecycle';
 
-  let { load, expert, refresh }: {
+  let { load, expert, locale, refresh }: {
     load: Load<OVSLifecycleEvidence>;
     expert: boolean;
+    locale: Locale;
     refresh: () => void;
   } = $props();
 
-  const evidence = $derived(load.status === 'ready' && load.value ? ovsLifecycleView(load.value) : null);
+  const t = (en: string, zh: string) => label(locale, en, zh);
+  const evidence = $derived(load.status === 'ready' && load.value ? ovsLifecycleView(load.value, locale) : null);
   const review = $derived(load.status === 'ready' ? load.value?.preflight : undefined);
-  const bindingReason = $derived(lifecycleReason(evidence?.binding.reason));
+  const bindingReason = $derived(lifecycleReason(evidence?.binding.reason, locale));
+  const reviewReason = $derived(lifecycleReason(review?.reason, locale));
+  const unknown = $derived(t('Unknown', '未知'));
+  const gradeLabels: Record<OVSLifecycleRollbackAxis['effective'], readonly [string, string]> = {
+    supported: ['supported', '支持'], partial: ['partial', '部分支持'],
+    unsupported: ['unsupported', '不支持'], unknown: ['unknown', '未知'],
+  };
+  const grade = (state: OVSLifecycleRollbackAxis['effective']) =>
+    Object.hasOwn(gradeLabels, state) ? t(...gradeLabels[state]) : unknown;
   type Daemon = ReturnType<typeof ovsLifecycleView>['database'];
 </script>
 
 {#snippet observed(value: string | undefined)}
-  {#if value}<time datetime={value}>{value}</time>{:else}Unknown{/if}
+  {#if value}<time datetime={value}>{formatTime(locale, value) ?? value}</time>{:else}{unknown}{/if}
 {/snippet}
 
 {#snippet daemon(name: string, item: Daemon)}
-  {@const explanation = lifecycleReason(item.reason)}
+  {@const explanation = lifecycleReason(item.reason, locale)}
   <h3>{name}</h3>
   <dl>
-    <dt>Running process identity</dt><dd><Status value={lifecycleProofLabel(item.identity)} /></dd>
-    <dt>Running version</dt>
-    <dd>{#if item.version}{item.version}{:else}<Status value={lifecycleProofLabel(item.versionState)} />{/if}</dd>
+    <dt>{t('Running process identity', '运行进程身份')}</dt><dd><Status value={item.identity} text={lifecycleProofLabel(item.identity, locale)} /></dd>
+    <dt>{t('Running version', '运行版本')}</dt>
+    <dd>{#if item.version}{item.version}{:else}<Status value={item.versionState} text={lifecycleProofLabel(item.versionState, locale)} />{/if}</dd>
     {#if expert}
-      <dt>Observed at</dt><dd>{@render observed(item.observedAt)}</dd>
-      {#if item.reason}<dt>Evidence reason</dt><dd><code>{item.reason}</code></dd>{/if}
+      <dt>{t('Observed at', '观测时间')}</dt><dd>{@render observed(item.observedAt)}</dd>
+      {#if item.reason}<dt>{t('Evidence reason', '证据原因')}</dt><dd><code>{item.reason}</code></dd>{/if}
     {/if}
   </dl>
   {#if explanation}<p>{explanation}</p>{/if}
@@ -44,98 +55,100 @@
 
 <header class="page-heading">
   <div>
-    <p class="eyebrow">Administration</p>
-    <h1>OVS Lifecycle</h1>
+    <p class="eyebrow">{t('Administration', '管理')}</p>
+    <h1>{t('OVS Lifecycle', 'OVS 生命周期')}</h1>
   </div>
-  {#if load.status !== 'denied'}<button onclick={refresh}>Refresh lifecycle evidence</button>{/if}
+  {#if load.status !== 'denied'}<button onclick={refresh}>{t('Refresh lifecycle evidence', '刷新生命周期证据')}</button>{/if}
 </header>
 
-<LoadNotice {load} />
+<LoadNotice {load} {locale} />
 
 {#if evidence}
   <section class="panel" aria-labelledby="ovs-lifecycle-processes">
-    <h2 id="ovs-lifecycle-processes">Running OVS services</h2>
-    {@render daemon('OVS database server', evidence.database)}
-    {@render daemon('OVS switch daemon', evidence.switchDaemon)}
+    <h2 id="ovs-lifecycle-processes">{t('Running OVS services', '运行中的 OVS 服务')}</h2>
+    {@render daemon(t('OVS database server', 'OVS 数据库服务'), evidence.database)}
+    {@render daemon(t('OVS switch daemon', 'OVS 交换守护进程'), evidence.switchDaemon)}
   </section>
 
   <section class="panel" aria-labelledby="ovs-lifecycle-binding">
-    <h2 id="ovs-lifecycle-binding">OVSDB binding</h2>
-    <p><Status value={lifecycleProofLabel(evidence.binding.state)} /></p>
+    <h2 id="ovs-lifecycle-binding">{t('OVSDB binding', 'OVSDB 绑定')}</h2>
+    <p><Status value={evidence.binding.state} text={lifecycleProofLabel(evidence.binding.state, locale)} /></p>
     {#if bindingReason}<p>{bindingReason}</p>{/if}
     {#if expert}
       <dl>
-        <dt>Instance generation</dt><dd><code>{evidence.binding.generation ?? 'Unknown'}</code></dd>
-        <dt>Schema SHA-256</dt><dd><code>{evidence.binding.schema ?? 'Unknown'}</code></dd>
-        <dt>Observed at</dt><dd>{@render observed(evidence.binding.observedAt)}</dd>
-        {#if evidence.binding.reason}<dt>Evidence reason</dt><dd><code>{evidence.binding.reason}</code></dd>{/if}
+        <dt>{t('Instance generation', '实例代次')}</dt><dd><code>{evidence.binding.generation ?? unknown}</code></dd>
+        <dt>{t('Schema SHA-256', 'Schema SHA-256')}</dt><dd><code>{evidence.binding.schema ?? unknown}</code></dd>
+        <dt>{t('Observed at', '观测时间')}</dt><dd>{@render observed(evidence.binding.observedAt)}</dd>
+        {#if evidence.binding.reason}<dt>{t('Evidence reason', '证据原因')}</dt><dd><code>{evidence.binding.reason}</code></dd>{/if}
       </dl>
     {/if}
   </section>
 
   <section class="panel" aria-labelledby="ovs-lifecycle-installed">
-    <h2 id="ovs-lifecycle-installed">Installed package evidence</h2>
-    <p><Status value={lifecycleProofLabel(evidence.installed.state)} /></p>
+    <h2 id="ovs-lifecycle-installed">{t('Installed package evidence', '已安装软件包证据')}</h2>
+    <p><Status value={evidence.installed.state} text={lifecycleProofLabel(evidence.installed.state, locale)} /></p>
     {#if evidence.installed.build || expert}
       <dl>
         {#if evidence.installed.build}
           {@const build = evidence.installed.build}
-          <dt>OVS version</dt><dd>{build.version}</dd>
-          <dt>Package release</dt><dd>{build.packageRelease}</dd>
-          <dt>Package source</dt><dd>{build.source}</dd>
+          <dt>{t('OVS version', 'OVS 版本')}</dt><dd>{build.version}</dd>
+          <dt>{t('Package release', '软件包发行版本')}</dt><dd>{build.packageRelease}</dd>
+          <dt>{t('Package source', '软件包来源')}</dt><dd>{build.source}</dd>
           {#if expert}
-            <dt>Distribution</dt><dd>{build.distribution} {build.release}</dd>
-            <dt>Architecture</dt><dd>{build.architecture}</dd>
+            <dt>{t('Distribution', '发行版')}</dt><dd>{build.distribution} {build.release}</dd>
+            <dt>{t('Architecture', '处理器架构')}</dt><dd>{build.architecture}</dd>
           {/if}
         {/if}
-        {#if expert}<dt>Observed at</dt><dd>{@render observed(evidence.installed.observedAt)}</dd>{/if}
+        {#if expert}<dt>{t('Observed at', '观测时间')}</dt><dd>{@render observed(evidence.installed.observedAt)}</dd>{/if}
       </dl>
     {/if}
   </section>
 
   <section class="panel" aria-labelledby="ovs-lifecycle-admission">
-    <h2 id="ovs-lifecycle-admission">Upgrade admission</h2>
+    <h2 id="ovs-lifecycle-admission">{t('Upgrade admission', '升级准入')}</h2>
     {#if review}
-      <h3>Reviewed transition preflight</h3>
-      <p><Status value={lifecyclePreflightLabels[review.state] ?? 'Unknown'} /></p>
-      {#if lifecycleReason(review.reason)}<p>{lifecycleReason(review.reason)}</p>{/if}
+      {@const state = Object.hasOwn(lifecyclePreflightLabels, review.state) ? lifecyclePreflightLabels[review.state] : undefined}
+      <h3>{t('Reviewed transition preflight', '已审阅版本转换的预检')}</h3>
+      <p><Status value={review.state} text={state ? t(...state) : unknown} /></p>
+      {#if reviewReason}<p>{reviewReason}</p>{/if}
       {#if review.target_version}
         <dl>
-          <dt>Reviewed source version</dt><dd>{review.source_version ?? 'Unknown'}</dd>
-          <dt>Reviewed target version</dt><dd>{review.target_version}</dd>
-          <dt>Target package release</dt><dd>{review.target_package_release ?? 'Unknown'}</dd>
-          {#if review.rollback}<dt>Effective rollback grade</dt><dd><Status value={review.rollback.effective} /></dd>{/if}
+          <dt>{t('Reviewed source version', '已审阅的起始版本')}</dt><dd>{review.source_version ?? unknown}</dd>
+          <dt>{t('Reviewed target version', '已审阅的目标版本')}</dt><dd>{review.target_version}</dd>
+          <dt>{t('Target package release', '目标软件包发行版本')}</dt><dd>{review.target_package_release ?? unknown}</dd>
+          {#if review.rollback}<dt>{t('Effective rollback grade', '实际回滚等级')}</dt><dd><Status value={review.rollback.effective} text={grade(review.rollback.effective)} /></dd>{/if}
           {#if expert}
-            <dt>Expected instance generation</dt><dd><code>{review.expected_generation_id ?? 'Unknown'}</code></dd>
-            <dt>Observed at</dt><dd>{@render observed(review.observed_at)}</dd>
-            <dt>Evidence reason</dt><dd><code>{review.reason}</code></dd>
+            <dt>{t('Expected instance generation', '预期实例代次')}</dt><dd><code>{review.expected_generation_id ?? unknown}</code></dd>
+            <dt>{t('Observed at', '观测时间')}</dt><dd>{@render observed(review.observed_at)}</dd>
+            <dt>{t('Evidence reason', '证据原因')}</dt><dd><code>{review.reason}</code></dd>
           {/if}
         </dl>
       {/if}
       {#if review.checks?.length}
-        <h3>Preflight checks</h3>
+        <h3>{t('Preflight checks', '预检项目')}</h3>
         <dl>
           {#each review.checks as check (check.key)}
-            <dt>{lifecycleCheckLabels[check.key]}</dt><dd><Status value={lifecycleProofLabel(check.state)} /></dd>
+            {@const name = Object.hasOwn(lifecycleCheckLabels, check.key) ? lifecycleCheckLabels[check.key] : undefined}
+            <dt>{name ? t(...name) : check.key}</dt><dd><Status value={check.state} text={lifecycleProofLabel(check.state, locale)} /></dd>
           {/each}
         </dl>
       {/if}
       {#if expert && review.rollback}
-        <h3>Rollback evidence</h3>
+        <h3>{t('Rollback evidence', '回滚证据')}</h3>
         <table>
-          <thead><tr><th scope="col">Recovery area</th><th scope="col">Declared grade</th><th scope="col">Effective grade</th><th scope="col">Evidence</th></tr></thead>
+          <thead><tr><th scope="col">{t('Recovery area', '恢复范围')}</th><th scope="col">{t('Declared grade', '声明等级')}</th><th scope="col">{t('Effective grade', '实际等级')}</th><th scope="col">{t('Evidence', '证据')}</th></tr></thead>
           <tbody>
             {#each [
-              { label: 'Packages', axis: review.rollback.packages },
-              { label: 'Native configuration', axis: review.rollback.native_configuration },
-              { label: 'Management path', axis: review.rollback.management_path },
-            ] as { label, axis } (label)}
-              <tr><th scope="row">{label}</th><td>{axis.declared}</td><td>{axis.effective}</td><td>{lifecycleProofLabel(axis.evidence)}</td></tr>
+              { id: 'packages', copy: t('Packages', '软件包'), axis: review.rollback.packages },
+              { id: 'native', copy: t('Native configuration', '原生配置'), axis: review.rollback.native_configuration },
+              { id: 'path', copy: t('Management path', '管理路径'), axis: review.rollback.management_path },
+            ] as { id, copy, axis } (id)}
+              <tr><th scope="row">{copy}</th><td>{grade(axis.declared)}</td><td>{grade(axis.effective)}</td><td>{lifecycleProofLabel(axis.evidence, locale)}</td></tr>
             {/each}
           </tbody>
         </table>
       {/if}
     {/if}
-    <p><Status value="unavailable" /> Upgrade execution requires an admitted provider and verified recovery evidence.</p>
+    <p><Status value="unavailable" text={t('unavailable', '不可用')} /> {t('Upgrade execution requires an admitted provider and verified recovery evidence.', '执行升级需要通过提供程序准入并验证恢复证据。')}</p>
   </section>
 {/if}

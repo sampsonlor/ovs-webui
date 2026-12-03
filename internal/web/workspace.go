@@ -97,14 +97,14 @@ func workspaceDraftCapabilities(operation string) []string {
 
 func (w *Workspace) Read(ctx context.Context, s publicapi.Subject, q publicapi.Query) (publicapi.Response, error) {
 	var out publicapi.Response
-	cap := "workspace.read"
-	if q.Operation.ID == "readValidation" {
-		cap = "config.validate"
-	}
-	if err := w.authorize(ctx, s, cap); err != nil {
-		return out, err
-	}
 	if q.Operation.ID == "readRequestReceipt" {
+		c, err := w.auth.CheckAuth(ctx, s.Credential, authn.Check{Capability: "workspace.read"})
+		if err != nil {
+			return out, err
+		}
+		if c.PrincipalID != s.ID {
+			return out, apitypes.Fail(401, "SESSION_INVALID")
+		}
 		epoch := q.Values.Get("epoch")
 		if epoch == "" {
 			var err error
@@ -113,12 +113,19 @@ func (w *Workspace) Read(ctx context.Context, s publicapi.Subject, q publicapi.Q
 				return out, err
 			}
 		}
+		var labelReceipt, historical bool
 		receipt, err := w.receipts.Find(ctx, s.ID, epoch, q.Path["request_id"], func(ctx context.Context, op string, ref *apitypes.Ref) error {
+			if op == "saveUserPortLabel" {
+				labelReceipt = true
+				var err error
+				historical, err = w.authorizePortLabelReceipt(ctx, s, epoch, q.Path["request_id"], ref)
+				return err
+			}
 			capabilities := workspaceDraftCapabilities(op)
 			if capabilities == nil || ref == nil || ref.Kind != "candidate" {
 				return apitypes.Fail(403, "RESOURCE_DENIED")
 			}
-			return w.authorize(ctx, s, capabilities...)
+			return w.authorize(ctx, s, append(capabilities, "workspace.read")...)
 		})
 		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, repository.ErrNotFound) {
 			err = apitypes.Fail(404, "NOT_FOUND")
@@ -126,8 +133,22 @@ func (w *Workspace) Read(ctx context.Context, s publicapi.Subject, q publicapi.Q
 		if err != nil {
 			return out, err
 		}
+		if labelReceipt && (receipt.State != "completed" || receipt.Effect != "linked-resource" || receipt.Job != nil) {
+			return out, apitypes.Fail(503, "PORT_LABEL_STORAGE_INVALID")
+		}
+		if historical {
+			receipt.Resource = nil
+			receipt.Effect = "historical-resource"
+		}
 		out.Status = 200
 		out.Body, err = json.Marshal(receipt)
+		return out, err
+	}
+	cap := "workspace.read"
+	if q.Operation.ID == "readValidation" {
+		cap = "config.validate"
+	}
+	if err := w.authorize(ctx, s, cap); err != nil {
 		return out, err
 	}
 	if err := w.recoverSafeWorkspace(ctx, s); err != nil {

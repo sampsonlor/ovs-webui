@@ -78,19 +78,7 @@ func (o *PreflightObserver) Status(ctx context.Context) LiveStatus {
 		report = o.Check(ctx, Intent{})
 	} else {
 		report = o.check(ctx, review.policy, review.intent)
-		assessment := report.Assessment
-		preflight = &LivePreflightStatus{
-			State: assessment.State, Reason: assessment.Reason,
-			SourceVersion: review.plan.From.Version, TargetVersion: review.plan.To.Version,
-			TargetPackageRelease: review.plan.To.PackageRelease, ExpectedGeneration: review.intent.ExpectedGenerationID,
-			ObservedAt: sourceTime(report.observedAt), Checks: assessment.Checks,
-		}
-		if assessment.ReviewSHA256 != "" {
-			preflight.Rollback = &LivePreflightRollback{
-				Declared: assessment.ProviderRollback, Effective: assessment.Rollback,
-				Packages: assessment.Packages, NativeConfiguration: assessment.NativeConfiguration, ManagementPath: assessment.ManagementPath,
-			}
-		}
+		preflight = reviewedPreflightStatus(review, report)
 	}
 	bound, installed := report.Observations.Generation, report.Observations.Installed
 	out := LiveStatus{
@@ -118,6 +106,49 @@ func (o *PreflightObserver) Status(ctx context.Context) LiveStatus {
 		out.Package.ObservedAt = sourceTime(installed.ObservedAt)
 	}
 	return out
+}
+
+// InspectReviewed reads one bounded observation for the root-approved plan.
+func (o *PreflightObserver) InspectReviewed(ctx context.Context) (InspectionPlan, *LivePreflightStatus, error) {
+	if o == nil || o.loadReview == nil {
+		return InspectionPlan{}, nil, errInspectionScopeUnproven
+	}
+	bounded, cancel := context.WithTimeout(ctx, ObservationTTL)
+	defer cancel()
+	review := o.loadReview(bounded)
+	if review == nil || bounded.Err() != nil {
+		return InspectionPlan{}, nil, errInspectionScopeUnproven
+	}
+	report := o.check(bounded, review.policy, review.intent)
+	if bounded.Err() != nil {
+		return InspectionPlan{}, nil, bounded.Err()
+	}
+	current := o.loadReview(bounded)
+	if current == nil || bounded.Err() != nil || current.plan != review.plan || current.intent != review.intent {
+		return InspectionPlan{}, nil, errInspectionScopeUnproven
+	}
+	plan, err := PrepareInspectionPlan(o.now(), review, report)
+	if err != nil {
+		return InspectionPlan{}, nil, err
+	}
+	return plan, reviewedPreflightStatus(review, report), nil
+}
+
+func reviewedPreflightStatus(review *ReviewedTransition, report PreflightReport) *LivePreflightStatus {
+	assessment := report.Assessment
+	status := &LivePreflightStatus{
+		State: assessment.State, Reason: assessment.Reason,
+		SourceVersion: review.plan.From.Version, TargetVersion: review.plan.To.Version,
+		TargetPackageRelease: review.plan.To.PackageRelease, ExpectedGeneration: review.intent.ExpectedGenerationID,
+		ObservedAt: sourceTime(report.observedAt), Checks: assessment.Checks,
+	}
+	if assessment.ReviewSHA256 != "" {
+		status.Rollback = &LivePreflightRollback{
+			Declared: assessment.ProviderRollback, Effective: assessment.Rollback,
+			Packages: assessment.Packages, NativeConfiguration: assessment.NativeConfiguration, ManagementPath: assessment.ManagementPath,
+		}
+	}
+	return status
 }
 
 func daemonStatus(row runtimehost.OVSDaemonEvidence) LiveDaemonStatus {

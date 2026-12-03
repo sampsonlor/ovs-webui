@@ -1,0 +1,116 @@
+package lifecycle
+
+import (
+	"context"
+	"crypto/sha256"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+)
+
+func settledInspectionFixture(t *testing.T) (*ReviewedTransition, PreflightReport) {
+	t.Helper()
+	decl, _, _ := reviewedFixture()
+	observer, intent, _, _, _ := preflightObserverFixture(t)
+	observer.WithInstalledPackageObserver(func(context.Context, Platform, Build) BoundObservation {
+		return BoundObservation{Proof: Proof{State: ProofVerified, ObservedAt: reviewedAt}, Value: episodeDigest(82)}
+	})
+	review := &ReviewedTransition{policy: observer.policy, intent: intent, plan: decl}
+	return review, observer.Check(t.Context(), intent)
+}
+
+func TestPrepareInspectionPlanBindsReadOnlyEvidence(t *testing.T) {
+	review, observed := settledInspectionFixture(t)
+	now := reviewedAt.Add(time.Second)
+	plan, err := PrepareInspectionPlan(now, review, observed)
+	if err != nil || !digest(plan.SHA256()) || plan.PackageStatus != episodeDigest(82) ||
+		plan.Generation != fixtureGeneration || plan.Root != lifecycleRoot ||
+		observed.Assessment.Rollback != RollbackUnknown || observed.Assessment.State == EvidenceCurrent {
+		t.Fatalf("the scoped dry-run was not sealed separately from unfinished recovery: %+v %v", plan, err)
+	}
+	same, err := PrepareInspectionPlan(now.Add(time.Second), review, observed)
+	if err != nil || same.SHA256() != plan.SHA256() {
+		t.Fatal("the same pinned observation was not deterministic")
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*PreflightReport)
+	}{
+		{"suspect installed package", func(r *PreflightReport) { r.Observations.InstalledPackageState.State = ProofUnknown }},
+		{"different source", func(r *PreflightReport) { r.Observations.Installed.Build.PackageRelease = "3.3.9-edited" }},
+		{"mismatched review", func(r *PreflightReport) { r.Assessment.ReviewSHA256 = episodeDigest(83) }},
+		{"stale package observation", func(r *PreflightReport) {
+			r.Observations.InstalledPackageState.ObservedAt = now.Add(-2 * ObservationTTL)
+		}},
+		{"same daemon for both roles", func(r *PreflightReport) { r.native.Switch.ProcessIdentity = r.native.Database.ProcessIdentity }},
+		{"missing root", func(r *PreflightReport) { r.monitor.RootUUID = "" }},
+		{"schema changed", func(r *PreflightReport) { r.monitor.SchemaSHA256 = episodeDigest(84) }},
+		{"generation changed", func(r *PreflightReport) { r.monitor.GenerationID = otherGeneration }},
+		{"database no longer identified", func(r *PreflightReport) { r.monitor.ProcessIdentity = episodeDigest(85) }},
+		{"monitor lost", func(r *PreflightReport) { r.OVSDBReason = "monitor-binding-unavailable" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			after := observed
+			test.change(&after)
+			if _, err := PrepareInspectionPlan(now, review, after); err == nil {
+				t.Fatal("an incomplete scope was pinned as eligible")
+			}
+		})
+	}
+	for _, change := range []func(*PreflightReport){
+		func(r *PreflightReport) { r.monitor.RootUUID = otherGeneration },
+		func(r *PreflightReport) { r.monitor.MonitorLossEpoch++ },
+		func(r *PreflightReport) { r.Observations.InstalledPackageState.Value = episodeDigest(86) },
+		func(r *PreflightReport) { r.native.Switch.ProcessIdentity = episodeDigest(87) },
+	} {
+		after := observed
+		change(&after)
+		next, err := PrepareInspectionPlan(now, review, after)
+		if err != nil || next.SHA256() == plan.SHA256() {
+			t.Fatal("changed scope could still bind the earlier plan")
+		}
+	}
+}
+
+func TestReconcileInspectionRetainsOnlyTheOriginalDurableResult(t *testing.T) {
+	record := InspectionJobIdentity{
+		Job: fixtureGeneration, Owner: otherGeneration, Request: "019cbcd7-fe00-7000-8000-000000000001",
+		Epoch: fixturePair, Correlation: lifecycleRoot, PlanSHA256: episodeDigest(91),
+	}
+	body := []byte(`{"state":"missing-prerequisites"}`)
+	result := RecordedInspection{Identity: record, EvidenceJSON: body, EvidenceSHA: fmt.Sprintf("%x", sha256.Sum256(body))}
+	if got := ReconcileInspection(record, &result); got != InspectionRecorded {
+		t.Fatalf("completed original inspected scope was not preserved: %s", got)
+	}
+	if got := ReconcileInspection(record, nil); got != InspectionUnavailable {
+		t.Fatalf("pending receipt was treated as a result: %s", got)
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*RecordedInspection)
+	}{
+		{"owner mismatch", func(r *RecordedInspection) { r.Identity.Owner = fixtureGeneration }},
+		{"epoch changed", func(r *RecordedInspection) { r.Identity.Epoch = otherGeneration }},
+		{"request changed", func(r *RecordedInspection) { r.Identity.Request = "019cbcd7-fe00-7000-8000-000000000002" }},
+		{"correlation changed", func(r *RecordedInspection) { r.Identity.Correlation = fixturePair }},
+		{"plan changed", func(r *RecordedInspection) { r.Identity.PlanSHA256 = episodeDigest(92) }},
+		{"proof replaced", func(r *RecordedInspection) { r.EvidenceJSON = []byte(`{"state":"evidence-current"}`) }},
+		{"oversized proof", func(r *RecordedInspection) {
+			r.EvidenceJSON = []byte(`{"state":"` + strings.Repeat("a", 16<<10) + `"}`)
+			r.EvidenceSHA = fmt.Sprintf("%x", sha256.Sum256(r.EvidenceJSON))
+		}},
+		{"non-object proof", func(r *RecordedInspection) {
+			r.EvidenceJSON = []byte(`"success"`)
+			r.EvidenceSHA = fmt.Sprintf("%x", sha256.Sum256(r.EvidenceJSON))
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			other := result
+			test.change(&other)
+			if got := ReconcileInspection(record, &other); got != InspectionConflict {
+				t.Fatalf("untrusted result escaped the read-only recovery hold: %s", got)
+			}
+		})
+	}
+}

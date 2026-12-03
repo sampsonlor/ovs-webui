@@ -77,9 +77,15 @@ jobs:
           jq -e --arg machine "$FIXTURE_MACHINE" '
             .arch == $machine and .tls == "1.3" and
             .address_boundary == "private-loopback" and
-            .server_side_client_crl == "signed-client-revocation-not-qualified" and
-            (.cases | length) == 14 and .cases.pass == "pap-pass" and .cases.fail == "pap-fail" and
-            .cases["marker-client-control"] == "pap-pass" and .cases["marker-revoked-client"] == "transport-denied"
+            .server_side_client_crl == "native-marker-only" and
+            (.cases | length) == 15 and .cases.pass == "pap-pass" and .cases.fail == "pap-fail" and
+            .cases["marker-client-control"] == "pap-pass" and .cases["marker-revoked-client"] == "transport-denied" and
+            .cases["unlisted-client-after-signed-crl"] == "pap-pass" and
+            .signed_client_crl_import == {
+              "client-crl-clear": "no-revocation", "client-crl-missing": "withheld",
+              "client-crl-stale": "withheld", "client-crl-foreign": "withheld",
+              "client-crl-tampered": "withheld", "client-crl-revoked": "published"
+            }
           ' "$report/qualification.json" >/dev/null
           jq -n --arg commit "$FIXTURE_REVISION" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
             '{commit:$commit, run:$run, attempt:$attempt}' > "$report/source.json"

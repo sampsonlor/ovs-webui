@@ -3,6 +3,7 @@ import type {
 } from '../../clients/typescript/public-v1.generated';
 import { label, type Locale } from './preferences.ts';
 
+export const accountRoute = '/administration';
 export const settingsRoute = '/admin/settings';
 export const aboutRoute = '/admin/about';
 export const userAccessRoute = '/admin/access/users';
@@ -81,6 +82,13 @@ export function checkedLocalAAA(value: unknown): LocalAAAStatus | null {
       value.source.authority !== 'local-auth-policy' || value.source.freshness !== 'fresh' ||
       value.source.confidence !== 'proven' || typeof value.source.observed_at !== 'string' ||
       !Number.isFinite(Date.parse(value.source.observed_at))) return null;
+  const signedInAt = value.local_admin_sign_in_at;
+  if (signedInAt !== undefined) {
+    if (value.state !== 'local-only' || typeof signedInAt !== 'string') return null;
+    const issued = new Date(signedInAt);
+    if (!Number.isFinite(issued.valueOf()) || issued.toISOString().replace('.000Z', 'Z') !== signedInAt ||
+        issued.valueOf() > Date.parse(value.source.observed_at)) return null;
+  }
   if ((value.state === 'local-only' && value.local_administrator === 'present') ||
       (value.state === 'degraded' && value.local_administrator === 'missing')) return value as LocalAAAStatus;
   return null;

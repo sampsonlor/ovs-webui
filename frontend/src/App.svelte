@@ -3,12 +3,14 @@
   import { start, refPath } from './model';
   import { editReason, has, vlanText } from './policy';
   import { bridgeListPath } from './interface-query';
-  import type { ResourceRef } from '../../clients/typescript/public-v1.generated';
+  import { observationNumber, observationStatus } from './visibility-observation';
+  import type { OVSLifecyclePreflightEvidence, ResourceRef } from '../../clients/typescript/public-v1.generated';
   import Link from './Link.svelte';
   import Status from './Status.svelte';
   import LoadNotice from './LoadNotice.svelte';
   import VlanEditor from './VlanEditor.svelte';
   import PortFavorites from './PortFavorites.svelte';
+  import UserPortLabel from './UserPortLabel.svelte';
   import Changes from './Changes.svelte';
   import Checkpoints from './Checkpoints.svelte';
   import WorkspaceDrift from './WorkspaceDrift.svelte';
@@ -35,7 +37,7 @@
   import { openFlowControllersRoute } from './openflow-controllers';
   import OpenFlowControllers from './OpenFlowControllers.svelte';
   import { canUseVlanTransfer, vlanTransferRoute } from './vlan-transfer';
-  import { canReadOVSLifecycle, ovsLifecycleRoute } from './ovs-lifecycle';
+  import { canReadOVSLifecycle, lifecyclePreflightLabels, lifecycleReason, ovsLifecycleRoute } from './ovs-lifecycle';
   import {
     statisticDetailID,
     watchStatisticNotifications,
@@ -70,6 +72,7 @@
   import LocalAAA from './LocalAAA.svelte';
   import ManagementNetwork from './ManagementNetwork.svelte';
   import { canObserveManagementNetwork, managementNetworkRoute } from './management-network';
+  import AccountSession from './AccountSession.svelte';
   import SystemSettings from './SystemSettings.svelte';
   import About from './About.svelte';
   import NavigationEvidence from './NavigationEvidence.svelte';
@@ -78,7 +81,7 @@
   import VlanOverview from './VlanOverview.svelte';
   import { canBrowseVlanPorts, vlanOverviewRoute } from './vlan-overview';
   import {
-    aaaCapability, aaaRoute, aboutRoute, canReadSecurity, securityKind, securityURL, settingsRoute, tlsRoute, tokensRoute, userAccessRoute,
+    aaaCapability, aaaRoute, aboutRoute, accountRoute, canReadSecurity, securityKind, securityURL, settingsRoute, tlsRoute, tokensRoute, userAccessRoute,
   } from './administration';
   import {
     browserPreferenceStorage, formatTime, intentCount, label, preferenceKeyChanged, readPreferences, savePreferences, type Preferences,
@@ -106,6 +109,7 @@
   const desktop = $derived(width >= 1100);
   const mobile = $derived(width < 700);
   const path = $derived($model.path);
+  const jobDetail = $derived(path.startsWith(jobsRoute + '/'));
   const access = $derived(securityKind(path, $model.query));
   const accelerationView = $derived(accelerationKind(path));
   const statisticView = $derived.by(() => {
@@ -145,7 +149,7 @@
     { name: 'Switching', zh: '交换配置', href: switchingRoute, icon: '⑂' },
     { name: 'Visibility', zh: '可观测性', href: '/visibility', icon: '◎' },
     { name: 'Operations', zh: '运维', href: '/operations/jobs', icon: '↗' },
-    { name: 'Administration', zh: '系统管理', href: '/administration', icon: '⚙' },
+    { name: 'Administration', zh: '系统管理', href: accountRoute, icon: '⚙' },
   ];
   function updatePreferences(change: Partial<Preferences>) {
     preferences = { ...preferences, ...change };
@@ -153,10 +157,26 @@
   }
   function text(value: unknown) {
     return value === null || value === undefined
-      ? 'Unknown'
+      ? jobDetail ? t('Unknown', '未知') : 'Unknown'
       : typeof value === 'object'
         ? JSON.stringify(value)
         : String(value);
+  }
+  const jobFieldNames: Record<string, string> = {
+    id: '标识', sequence: '序列号', state: '状态', operation: '操作',
+    resource_kind: '资源类型', owner_id: '所有者标识', capability: '能力',
+    resource_ref: '资源引用', job_ref: '作业引用', port_ref: '端口引用',
+    correlation_id: '关联标识', request_id: '请求标识', request_domain: '请求域',
+    request_epoch: '请求代际', credential_id: '凭证标识', changeset_id: '变更集标识',
+    transaction_id: '事务标识', cancellable: '可取消', cancel_requested: '已请求取消',
+    dispatch_state: '调度状态', business_outcome: '操作结果', commit_outcome: '提交结果',
+    applied_outcome: '应用结果', confirmation_state: '确认状态', reason_code: '原因代码',
+    recovery_handler: '恢复处理程序', created_at: '创建时间', updated_at: '更新时间',
+    completed_at: '完成时间',
+  };
+  function resourceFieldName(key: string) {
+    const english = key.replaceAll('_', ' ');
+    return jobDetail && Object.hasOwn(jobFieldNames, key) ? t(english, jobFieldNames[key]) : english;
   }
   function relationship(ref: ResourceRef) {
     return typeof ref.name === 'string' ? ref.name : ref.id;
@@ -451,10 +471,10 @@
             aria-label={t('Toggle color theme', '切换配色主题')}
             onclick={() => updatePreferences({ theme: dark ? 'light' : 'dark' })}>
             {dark ? t('Light theme', '浅色主题') : t('Dark theme', '深色主题')}</button
-          ><span>{$model.session.display_name}</span><button
-            onclick={() => controller.logout()}
-            disabled={$model.busy}>{t('Sign out', '退出登录')}</button
-          >
+          ><Link href={accountRoute} current={path === accountRoute}>{t('Account & Help', '账号与帮助')}</Link>
+          {#if path !== accountRoute}
+            <button onclick={() => controller.logout()} disabled={$model.busy}>{t('Sign out', '退出登录')}</button>
+          {/if}
         </div>
       </header>
       <div class="change-strip">
@@ -520,37 +540,41 @@
         {:else if path === '/ports'}
           <header class="page-heading">
             <div>
-              <p class="eyebrow">Switching / Ports</p>
-              <h1>Ports</h1>
-              <p>Inspect links, ownership and VLAN intent before preparing a change.</p>
+              <p class="eyebrow">{t('Switching / Ports', '交换配置 / 端口')}</p>
+              <h1>{t('Ports', '端口')}</h1>
+              <p>{t('Inspect links, ownership and VLAN intent before preparing a change.', '准备变更前，请核对链路、管理权和 VLAN 配置。')}</p>
             </div>
             <button
               onclick={() => {
                 search = '';
                 controller.page();
-              }}>Refresh inventory</button
+              }}>{t('Refresh inventory', '刷新清单')}</button
             >
           </header>
-          <LoadNotice load={$model.ports} />
+          <LoadNotice load={$model.ports} {locale} />
           <PortFavorites model={$model} {tick} {locale} filter={search}>
             {#snippet children(favoriteAction)}
           {#if $model.ports.value}
             {@const page = $model.ports.value}
+            {@const count = observationNumber(page.items.length, locale)}
             <div class="summary">
-              <strong>{page.items.length} ports on this page</strong><Status
-                value={page.source.freshness}
-              /><Status value={page.availability} /><span
-                >Observed {page.source.observed_at ?? 'Unknown'}</span
-              >
+              <strong>{t(`${count} ${page.items.length === 1 ? 'port' : 'ports'} on this page`, `本页 ${count} 个端口`)}</strong>
+              <Status value={page.source.freshness} text={observationStatus('observation', page.source.freshness, locale)} />
+              <Status value={page.availability} text={observationStatus('observation', page.availability, locale)} />
+              <span>{t('Observed', '观测时间')}
+                {#if page.source.observed_at}
+                  <time datetime={page.source.observed_at}>{formatTime(locale, page.source.observed_at) ?? page.source.observed_at}</time>
+                {:else}{t('Unknown', '未知')}{/if}
+              </span>
             </div>
             {#if page.source.freshness !== 'fresh'}<p class="notice warning">
-                Stale observation. No configuration action can rely on this snapshot.
+                {t('Stale observation. No configuration action can rely on this snapshot.', '观测已过期，请刷新后再准备配置变更。')}
               </p>{/if}
             <label class="search"
-              >Find on this page<input
+              >{t('Find on this page', '在本页查找')}<input
                 type="search"
                 bind:value={search}
-                placeholder="Port name or management ID"
+                placeholder={t('Port name or management ID', '端口名称或管理 ID')}
               /></label
             >
             <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable inventory must be keyboard accessible.) -->
@@ -558,14 +582,14 @@
               class="table-scroll"
               tabindex="0"
               role="region"
-              aria-label="Ports inventory"
+              aria-label={t('Ports inventory', '端口清单')}
             >
               <table>
                 <thead
                   ><tr
-                    ><th>Port</th><th>Bridge / Interfaces</th><th>OVS link</th><th
-                      >Native VLAN</th
-                    ><th>VLAN authority</th>{#if expert}<th>Identity / source</th
+                    ><th scope="col">{t('Port', '端口')}</th><th scope="col">{t('Bridge / Interfaces', '网桥 / 接口')}</th><th scope="col">{t('OVS link', 'OVS 链路')}</th><th scope="col"
+                      >{t('Native VLAN', '原生 VLAN')}</th
+                    ><th scope="col">{t('VLAN authority', 'VLAN 管理权')}</th>{#if expert}<th scope="col">{t('Identity / source', '标识 / 来源')}</th
                       >{/if}</tr
                   ></thead
                 ><tbody>
@@ -577,8 +601,8 @@
                       ><th scope="row"
                         ><Link href={`/ports/${p.management_id}`}>{p.name}</Link><small
                           >{p.kind === 'bond'
-                            ? `Bond · ${p.interface_refs.length} member Interfaces`
-                            : 'Port'}</small
+                            ? t(`Bond · ${p.interface_refs.length} member Interfaces`, `Bond · ${observationNumber(p.interface_refs.length, locale)} 个成员接口`)
+                            : t('Port', '端口')}</small
                         >{#if favorite}
                           <button type="button" aria-pressed={favorite.saved} onclick={favorite.change}
                             aria-label={favorite.saved ? t('Remove ' + p.name + ' from favorites', '从收藏移除 ' + p.name) : t('Favorite ' + p.name, '收藏 ' + p.name)}>
@@ -589,16 +613,14 @@
                         ><Link href={`/bridges/${p.bridge_ref.id}`}
                           >{relationship(p.bridge_ref)}</Link
                         ><small
-                          >{p.interface_refs.length} Interface{p.interface_refs.length ===
-                          1
-                            ? ''
-                            : 's'}</small
+                          >{t(`${p.interface_refs.length} Interface${p.interface_refs.length === 1 ? '' : 's'}`,
+                            `${observationNumber(p.interface_refs.length, locale)} 个接口`)}</small
                         ></td
                       ><td
                         ><Status value={p.ovs_link_state.value} /><small
-                          >Linux carrier: {p.linux_carrier.value ?? 'Unknown'}</small
+                          >{t('Linux carrier:', 'Linux 载波：')} {p.linux_carrier.value ?? t('Unknown', '未知')}</small
                         ></td
-                      ><td>{vlanText(p.vlan.native)}</td><td
+                      ><td>{vlanText(p.vlan.native, locale)}</td><td
                         >{text(p.vlan_ownership ?? 'unknown')}</td
                       >{#if expert}<td class="mono"
                           >{p.management_id}<small
@@ -608,28 +630,27 @@
                     >
                   {:else}<tr
                       ><td colspan={expert ? 6 : 5}
-                        >No Ports match this page. Empty is distinct from an unavailable
-                        provider.</td
+                        >{t('No Ports match this page. Empty is distinct from an unavailable provider.', '当前页没有符合条件的端口。')}</td
                       ></tr
                     >{/each}
                 </tbody>
               </table>
             </div>
             <div class="actions">
-              <button onclick={() => controller.page()}>First page</button><button
+              <button onclick={() => controller.page()}>{t('First page', '第一页')}</button><button
                 disabled={!page.next_cursor}
-                onclick={() => controller.page(page.next_cursor!)}>Next page</button
+                onclick={() => controller.page(page.next_cursor!)}>{t('Next page', '下一页')}</button
               ><span
                 >{page.truncated
-                  ? 'More objects exist. Pages are bound to a server snapshot.'
-                  : 'End of this snapshot.'}</span
+                  ? t('More objects exist. Pages are bound to a server snapshot.', '此服务端快照还有更多端口。')
+                  : t('End of this snapshot.', '已到此快照的末尾。')}</span
               >
             </div>
           {/if}
             {/snippet}
           </PortFavorites>
         {:else if path.startsWith('/ports/')}
-          <LoadNotice load={$model.port} />
+          <LoadNotice load={$model.port} {locale} />
           {#if port}
             {#if path.endsWith('/vlan')}{#key port.management_id}<VlanEditor
                   {port}
@@ -638,85 +659,93 @@
                 />{/key}
             {:else}
               <div class="breadcrumbs">
-                <Link href="/ports">Ports</Link><span>› {port.name}</span>
+                <Link href="/ports">{t('Ports', '端口')}</Link><span>› {port.name}</span>
               </div>
               <header class="page-heading">
                 <div>
-                  <p class="eyebrow">Switching / Port detail</p>
+                  <p class="eyebrow">{t('Switching / Port detail', '交换配置 / 端口详情')}</p>
                   <h1>{port.name}</h1>
                   <p>
                     {port.kind === 'bond'
-                      ? 'A Bond is a Port with member Interfaces.'
-                      : 'Native Port identity and current observations.'}
+                      ? t('A Bond is a Port with member Interfaces.', '此 Bond 端口包含多个成员接口。')
+                      : t('Native Port identity and current observations.', '端口原生标识和当前观测。')}
                   </p>
                 </div>
-                <Status value={port.vlan.source.freshness} />
+                <Status value={port.vlan.source.freshness} text={observationStatus('observation', port.vlan.source.freshness, locale)} />
               </header>
-              <p class="actions"><Link href={`/visibility/statistics?port_id=${encodeURIComponent(port.management_id)}`}>Review member Interface statistics</Link><Link href={`/visibility/fdb?port=${encodeURIComponent(port.management_id)}`}>Review Port FDB</Link><Link href={`/visibility/endpoints?port=${encodeURIComponent(port.management_id)}`}>Review Port endpoints</Link></p>
+              {#key JSON.stringify([$model.session?.principal_id, port.management_id, port.instance_generation])}
+                <UserPortLabel model={$model} {desktop} {locale} />
+              {/key}
+              <p class="actions">
+                <Link href={`/visibility/statistics?port_id=${encodeURIComponent(port.management_id)}`}>{t('Review member Interface statistics', '查看成员接口统计')}</Link>
+                <Link href={`/visibility/fdb?port=${encodeURIComponent(port.management_id)}`}>{t('Review Port FDB', '查看端口转发表')}</Link>
+                <Link href={`/visibility/endpoints?port=${encodeURIComponent(port.management_id)}`}>{t('Review Port endpoints', '查看端口上的端点')}</Link>
+              </p>
               <section class="panel">
-                <h2>Bridge → Port → Interface</h2>
+                <h2>{t('Bridge → Port → Interface', '网桥 → 端口 → 接口')}</h2>
                 <div class="topology">
                   <Link href={`/bridges/${port.bridge_ref.id}`}
-                    >Bridge · {relationship(port.bridge_ref)}</Link
-                  ><span>→</span><strong>Port · {port.name}</strong><span>→</span>
+                    >{t('Bridge', '网桥')} · {relationship(port.bridge_ref)}</Link
+                  ><span>→</span><strong>{t('Port', '端口')} · {port.name}</strong><span>→</span>
                   <div>
                     {#each port.interface_refs as ref}<p>
                         <Link href={`/interfaces/${ref.id}`}
-                          >Interface · {relationship(ref)}</Link
+                          >{t('Interface', '接口')} · {relationship(ref)}</Link
                         >
                       </p>{/each}
                   </div>
                 </div>
-                <p><Link href={`/switching/spanning-tree/${port.bridge_ref.id}`}>Review Bridge STP / RSTP</Link></p>
+                <p><Link href={`/switching/spanning-tree/${port.bridge_ref.id}`}>{t('Review Bridge STP / RSTP', '查看网桥 STP / RSTP')}</Link></p>
                 {#if port.qos_binding?.qos_ref}
-                  <p><Link href={`/switching/qos/${port.qos_binding.qos_ref.id}`}>Review bound QoS</Link></p>
+                  <p><Link href={`/switching/qos/${port.qos_binding.qos_ref.id}`}>{t('Review bound QoS', '查看绑定的 QoS')}</Link></p>
                 {/if}
               </section>
               <div class="columns">
                 <section class="panel">
                   <h2>VLAN</h2>
-                  <p>{vlanText(port.vlan.native)}</p>
+                  <p>{vlanText(port.vlan.native, locale)}</p>
                   <dl>
-                    <dt>Availability</dt>
-                    <dd>{port.vlan.availability}</dd>
-                    <dt>VLAN ownership</dt>
-                    <dd>{text(port.vlan_ownership ?? 'unknown')}</dd>
-                    <dt>Source</dt>
+                    <dt>{t('Availability', '可用性')}</dt>
+                    <dd>{locale === 'en-US' ? port.vlan.availability : observationStatus('observation', port.vlan.availability, locale)}</dd>
+                    <dt>{t('VLAN ownership', 'VLAN 管理权')}</dt>
+                    <dd>{text(port.vlan_ownership ?? t('unknown', '未知'))}</dd>
+                    <dt>{t('Source', '来源')}</dt>
                     <dd>
-                      {port.vlan.source.provider_id} · {port.vlan.source.observed_at ??
-                        'Unknown'}
+                      {port.vlan.source.provider_id} ·
+                      {#if port.vlan.source.observed_at}
+                        <time datetime={port.vlan.source.observed_at}>{formatTime(locale, port.vlan.source.observed_at) ?? port.vlan.source.observed_at}</time>
+                      {:else}{t('Unknown', '未知')}{/if}
                     </dd>
                   </dl>
-                  {#if editReason(port, $model.session, desktop)}<p class="notice">
-                      {editReason(port, $model.session, desktop)}
+                  {#if editReason(port, $model.session, desktop, locale)}<p class="notice">
+                      {editReason(port, $model.session, desktop, locale)}
                     </p>{:else if $model.sessionReady && !$model.pending}<Link
-                      href={`/ports/${port.management_id}/vlan`}>Edit VLAN intent →</Link
+                      href={`/ports/${port.management_id}/vlan`}>{t('Edit VLAN intent →', '编辑 VLAN 变更意图 →')}</Link
                     >{/if}
                 </section>
                 <section class="panel">
-                  <h2>Link observations</h2>
+                  <h2>{t('Link observations', '链路观测')}</h2>
                   <dl>
-                    <dt>OVS link state</dt>
+                    <dt>{t('OVS link state', 'OVS 链路状态')}</dt>
                     <dd><Status value={port.ovs_link_state.value} /></dd>
-                    <dt>Linux carrier</dt>
+                    <dt>{t('Linux carrier', 'Linux 载波')}</dt>
                     <dd><Status value={port.linux_carrier.value} /></dd>
-                    <dt>Port kind</dt>
+                    <dt>{t('Port kind', '端口类型')}</dt>
                     <dd>{port.kind}</dd>
                   </dl>
                   <p class="muted">
-                    OVS link state and Linux carrier are independent provider
-                    observations.
+                    {t('OVS link state and Linux carrier are independent provider observations.', 'OVS 链路状态和 Linux 载波来自各自的观测。')}
                   </p>
                 </section>
               </div>
               {#if expert}<details open>
-                  <summary>Native identity & field permissions</summary>
+                  <summary>{t('Native identity & field permissions', '原生标识与字段权限')}</summary>
                   <dl>
-                    <dt>Management ID</dt>
+                    <dt>{t('Management ID', '管理 ID')}</dt>
                     <dd class="mono">{port.management_id}</dd>
                     <dt>OVS UUID</dt>
                     <dd class="mono">{port.ovs_uuid}</dd>
-                    <dt>Generation</dt>
+                    <dt>{t('Generation', '代次')}</dt>
                     <dd class="mono">{port.instance_generation}</dd>
                   </dl>
                   <pre>{JSON.stringify(port.fields, null, 2)}</pre>
@@ -732,17 +761,17 @@
         {:else if accelerationView}
           <Acceleration kind={accelerationView} load={$model.acceleration} {expert} />
         {:else if path === '/visibility/telemetry' || path.startsWith('/visibility/telemetry/')}
-          <Telemetry model={$model} {expert} {desktop} />
+          <Telemetry model={$model} {expert} {desktop} {locale} />
         {:else if path === '/visibility/statistics' || path.startsWith('/visibility/statistics/')}
-          <Statistics model={$model} {expert} />
+          <Statistics model={$model} {expert} {locale} />
         {:else if path === '/visibility/neighbors' || path.startsWith('/visibility/neighbors/')}
-          <Neighbors model={$model} {expert} />
+          <Neighbors model={$model} {expert} {locale} />
         {:else if path === '/visibility/lldp' || path.startsWith('/visibility/lldp/')}
-          <Lldp model={$model} {expert} />
+          <Lldp model={$model} {expert} {locale} />
         {:else if path === '/visibility/endpoints' || path.startsWith('/visibility/endpoints/')}
-          <Endpoints model={$model} {expert} />
+          <Endpoints model={$model} {expert} {locale} />
         {:else if path === '/visibility/fdb' || path.startsWith('/visibility/fdb/')}
-          <Fdb model={$model} {expert} />
+          <Fdb model={$model} {expert} {locale} />
         {:else if path === '/switching/tunnels' || path.startsWith('/switching/tunnels/')}
           <Tunnels model={$model} {expert} {desktop}/>
         {:else if path === '/switching/multicast' || path.startsWith('/switching/multicast/')}
@@ -750,7 +779,7 @@
  {:else if path === '/switching/isolation' || path.startsWith('/switching/isolation/')}
           <Isolation model={$model} {expert} {desktop} />
         {:else if path === '/interfaces'}
-          <Interfaces model={$model} {expert} />
+          <Interfaces model={$model} {expert} {locale} />
         {:else if path.startsWith('/interfaces/')}
           {#if path.endsWith('/mtu') && $model.interface.value}
             {#key path}<MTUEditor item={$model.interface.value} model={$model} {desktop} />{/key}
@@ -760,19 +789,19 @@
         {:else if path === workspaceDriftRoute}
           <WorkspaceDrift model={$model} {expert} {tick} {locale} />
         {:else if checkpointLocation(path)}
-          <Checkpoints model={$model} {expert} {desktop} />
+          <Checkpoints model={$model} {expert} {desktop} {locale} />
         {:else if path.startsWith('/changes/') && path !== '/changes/transactions'}
           {#key path}<Changes model={$model} {expert} {desktop} {mobile} {tick} {locale} />{/key}
         {:else if isManagementHealthRoute(path)}
           <Health model={$model} {expert} {desktop} {locale} />
         {:else if path === diagnosticsRoute}
-          {#key $model.query}<Diagnostics model={$model} {expert} {mobile} />{/key}
+          {#key $model.query}<Diagnostics model={$model} {expert} {mobile} {locale} />{/key}
         {:else if path === supportBundleRoute}
-          {#key $model.query}<SupportBundles model={$model} {expert} />{/key}
+          {#key $model.query}<SupportBundles model={$model} {expert} {locale} />{/key}
         {:else if path === captureRoute}
-          {#key $model.query}<PacketCapture model={$model} {desktop} {expert} />{/key}
+          {#key $model.query}<PacketCapture model={$model} {desktop} {expert} {locale} />{/key}
         {:else if path === capabilitiesRoute || path.startsWith(capabilitiesRoute + '/')}
-          <Capabilities model={$model} {expert} />
+          <Capabilities model={$model} {expert} {locale} />
         {:else if path === jobsRoute}
           <Jobs model={$model} {locale} {tick} />
         {:else if path.startsWith('/operations/events') || path.startsWith('/operations/audit')}
@@ -780,11 +809,13 @@
         {:else if path.startsWith('/operations/') || path === '/changes/transactions' || path === '/bridges' || path.startsWith('/bridges/')}
           <header class="page-heading">
             <div>
-              <p class="eyebrow">Shared resources / authoritative evidence</p>
+              <p class="eyebrow">{jobDetail
+                ? t('Shared resources / authoritative evidence', '共享资源 / 权威证据')
+                : 'Shared resources / authoritative evidence'}</p>
               <h1>
                 {path.split('/')[2] === 'transactions'
                   ? 'Transactions'
-                  : path.startsWith('/operations/')
+                  : jobDetail ? t('Jobs', '作业详情') : path.startsWith('/operations/')
                     ? (
                         { jobs: 'Jobs', events: 'Events', audit: 'Audit' } as Record<
                           string,
@@ -796,11 +827,11 @@
                       : 'Interface'}
               </h1>
             </div>
-            <button onclick={() => controller.refresh()}>Refresh resource</button>
+            <button onclick={() => controller.refresh()}>{jobDetail ? t('Refresh resource', '刷新资源') : 'Refresh resource'}</button>
           </header>
           {#if path === '/bridges'}<p>Select a Bridge to review its Interfaces, or <Link href="/interfaces">review all Interfaces</Link>.</p>{/if}
           {#if path.startsWith('/bridges/') && $model.resource.value}<p class="actions"><Link href={`/switching/spanning-tree/${String($model.resource.value.id)}`}>Review STP / RSTP</Link><Link href={`/visibility/telemetry/${String($model.resource.value.id)}`}>Review Telemetry</Link><Link href={`/visibility/statistics?bridge_id=${String($model.resource.value.id)}`}>Review Bridge statistics</Link><Link href={`/visibility/fdb?bridge=${String($model.resource.value.id)}`}>Review Bridge FDB</Link><Link href={`/visibility/endpoints?bridge=${encodeURIComponent(String($model.resource.value.id))}`}>Review Bridge endpoints</Link></p>{/if}
-          <LoadNotice load={$model.resource} />
+          <LoadNotice load={$model.resource} locale={jobDetail ? locale : 'en-US'} />
           {#if $model.resource.value}
             {@const resource = $model.resource.value}
             {#if Array.isArray(resource.items)}
@@ -859,7 +890,7 @@
                 <dl>
                   {#each Object.entries(resource).filter(([key, value]) => (expert || !['fields', 'config_revision', 'instance_generation', 'source'].includes(key)) && (typeof value !== 'object' || value === null)) as [key, value]}<dt
                     >
-                      {key.replaceAll('_', ' ')}
+                      {resourceFieldName(key)}
                     </dt>
                     <dd class:mono={key.endsWith('id')}>{text(value)}</dd>{/each}
                 </dl>
@@ -867,7 +898,7 @@
                 {#each ['resource_ref', 'job_ref', 'port_ref'] as key}{#if resource[key] && refPath(resource[key] as ResourceRef)}<p
                     >
                       <Link href={refPath(resource[key] as ResourceRef)!}
-                        >Open {key.replaceAll('_', ' ')}</Link
+                        >{jobDetail ? t(`Open ${key.replaceAll('_', ' ')}`, `打开${resourceFieldName(key)}`) : `Open ${key.replaceAll('_', ' ')}`}</Link
                       >
                     </p>{/if}{/each}
                 {#each ['port_refs', 'interface_refs', 'object_refs'] as key}{#if Array.isArray(resource[key])}{#each resource[key] as ref}{#if refPath(ref)}<p
@@ -876,22 +907,42 @@
                         </p>{/if}{/each}{/if}{/each}
                 {#if typeof resource.transaction_id === 'string'}<p>
                     <Link href={`/changes/transactions/${resource.transaction_id}`}
-                      >Transaction</Link
+                      >{jobDetail ? t('Transaction', '事务') : 'Transaction'}</Link
                     >
                   </p>{/if}
                 {#if path.startsWith('/operations/jobs/') && resource.operation === supportBundleOperation &&
                     resource.owner_id === $model.session?.principal_id && $model.sessionReady &&
                     has($model.session, 'support_bundle.create') && typeof resource.id === 'string'}
                   {@const bundle = supportBundleResultRoute(resource.id)}
-                  {#if bundle}<p><Link href={bundle}>Review Support Bundle</Link></p>{/if}
+                  {#if bundle}<p><Link href={bundle}>{t('Review Support Bundle', '审阅支持包')}</Link></p>{/if}
                 {/if}
                 {#if expert}<details>
-                    <summary>Authorized native resource</summary>
+                    <summary>{jobDetail ? t('Authorized native resource', '已授权的原生资源') : 'Authorized native resource'}</summary>
                     <pre>{JSON.stringify(resource, null, 2)}</pre>
                   </details>{/if}
               </section>
+              {#if jobDetail && resource.operation === 'preflightOVSLifecycle' && resource.lifecycle_preflight &&
+                resource.owner_id === $model.session?.principal_id && $model.sessionReady &&
+                canReadOVSLifecycle($model.session) && has($model.session, 'ovs.lifecycle.manage')}
+                {@const assessment = resource.lifecycle_preflight as OVSLifecyclePreflightEvidence}
+                {@const state = Object.hasOwn(lifecyclePreflightLabels, assessment.state) ? lifecyclePreflightLabels[assessment.state] : undefined}
+                {@const reason = lifecycleReason(assessment.reason, locale)}
+                <section class="panel" aria-labelledby="saved-lifecycle-preflight">
+                  <h2 id="saved-lifecycle-preflight">{t('Recorded OVS preflight', '已记录的 OVS 预检')}</h2>
+                  <dl>
+                    <dt>{t('Assessment', '评估结果')}</dt>
+                    <dd><Status value={assessment.state} text={state ? t(...state) : t('Unknown', '未知')} /></dd>
+                    {#if assessment.observed_at}
+                      <dt>{t('Observed at', '观测时间')}</dt>
+                      <dd><time datetime={assessment.observed_at}>{formatTime(locale, assessment.observed_at) ?? assessment.observed_at}</time></dd>
+                    {/if}
+                  </dl>
+                  {#if reason}<p>{reason}</p>{/if}
+                  <Link href={ovsLifecycleRoute}>{t('Review current lifecycle evidence', '审阅当前生命周期证据')}</Link>
+                </section>
+              {/if}
               {#if $model.sessionReady && path.startsWith('/operations/jobs/') && canObserveDiagnostics($model.session) && isLinkLACPJob(resource, $model.session)}
-                <LinkLACPResult state={resource.state} load={$model.linkLACPResult} {expert} />
+                <LinkLACPResult state={resource.state} load={$model.linkLACPResult} {expert} {locale} />
               {/if}
               {#if $model.sessionReady && path.startsWith('/operations/jobs/') && canSampleInterfaceCounters($model.session) && interfaceCounterJobPortID(resource, $model.session)}
                 {@const jobID = String(resource.id)}
@@ -902,7 +953,7 @@
               {/if}
               {#if $model.sessionReady && path.startsWith('/operations/jobs/') && capturePermission($model.session) &&
                   isCaptureJob(resource, $model.session) && typeof resource.id === 'string'}
-                <CaptureResult id={resource.id} model={$model} {expert} job={resource} />
+                <CaptureResult id={resource.id} model={$model} {expert} {locale} job={resource} />
               {/if}
             {/if}
           {/if}
@@ -945,21 +996,21 @@
           </div>
         {:else if path === ovsLifecycleRoute}
           {#await import('./OVSLifecycle.svelte')}
-            <p class="notice" role="status">Loading OVS Lifecycle…</p>
+            <p class="notice" role="status">{t('Loading OVS Lifecycle…', '正在加载 OVS 生命周期…')}</p>
           {:then { default: OVSLifecycle }}
-            <OVSLifecycle load={$model.ovsLifecycle} {expert} refresh={() => controller.refresh()} />
+            <OVSLifecycle load={$model.ovsLifecycle} {expert} {locale} refresh={() => controller.refresh()} />
           {:catch}
-            <p class="notice warning" role="alert">The OVS Lifecycle page could not load.</p>
+            <p class="notice warning" role="alert">{t('The OVS Lifecycle page could not load.', '无法加载 OVS 生命周期页面。')}</p>
           {/await}
         {:else if path === backupRestoreRoute}
           <BackupRestore model={$model} {locale} {tick} />
         {:else if path === vlanTransferRoute}
           {#await import('./VlanTransfer.svelte')}
-            <p class="notice" role="status">Loading configuration transfer…</p>
+            <p class="notice" role="status">{t('Loading configuration transfer…', '正在载入配置导入导出…')}</p>
           {:then { default: VlanTransfer }}
-            <VlanTransfer model={$model} {expert} />
+            <VlanTransfer model={$model} {desktop} {expert} {locale} />
           {:catch}
-            <p class="notice warning" role="alert">The transfer page could not load. Reload the page to try again.</p>
+            <p class="notice warning" role="alert">{t('The transfer page could not load. Reload the page to try again.', '配置导入导出页面未能载入。请刷新页面后重试。')}</p>
           {/await}
         {:else if path === settingsRoute}
           <SystemSettings value={preferences} update={updatePreferences} saved={preferencesSaved} />
@@ -975,29 +1026,9 @@
             permitted={has($model.session, aaaCapability)} {locale} {expert} />
         {:else if access}
           <AccessDirectory model={$model} {locale} {expert} />
-        {:else if path === '/administration'}
-          <header class="page-heading">
-            <div>
-              <p class="eyebrow">{t('Administration / Account', '系统管理 / 账号')}</p>
-              <h1>{t('Account & access', '账号与访问')}</h1>
-              <p>{t('Current session claims come from the management service.', '当前会话权限来自管理服务。')}</p>
-            </div>
-            {#if $model.sessionReady && canUseVlanTransfer($model.session)}<Link href={vlanTransferRoute}>Configuration Transfer</Link>{/if}
-          </header>
-          <section class="panel">
-            <h2>{$model.session.display_name}</h2>
-            <dl>
-              <dt>{t('Session expires', '会话过期时间')}</dt>
-              <dd>{formatTime(locale, $model.session.expires_at) ?? t('Unknown', '未知')}</dd>
-              {#if expert}<dt>{t('Principal', '主体标识')}</dt><dd class="mono">{$model.session.principal_id}</dd>{/if}
-              <dt>{t('Depth', '详情级别')}</dt>
-              <dd>{expert ? t('Expert', '专家') : t('Standard', '标准')}</dd>
-            </dl>
-            <h3>{t('Effective capabilities', '有效权限')}</h3>
-            <ul class="capabilities">
-              {#each $model.session.effective_capabilities as cap}<li>{cap}</li>{/each}
-            </ul>
-          </section>
+        {:else if path === accountRoute}
+          <AccountSession session={$model.session} ready={$model.sessionReady} {expert} {locale}
+            busy={$model.busy} signOut={() => controller.logout()} />
         {:else if path === '/visibility'}
           <header class="page-heading">
             <div>

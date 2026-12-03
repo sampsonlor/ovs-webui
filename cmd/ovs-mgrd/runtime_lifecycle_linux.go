@@ -96,6 +96,9 @@ func (o lifecycleObservationOptions) connect(ctx context.Context, native *runtim
 		return result
 	}
 	view := lifecycle.NewPreflightObserver(nil, native, observed, recovery)
+	if o.packageRoot != "" {
+		view.WithInstalledPackageObserver(lifecycleartifacts.NewNobleInstalledPackageObserver())
+	}
 	if o.review != "" {
 		view.WithReviewedTransition(o.loadReview)
 	}

@@ -3467,7 +3467,7 @@
         ],
         "x-capability": "job.read",
         "x-service-issue": 37,
-        "x-service-state": "service-pending",
+        "x-service-state": "implemented",
         "x-resource-kind": "job"
       }
     },
@@ -3715,7 +3715,7 @@
         ],
         "x-capability": "event.read",
         "x-service-issue": 37,
-        "x-service-state": "service-pending",
+        "x-service-state": "implemented",
         "x-resource-kind": "event"
       }
     },
@@ -3963,7 +3963,7 @@
         ],
         "x-capability": "audit.read",
         "x-service-issue": 37,
-        "x-service-state": "service-pending",
+        "x-service-state": "implemented",
         "x-resource-kind": "audit"
       }
     },
@@ -5064,7 +5064,7 @@
         "summary": "readEvent",
         "x-capability": "event.read",
         "x-service-issue": 37,
-        "x-service-state": "service-pending",
+        "x-service-state": "implemented",
         "x-resource-kind": "event",
         "parameters": [
           {
@@ -5488,7 +5488,7 @@
         "summary": "readAudit",
         "x-capability": "audit.read",
         "x-service-issue": 37,
-        "x-service-state": "service-pending",
+        "x-service-state": "implemented",
         "x-resource-kind": "audit",
         "parameters": [
           {
@@ -16861,7 +16861,7 @@
         "summary": "listJobs",
         "x-capability": "job.read",
         "x-service-issue": 37,
-        "x-service-state": "service-pending",
+        "x-service-state": "implemented",
         "x-resource-kind": "job",
         "parameters": [
           {
@@ -22180,6 +22180,417 @@
         }
       }
     },
+    "/ports/{port_id}/user-label": {
+      "get": {
+        "operationId": "readUserPortLabel",
+        "summary": "readUserPortLabel",
+        "x-capability": "workspace.read",
+        "x-service-issue": 54,
+        "x-service-state": "implemented",
+        "x-resource-kind": "port",
+        "parameters": [
+          {
+            "name": "port_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authoritative representation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserPortLabel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Read the current principal’s private label for a fresh confirmed Port identity. Empty text means no label. Changes are scoped to Web metadata."
+      },
+      "patch": {
+        "operationId": "saveUserPortLabel",
+        "summary": "saveUserPortLabel",
+        "x-capability": "workspace.write",
+        "x-service-issue": 54,
+        "x-service-state": "implemented",
+        "x-resource-kind": "port",
+        "parameters": [
+          {
+            "name": "port_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/RequestId"
+            }
+          },
+          {
+            "name": "X-OVS-Request-Epoch",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          },
+          {
+            "name": "X-OVS-CSRF-Token",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 132
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authoritative representation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserPortLabel"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "x-request-domain": "workspace",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserPortLabelCommand"
+              }
+            }
+          }
+        },
+        "description": "Replace or clear the current principal’s private label for the reviewed Port and instance generation. Empty text clears the label. Requires the current strong ETag and workspace receipt identity."
+      }
+    },
     "/inventory/spanning-tree": {
       "get": {
         "operationId": "listSpanningTreeObservations",
@@ -23259,7 +23670,7 @@
             }
           }
         },
-        "description": "Authenticated, read-only Manager authority for the active Local-only chain and whether a protected Local administrator record exists. The Resource representation includes the LocalAAAStatus projection. TACACS+ and chain testing remain unavailable. Local sign-in is selected explicitly. This read omits credentials and server endpoints."
+        "description": "Authenticated, read-only Manager authority for the active Local-only chain and whether a protected Local administrator record exists. The Resource representation includes the LocalAAAStatus projection, with optional retained sign-in evidence for the current protected Local administrator session. TACACS+ and chain testing remain unavailable. Local sign-in is selected explicitly. This read omits credentials and server endpoints."
       },
       "patch": {
         "operationId": "configureAAA",
@@ -29289,7 +29700,7 @@
         "summary": "preflightOVSLifecycle",
         "x-capability": "lifecycle.manage",
         "x-service-issue": 49,
-        "x-service-state": "service-pending",
+        "x-service-state": "implemented",
         "x-resource-kind": "",
         "parameters": [
           {
@@ -29491,7 +29902,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Records one bounded read-only assessment of the deployment-approved OVS transition in a completed Manager Job. Requires elevation, lifecycle.manage, state.read and inventory.read. The current authorized owner can retrieve the original lifecycle_preflight assessment through Job detail."
       }
     },
     "/ovs-lifecycle/commands": {
@@ -33481,6 +33893,17 @@
           },
           "server_time": {
             "$ref": "#/components/schemas/DateTime"
+          },
+          "assigned_role_names": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "minItems": 0,
+            "maxItems": 64,
+            "description": "Names of roles currently assigned to the authenticated browser account, if reported by the session read. Effective capabilities remain subject to the session grant ceiling."
           }
         },
         "required": [
@@ -34093,7 +34516,8 @@
             "x-known-values": [
               "not-started",
               "unknown",
-              "linked-resource"
+              "linked-resource",
+              "historical-resource"
             ]
           },
           "resource_ref": {
@@ -34602,6 +35026,9 @@
           },
           "health_change": {
             "$ref": "#/components/schemas/HealthChange"
+          },
+          "lifecycle_preflight": {
+            "$ref": "#/components/schemas/OVSLifecyclePreflightEvidence"
           },
           "valid_for_ms": {
             "type": "integer",
@@ -41216,6 +41643,53 @@
         ],
         "additionalProperties": false
       },
+      "UserPortLabel": {
+        "type": "object",
+        "properties": {
+          "port_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "instance_generation": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "revision": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "required": [
+          "port_id",
+          "instance_generation",
+          "label",
+          "revision"
+        ],
+        "additionalProperties": false
+      },
+      "UserPortLabelCommand": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "$ref": "#/components/schemas/RequestId"
+          },
+          "expected_generation": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 48
+          }
+        },
+        "required": [
+          "request_id",
+          "expected_generation",
+          "label"
+        ],
+        "additionalProperties": false
+      },
       "UserCreateCommand": {
         "type": "object",
         "properties": {
@@ -41609,6 +42083,10 @@
             "enum": [
               "not-supported"
             ]
+          },
+          "local_admin_sign_in_at": {
+            "$ref": "#/components/schemas/DateTime",
+            "description": "Present only when retained Manager evidence attests the current valid session was signed in as a protected Local administrator. The timestamp is the issuance time of that grant."
           }
         },
         "required": [
@@ -44433,7 +44911,8 @@
               "management-backup-pair",
               "package-recovery",
               "native-configuration-recovery",
-              "management-path-recovery"
+              "management-path-recovery",
+              "installed-package-state"
             ]
           },
           "state": {
@@ -44496,7 +44975,7 @@
               "$ref": "#/components/schemas/OVSLifecyclePreflightCheck"
             },
             "minItems": 0,
-            "maxItems": 10
+            "maxItems": 11
           },
           "rollback": {
             "$ref": "#/components/schemas/OVSLifecycleRollbackEvidence"

@@ -6,6 +6,7 @@ import type {
   Session,
   Token,
   User,
+  UserPortLabel,
 } from '../../clients/typescript/public-v1.generated';
 import {
   receiptMatches,
@@ -21,6 +22,8 @@ import {
 import { supportBundlePath } from './support-bundles.ts';
 import { capturePath, jobCancellationID } from './packet-capture.ts';
 import { checkpointRestorePath, isManagementID } from './checkpoints.ts';
+import { canReadUserPortLabel, checkedUserPortLabel, userPortLabelID, userPortLabelPath, validUserPortLabel } from './port-label.ts';
+import { has } from './policy.ts';
 import { vlanImportPath } from './vlan-transfer.ts';
 import {
   canRevokeToken,
@@ -131,6 +134,7 @@ export class API {
       !/^[0-9a-f-]{36}$/.test(p.request_epoch) ||
       !['workspace', 'management'].includes(p.request_domain) ||
       ((p.path === tokenIssuePath || tokenRevocationID(p.path)) && p.request_domain !== 'management') ||
+      (userPortLabelID(p.path) !== null && p.request_domain !== 'workspace') ||
       ((isUserCommand(p.path) || isTLSCommand(p.path)) && p.request_domain !== 'management') ||
       ((roleCommandPath(p.path) || jobCancellationID(p.path)) && p.request_domain !== 'management') ||
       (p.path === checkpointRestorePath &&
@@ -184,6 +188,7 @@ export class API {
     review?: CandidateReview,
   ): Promise<T> {
     return this.withRequestLock(() => {
+      if (userPortLabelID(path)) throw new Error('PORT_LABEL_REVIEW_CHANGED');
       if (roleCommandPath(path)) throw new Error('ROLE_REVIEW_CHANGED');
       if (isUserCommand(path)) throw new Error('USER_REVIEW_CHANGED');
       if (isTLSCommand(path)) throw new Error('TLS_REVIEW_CHANGED');
@@ -192,6 +197,16 @@ export class API {
           !isManagementID(revision) || !review.stillCurrent())
         throw new Error('CHECKPOINT_REVIEW_CHANGED');
       return this.dispatch<T>(path, method, domain, body, revision, review.id);
+    });
+  }
+  saveUserPortLabel(view: UserPortLabel, label: string, stillCurrent: () => boolean): Promise<UserPortLabel> {
+    return this.withRequestLock(() => {
+      if (!stillCurrent() || !canReadUserPortLabel(this.session) || !has(this.session, 'workspace.write') ||
+          !checkedUserPortLabel(view, view.port_id, view.instance_generation) || !validUserPortLabel(label))
+        throw new Error('PORT_LABEL_REVIEW_CHANGED');
+      return this.dispatch<UserPortLabel>(userPortLabelPath(view.port_id), 'PATCH', 'workspace', {
+        label, expected_generation: view.instance_generation,
+      }, view.revision);
     });
   }
   private async withRequestLock<T>(run: () => Promise<T>): Promise<T> {
@@ -409,6 +424,14 @@ export class API {
       return { id: issued.id, secret: current ? issued.secret : null } as T;
     }
     const data = result as Record<string, unknown> | undefined;
+    const labelPort = userPortLabelID(path);
+    if (labelPort) {
+      const submitted = body as { label: string; expected_generation: string };
+      const parsed = checkedUserPortLabel(result, labelPort, submitted.expected_generation);
+      if (!parsed || parsed.label !== submitted.label) throw new Error('COMMAND_RESPONSE_IDENTITY_MISMATCH');
+      this.forget(pending);
+      return result;
+    }
     const uuid = (value: unknown) =>
       typeof value === 'string' && /^[0-9a-f-]{14}4[0-9a-f-]{21}$/.test(value);
     const submittedInterface = (body as { interface_id?: unknown })
@@ -485,6 +508,12 @@ export class API {
     );
     if (!receiptMatches(receipt, pending))
       throw new Error('RECEIPT_IDENTITY_MISMATCH');
+    if (userPortLabelID(pending.path) && receipt.command_effect === 'historical-resource') {
+      if (receipt.state !== 'completed' || receipt.resource_ref !== null || receipt.job_ref !== null ||
+          !isManagementID(receipt.correlation_id)) throw new Error('RECEIPT_RESOURCE_MISMATCH');
+      this.forget(pending);
+      return receipt;
+    }
     if (pending.path === tokenIssuePath) {
       if (!tokenIssueReceiptID(receipt, pending)) throw new Error('RECEIPT_RESOURCE_MISMATCH');
       this.forget(pending);
@@ -551,6 +580,8 @@ export class API {
     if (path === supportBundlePath)
       return this.referenceMatches('artifact', value);
     if (path === capturePath) return this.referenceMatches('interface', value);
+    const labelPort = userPortLabelID(path);
+    if (labelPort) return this.referenceMatches('port', value) && (value as { id: string }).id === labelPort;
     const token = tokenRevocationID(path);
     if (token) return this.referenceMatches('token', value) && (value as { id: string }).id === token;
     if (isTLSCommand(path)) {

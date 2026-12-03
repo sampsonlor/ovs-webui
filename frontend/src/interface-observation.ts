@@ -2,6 +2,7 @@ import type {
   Interface,
   InventoryField,
 } from '../../clients/typescript/public-v1.generated';
+import { label, type Locale } from './preferences.ts';
 
 export const interfaceFields = [
   ['type', 'Native type'],
@@ -25,30 +26,31 @@ export function field(
 export function availability(resource: Interface, name: string): string {
   return field(resource, name)?.availability ?? 'unavailable';
 }
-export function observation(resource: Interface, name: string): string {
+export function observation(resource: Interface, name: string, locale: Locale = 'en-US'): string {
+  const t = (en: string, zh: string) => label(locale, en, zh);
   const value = field(resource, name);
-  if (!value) return 'Unavailable';
-  if (value.availability === 'withheld') return 'Withheld';
-  if (value.availability !== 'known') return 'Unknown';
+  if (!value) return t('Unavailable', '不可用');
+  if (value.availability === 'withheld') return t('Withheld', '已隐藏');
+  if (value.availability !== 'known') return t('Unknown', '未知');
   const native = Array.isArray(value.value) ? value.value : [value.value];
   if (native.length === 0 || native[0] === null || native[0] === undefined) {
     return (
       (
         {
-          mtu_request: 'Not requested (native default)',
-          ofport: 'Not assigned',
-          error: 'No provider error reported',
+          mtu_request: t('Not requested (native default)', '未请求（原生默认值）'),
+          ofport: t('Not assigned', '未分配'),
+          error: t('No provider error reported', '提供程序未报告错误'),
         } as Record<string, string>
-      )[name] ?? 'Not reported'
+      )[name] ?? t('Not reported', '未报告')
     );
   }
-  if (native.length !== 1) return 'Unknown native shape';
-  if (name === 'type' && native[0] === '') return 'system (native default)';
+  if (native.length !== 1) return t('Unknown native shape', '原生数据格式未知');
+  if (name === 'type' && native[0] === '') return t('system (native default)', 'system（原生默认值）');
   if (name === 'ofport' && String(native[0]) === '-1')
-    return '-1 · allocation failed';
-  if (name === 'error') return 'Provider reported an error';
+    return t('-1 · allocation failed', '-1 · 分配失败');
+  if (name === 'error') return t('Provider reported an error', '提供程序报告错误');
   if (!['string', 'number', 'boolean'].includes(typeof native[0]))
-    return 'Unknown native shape';
+    return t('Unknown native shape', '原生数据格式未知');
   return String(native[0]);
 }
 export function deviceObservation(resource: Interface, key: string): string {

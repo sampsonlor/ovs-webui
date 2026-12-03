@@ -35,6 +35,11 @@ await test('transport coverage remains complete and switching writes use Candida
   if (op['x-request-domain']) assert.ok(op.parameters.some(p=>p.name==='Idempotency-Key'&&p.required),path);
  }
 });
+await test('the public contract advertises native evidence list and detail reads', () => {
+ for (const path of ['/jobs', '/jobs/{job_id}', '/events', '/events/{event_id}', '/audit', '/audit/{audit_id}']) {
+  assert.equal(contract.paths[path].get['x-service-state'], 'implemented', path);
+ }
+});
 await test('recovery queries preserve the original identity and never submit another command', () => {
  const identity={request_id:'request',request_domain:'management',request_epoch:'epoch'};
  assert.equal(receiptURL(identity),'/api/v1/requests/request?domain=management&epoch=epoch');

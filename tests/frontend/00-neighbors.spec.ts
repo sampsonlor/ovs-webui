@@ -524,4 +524,10 @@ test('Neighbors require both inventory and state authority in Standard and Exper
       await page.getByRole('button', { name: mode, exact: true }).click();
   }
   await capture(page, 'withheld');
+  await page.goto(fixture.origin + '/admin/settings');
+  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.goto(href);
+  await expect(page.getByRole('heading', { name: '邻居表', exact: true })).toBeVisible();
+  await expect(page.getByText('权限不足', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Linux ARP 和 NDP 邻居', exact: true })).toHaveCount(0);
 });

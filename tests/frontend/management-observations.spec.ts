@@ -167,6 +167,42 @@ test('Management pages render live readiness and read-only capability evidence',
       .getByRole('main')
       .getByRole('button', { name: /restart|enable|apply|confirm/i }),
   ).toHaveCount(0);
+
+  await page.goto(fixture.origin + '/admin/settings');
+  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.goto(fixture.origin + capabilities);
+  const localizedRegistry = page.getByRole('region', { name: '能力注册表', exact: true });
+  const localizedOpenFlow = localizedRegistry.getByRole('row', { name: /OpenFlow 观测/ });
+  await expect(localizedOpenFlow.getByText('不可用', { exact: true })).toBeVisible();
+  await expect(localizedOpenFlow.getByText('OpenFlow 观测不可用。', { exact: true })).toBeVisible();
+  await expect(localizedRegistry.getByRole('link', { name: 'DPDK 观测', exact: true })).toBeVisible();
+  await expect(localizedRegistry.getByRole('link', { name: '卸载配置观测', exact: true })).toBeVisible();
+  await localizedOpenFlow.getByRole('link', { name: 'OpenFlow 观测', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'OpenFlow 观测', exact: true })).toBeVisible();
+  await expect(page.getByText('当前授权', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: '能力证据', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '标准', exact: true }).click();
+  const localizedEvidence = page.getByRole('region', { name: '能力证据', exact: true });
+  await expect(localizedEvidence.getByText('OPENFLOW_PROVIDER_UNAVAILABLE', { exact: true })).toBeVisible();
+  await expect(localizedEvidence.getByText('capability-registry', { exact: true })).toBeVisible();
+  await expect(localizedEvidence.getByText('inventory.read', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '专家', exact: true }).click();
+
+  const healthEndpoint = fixture.origin + '/api/v1/health';
+  await page.route(healthEndpoint, route => route.fulfill({ json: {
+    ...observed, state: 'degraded', configuration_ready: false,
+    source: { ...observed.source, freshness: 'stale' },
+  } }));
+  try {
+    await page.goto(fixture.origin + health);
+    const readiness = page.getByRole('region', { name: '管理服务就绪情况', exact: true });
+    await expect(readiness.getByText('已降级', { exact: true })).toBeVisible();
+    await expect(readiness.getByText('已过期', { exact: true })).toBeVisible();
+    await expect(readiness.getByText('尚未确认就绪', { exact: true }).last()).toBeVisible();
+    await expect(page.getByRole('region', { name: '管理服务控制', exact: true })).toHaveCount(0);
+  } finally {
+    await page.unroute(healthEndpoint);
+  }
   expect(writes).toEqual([]);
 });
 
@@ -197,6 +233,11 @@ test('Health access does not grant Capabilities access in Standard or Expert', a
     page.getByRole('region', { name: 'Capability registry', exact: true }),
   ).toHaveCount(0);
   await screenshot(page, 'capabilities-withheld');
+  await page.goto(fixture.origin + '/admin/settings');
+  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.goto(fixture.origin + capabilities);
+  await expect(page.getByText('权限不足', { exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: '能力注册表', exact: true })).toHaveCount(0);
 });
 
 test('Management Network reads the host-selected observation without accepting a browser selector', async ({ page }) => {

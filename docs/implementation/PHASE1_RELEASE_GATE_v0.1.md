@@ -63,8 +63,31 @@ OpenFlow 在两个架构各完成 15 项限定观察和默认关闭对照。既�
 
 ## 发布状态
 
+主线 `84257f3b86ad99e88f073bbe244292005fb06964` 的双架构 Chromium 各完成 93 项。
+Noble amd64 的静态和托管 TLS 独立恢复演练分别归档。复核包含手册原文、恢复步骤、重新引导、
+托管证书指纹和密钥权限、旧凭据失效、新 Local 管理员以及保留的 OVSDB 和真实转发。
+[主线 CI](https://github.com/sampsonlor/ovs-webui/actions/runs/46871863997) ·
+[静态归档](https://github.com/sampsonlor/ovs-webui/actions/runs/46871863829/artifacts/15601342924) ·
+[托管归档](https://github.com/sampsonlor/ovs-webui/actions/runs/46871863829/artifacts/15604111486) ·
+[阶段标签](https://github.com/sampsonlor/ovs-webui/tree/phase1-operator-views-and-managed-restore-v0.1)
+
+PR #149 的 `927aed6ae155ecb6ca9197f2a9437ec4561d8a70` 在一次性 Noble 来宾中完成 amd64 和
+arm64 的签名 OVS 三包升级、三包回退、重启、封存旧库原字节和转发复验。私有 ext4 演练独立验证
+竞争写入及路径替换拒绝。软件包执行器、管理路径独占写入权与生产环境中的中断恢复仍由 #49 跟踪。
+[双架构 Noble 原始归档](https://github.com/sampsonlor/ovs-webui/actions/runs/46877669434#artifacts)
+
+PR #149 的 `0f787a6fce674077ea6a81293f2d0bbe51bbb779` 在隔离环境验证了下列能力。
+
+- OpenFlow 双架构各完成 12 项条件写入原型用例和 2 项默认禁用对照。产品仍为 Observe，
+  正式管理权、持久事务和重启恢复入口由 #53 跟踪。
+  [原始归档](https://github.com/sampsonlor/ovs-webui/actions/runs/46887100023#artifacts)
+- TACACS+ 双架构各完成 14 项 TLS 1.3、PAP 和信任边界用例。客户端证书撤销通过原生文件标记
+  验证。签名客户端撤销、Manager 凭据托管和 AAA 策略试切由 #27 跟踪。
+  [原始归档](https://github.com/sampsonlor/ovs-webui/actions/runs/46886928097#artifacts)
+
 Core Gate 覆盖声明的 userspace 和内核环境。DPDK、实际 NIC offload、硬件队列及 NUMA 性能按 L4 独立记录。
-记录所用 NIC、驱动、固件、拓扑及测试证据后，才能将对应能力纳入支持矩阵。
+当前保留 Observe，缺少直接硬件证据的字段按 Unknown 或 Unavailable 显示。记录所用 NIC、驱动、固件、
+拓扑及测试证据后，再审阅对应能力是否进入支持矩阵。
 
 在 [#51](https://github.com/sampsonlor/ovs-webui/issues/51) 汇总上游 #42–#50、关联主单 #20–#28，
 以及 #52–#55 的处置。当前 #49 的生产写入与恢复尚待验收。#53 需完成条件处置，缺少权威证明时保留 Observe。

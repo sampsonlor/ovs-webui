@@ -169,14 +169,11 @@ func provision(dir string) error {
 	if err != nil {
 		return err
 	}
-	markerPath, err := revocationMarkerPath(marked.cert, clientCA.cert)
+	current, err := createList(serverCA, nil, now)
 	if err != nil {
 		return err
 	}
-	if err := writeSecret(dir, "fixture-marker-path", []byte(markerPath)); err != nil {
-		return err
-	}
-	current, err := createList(serverCA, nil, now)
+	clientLists, err := fixtureClientLists(clientCA, rogueCA, marked.cert.SerialNumber, now)
 	if err != nil {
 		return err
 	}
@@ -197,7 +194,13 @@ func provision(dir string) error {
 	}
 	pins := map[string][32]byte{}
 	for name, data := range map[string][]byte{"server-ca.der": serverCA.der, "rogue-ca.der": rogueCA.der,
-		"current.crl": current, "revoked.crl": revoked} {
+		"current.crl": current, "revoked.crl": revoked, "client-ca.der": clientCA.der, "marked-client.der": marked.der} {
+		if err := writeSecret(dir, name, data); err != nil {
+			return err
+		}
+		pins[name] = sha256.Sum256(data)
+	}
+	for name, data := range clientLists {
 		if err := writeSecret(dir, name, data); err != nil {
 			return err
 		}
@@ -231,14 +234,22 @@ func readSmall(dir, name string) ([]byte, error) {
 	return os.ReadFile(path)
 }
 
-func trustFor(dir, anchorName, crlName, expectedName string) (trustSnapshot, *x509.CertPool, error) {
-	var trust trustSnapshot
+func fixturePins(dir string) (map[string][sha256.Size]byte, error) {
 	pinData, err := readSmall(dir, "fixture-pins.json")
 	if err != nil {
-		return trust, nil, err
+		return nil, err
 	}
-	var pins map[string][32]byte
+	var pins map[string][sha256.Size]byte
 	if err = json.Unmarshal(pinData, &pins); err != nil {
+		return nil, err
+	}
+	return pins, nil
+}
+
+func trustFor(dir, anchorName, crlName, expectedName string) (trustSnapshot, *x509.CertPool, error) {
+	var trust trustSnapshot
+	pins, err := fixturePins(dir)
+	if err != nil {
 		return trust, nil, err
 	}
 	anchor, err := readSmall(dir, anchorName)
@@ -290,6 +301,7 @@ func selectCase(name string) (labCase, bool) {
 		c.client = "marked-client"
 	case "marker-revoked-client":
 		c.client, c.noCredentials = "marked-client", true
+	case "unlisted-client-after-signed-crl":
 	case "refused":
 		c.target, c.noCredentials = closedAddr, true
 	case "timed-out":
@@ -473,6 +485,10 @@ func main() {
 			fmt.Fprintln(os.Stderr, "TACACS_LAB_PROVISION_FAILED")
 			os.Exit(1)
 		}
+		return
+	}
+	if input, ok := revocationInputs[os.Args[2]]; ok {
+		fmt.Println(importFixtureClientCRL(dir, input, time.Now()))
 		return
 	}
 	c, ok := selectCase(os.Args[2])

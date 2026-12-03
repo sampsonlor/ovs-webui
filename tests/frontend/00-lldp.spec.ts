@@ -262,7 +262,13 @@ test('Passive LLDP reads real scoped ingress and refreshes and expires advertise
   await expect(chassis).toBeVisible();
   await expect(table(page)).toContainText(system);
   await expect(table(page)).toContainText('90 s');
-  await expect(table(page)).toContainText(refreshed.lldp.last_seen_at);
+  const lastSeen = table(page).locator('time');
+  await expect(lastSeen).toHaveAttribute('datetime', refreshed.lldp.last_seen_at);
+  const displayedTime = await page.evaluate((value) => new Intl.DateTimeFormat('en-US', {
+    year: 'numeric', month: 'short', day: 'numeric',
+    hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
+  }).format(new Date(value)), refreshed.lldp.last_seen_at);
+  await expect(lastSeen).toHaveText(displayedTime);
   await capture(page, 'standard');
   const pending = page.waitForEvent('download');
   await page
@@ -273,6 +279,7 @@ test('Passive LLDP reads real scoped ingress and refreshes and expires advertise
   const exported: { page: LldpNeighborPage; query: Record<string, string> } =
     JSON.parse(readFileSync(downloaded, 'utf8'));
   expect(exported.page.items.map((row) => row.id)).toEqual([first.id]);
+  expect(exported.page.items[0].lldp?.last_seen_at).toBe(refreshed.lldp.last_seen_at);
   expect(exported.query).toMatchObject({
     interface_id: capturePort.id,
     limit: '1',

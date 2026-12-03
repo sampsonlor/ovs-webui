@@ -36,6 +36,7 @@ CASE_RESULTS = {
     "wrong-client-ca": "transport-denied",
     "marker-client-control": "pap-pass",
     "marker-revoked-client": "transport-denied",
+    "unlisted-client-after-signed-crl": "pap-pass",
     "refused": "connection-refused",
     "timed-out": "timeout",
     "tls12-denied": "transport-denied",
@@ -44,6 +45,14 @@ CASE_RESULTS = {
 }
 CASE_OUTCOMES = frozenset(CASE_RESULTS.values()) | {
     "local-error", "pap-provider-error", "protocol-denied", "reply-unavailable", "request-denied", "unexpected-handshake",
+}
+CLIENT_CRL_RESULTS = {
+    "client-crl-clear": "no-revocation",
+    "client-crl-missing": "withheld",
+    "client-crl-stale": "withheld",
+    "client-crl-foreign": "withheld",
+    "client-crl-tampered": "withheld",
+    "client-crl-revoked": "published",
 }
 HERE = Path(__file__).resolve().parent
 HOST_NETNS = Path("/proc/self/ns/net")
@@ -141,7 +150,7 @@ def build(work, archive):
     (runtime_lib / library.name).write_bytes(small_file(library, 16 << 20))
     cdir = work / "client-source"
     cdir.mkdir(mode=0o700)
-    for name in ("client.go", "client_test.go"):
+    for name in ("client.go", "client_revocation.go", "client_test.go"):
         (cdir / name).write_bytes(small_file(HERE / "testdata" / name, 64 << 10))
     (cdir / "go.mod").write_text("module tacacsnativelab\n\ngo 1.27.4\n", encoding="ascii")
     for name in PROTOTYPES:
@@ -211,15 +220,24 @@ def assert_namespace(outer):
     require(interfaces == ["lo"] and not listener_set(), "namespace is not private or already has a listener")
 
 
-def mark_fixture_client(fixture):
-    relative = small_file(fixture / "fixture-marker-path", 48).decode("ascii")
-    require(re.fullmatch(r"[a-f0-9]{40}/0f", relative) is not None,
+def qualify_client_crl_imports(client, fixture):
+    markers = fixture / "revocation-markers"
+    results = {}
+    for name, expected in CLIENT_CRL_RESULTS.items():
+        result = run_fixture_case(client, fixture, name)
+        require(result == expected, f"unexpected signed client CRL result for {name}")
+        if expected != "published":
+            require(not any(markers.iterdir()), "withheld client CRL changed the marker directory")
+        results[name] = result
+
+    issuers = list(markers.iterdir())
+    require(len(issuers) == 1 and re.fullmatch(r"[a-f0-9]{40}", issuers[0].name) and
+            not issuers[0].is_symlink() and issuers[0].is_dir(), "invalid fixture revocation marker identity")
+    entries = list(issuers[0].iterdir())
+    require(len(entries) == 1 and entries[0].name == "0f" and
+            stat.S_ISREG(entries[0].lstat().st_mode) and entries[0].lstat().st_size == 0,
             "invalid fixture revocation marker identity")
-    issuer, serial = relative.split("/")
-    issuer_dir = fixture / "revocation-markers" / issuer
-    issuer_dir.mkdir(mode=0o700)
-    fd = os.open(issuer_dir / serial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    os.close(fd)
+    return results
 
 
 def validate_fixture_config(daemon, config):
@@ -259,11 +277,12 @@ def dispatch_fixture(daemon, client, work, outer):
                 require(server.poll() is None and time.monotonic() < deadline, "exact TLS loopback listener did not become ready")
                 time.sleep(0.05)
             results = {}
+            client_crl_import = {}
             for name, expected in CASE_RESULTS.items():
                 if name == "marker-revoked-client":
                     require(results.get("marker-client-control") == "pap-pass",
                             "fixture marker control did not authenticate")
-                    mark_fixture_client(fixture)
+                    client_crl_import = qualify_client_crl_imports(client, fixture)
                 if name == "timed-out":
                     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as stall:
                         stall.bind(("127.0.0.1", 1301))
@@ -299,7 +318,7 @@ def dispatch_fixture(daemon, client, work, outer):
                 except subprocess.TimeoutExpired:
                     server.kill()
                     server.wait(timeout=3)
-    return results
+    return {"cases": results, "signed_client_crl_import": client_crl_import}
 
 
 def run_fixture_case(client, directory, name):
@@ -327,14 +346,15 @@ exec /usr/bin/setpriv --reuid "$2" --regid "$3" --clear-groups --no-new-privs \
                 __file__, str(daemon), str(client), str(work)]
         result = subprocess.run(args, timeout=120, stdin=subprocess.DEVNULL, capture_output=True)
         require(result.returncode == 0, approved_worker_failure(result.stderr))
-        cases = json.loads(result.stdout)
-        require(cases == CASE_RESULTS, "private worker evidence differs")
+        evidence = json.loads(result.stdout)
+        require(evidence == {"cases": CASE_RESULTS, "signed_client_crl_import": CLIENT_CRL_RESULTS},
+                "private worker evidence differs")
         return {"source_commit": SOURCE_COMMIT, "source_sha256": SOURCE_SHA256,
                 "daemon_sha256": digest(small_file(daemon, 32 << 20)),
                 "mavis_sha256": digest(small_file(work / "runtime-lib" / "libmavis.so", 16 << 20)),
                 "prototype_sha256": {name: info[1] for name, info in PROTOTYPES.items()}, "arch": platform.machine(),
-                "tls": "1.3", "address_boundary": "private-loopback", "cases": cases,
-                "server_side_client_crl": "signed-client-revocation-not-qualified"}
+                "tls": "1.3", "address_boundary": "private-loopback", **evidence,
+                "server_side_client_crl": "native-marker-only"}
 
 
 def approved_worker_failure(stderr):
@@ -344,12 +364,14 @@ def approved_worker_failure(stderr):
             "unexpected private fixture paths", "ephemeral certificate provisioning failed",
             "pinned tac_plus-ng runtime startup failed", "exact TLS loopback listener did not become ready",
             "timeout fixture did not accept exactly one connection", "unexpected extra listener on completion",
-            "invalid fixture revocation marker identity", "fixture marker control did not authenticate"}
+            "invalid fixture revocation marker identity", "fixture marker control did not authenticate",
+            "withheld client CRL changed the marker directory"}
     message = match[1].decode("ascii", errors="replace") if match else ""
     case = re.fullmatch(r"unexpected TACACS\+ result for ([a-z0-9-]+) \(observed ([a-z-]+)\)", message)
     if case and case[1] in CASE_RESULTS and case[2] in CASE_OUTCOMES | {"unrecognized"}:
         return message
-    safe.update(f"fixture client failed: {name}" for name in CASE_RESULTS)
+    safe.update(f"fixture client failed: {name}" for name in CASE_RESULTS.keys() | CLIENT_CRL_RESULTS.keys())
+    safe.update(f"unexpected signed client CRL result for {name}" for name in CLIENT_CRL_RESULTS)
     if message in safe or re.fullmatch(re.escape(CONFIG_REJECTED) +
                                        r"(?: at line [1-9][0-9]{0,2})? \(exit -?[1-9][0-9]{0,2}\)", message):
         return message

@@ -113,3 +113,48 @@ func TestFixtureMarkerUsesDirectIssuerAndExactSerial(t *testing.T) {
 		t.Fatal("marker matrix did not bind both sides to the same client or suppress PAP on rejection")
 	}
 }
+
+func TestFullSignedClientListAuthorizesOnlyExactRevocation(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	issuer, err := newIdentity(2, "Ephemeral marker signer", nil, 0, now)
+	if err != nil {
+		t.Fatal("synthetic issuer creation failed")
+	}
+	foreign, err := newIdentity(3, "Ephemeral foreign signer", nil, 0, now)
+	if err != nil {
+		t.Fatal("foreign signer creation failed")
+	}
+	client, err := newIdentity(15, "fixture-marked-client", &issuer, x509.ExtKeyUsageClientAuth, now)
+	if err != nil {
+		t.Fatal("synthetic client creation failed")
+	}
+	lists, err := fixtureClientLists(issuer, foreign, client.cert.SerialNumber, now)
+	if err != nil {
+		t.Fatal("synthetic client lists failed")
+	}
+	pin := func(der []byte) pinnedDER { return pinnedDER{der: der, digest: sha256.Sum256(der)} }
+	ca, leaf := pin(issuer.der), pin(client.der)
+	for _, input := range []string{"client-missing.crl", "client-stale.crl", "client-foreign.crl", "client-tampered.crl"} {
+		t.Run(input, func(t *testing.T) {
+			if marker, err := fixtureClientMarker(ca, leaf, pin(lists[input]), now); err == nil || marker != "" {
+				t.Fatal("unverified CRL authorized a native marker")
+			}
+		})
+	}
+	if marker, err := fixtureClientMarker(ca, leaf, pin(lists["client-clear.crl"]), now); err != nil || marker != "" {
+		t.Fatal("valid clear list did not preserve an empty marker set")
+	}
+	signed := pin(lists["client-revoked.crl"])
+	want := hex.EncodeToString(issuer.cert.SubjectKeyId) + "/0f"
+	if marker, err := fixtureClientMarker(ca, leaf, signed, now); err != nil || marker != want {
+		t.Fatal("signed list did not bind to the exact revoked client")
+	}
+	changed := pin(lists["client-revoked.crl"])
+	changed.digest[0] ^= 1
+	if marker, err := fixtureClientMarker(ca, leaf, changed, now); err == nil || marker != "" {
+		t.Fatal("signed list with a mismatched pin authorized a marker")
+	}
+	if marker, err := fixtureClientMarker(pin(foreign.der), leaf, signed, now); err == nil || marker != "" {
+		t.Fatal("signed list lost its exact trusted issuer binding")
+	}
+}

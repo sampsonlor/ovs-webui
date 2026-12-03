@@ -40,6 +40,7 @@ func jobView(j Job) map[string]any {
 	b, _ := json.Marshal(j)
 	v := map[string]any{}
 	_ = json.Unmarshal(b, &v)
+	delete(v, "lifecycle_inspection")
 	v["resource_kind"] = "job"
 	v["source"] = source(j.Updated, "Manager")
 	v["allowed_actions"] = []string{}
@@ -102,6 +103,15 @@ func Read(ctx context.Context, q Query, c authn.Claims, op string, path map[stri
 			return nil, apitypes.Fail(403, "CAPABILITY_DENIED")
 		}
 		v := jobView(j)
+		if len(path) > 0 && slices.Contains(c.Capabilities, "state.read") && slices.Contains(c.Capabilities, "inventory.read") {
+			report, err := j.lifecycleAssessment()
+			if err != nil {
+				return nil, err
+			}
+			if report != nil {
+				v["lifecycle_preflight"] = report
+			}
+		}
 		if j.Cancellable && !Terminal(j.State) && slices.Contains(c.Capabilities, "jobs.cancel") {
 			v["allowed_actions"] = []string{"cancel"}
 		} else {

@@ -42,6 +42,10 @@ type LoginResult struct {
 	Grant  string `json:"grant"`
 	Claims Claims `json:"claims"`
 }
+type SessionClaims struct {
+	Claims
+	AssignedRoleNames []string `json:"assigned_role_names"`
+}
 type Check struct {
 	Capability string         `json:"capability"`
 	Resources  []apitypes.Ref `json:"resources"`

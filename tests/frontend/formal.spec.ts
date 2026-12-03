@@ -2354,6 +2354,16 @@ test('Interface selections combine immutable Bridge, native type and OVS state b
       ),
     ).toBe(true);
     await screen(page, 'interface-selection-custom-type');
+
+    const preservedScope = page.url();
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto(fixture.origin + '/admin/settings');
+    await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+    await page.goto(preservedScope);
+    const localizedInventory = page.getByRole('region', { name: '接口清单', exact: true });
+    await expect(localizedInventory.getByRole('link', { name: 'fs-ui-12', exact: true })).toBeVisible();
+    await expect(localizedInventory.getByText(futureType, { exact: true })).toBeVisible();
+    await expect(page.getByLabel('精确原生类型', { exact: true })).toHaveValue(futureType);
     expect(mutations).toEqual([]);
   } finally {
     vsctl(
@@ -4178,7 +4188,34 @@ async function traceInterfaceEvidence(
   ).toBeVisible();
   await expect(scope).toContainText(identity);
   await expect(page.getByRole('row').nth(1).getByRole('link')).toBeVisible();
-  if (review) await screen(page, 'interface-evidence-events');
+  if (review) {
+    await screen(page, 'interface-evidence-events');
+    await page.goto(fixture.origin + '/admin/settings');
+    await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+    await page.goto(fixture.origin + `/operations/events?object_id=${identity}`);
+    await expect(page.getByRole('heading', { name: '事件', exact: true })).toBeVisible();
+    await expect(page.getByRole('region', { name: '证据对象范围' })).toContainText(identity);
+    const evidenceTable = page.getByRole('region', { name: '共享证据记录' });
+    await expect(evidenceTable.getByRole('columnheader', { name: '结果 / 原因' })).toBeVisible();
+    await evidenceTable.focus();
+    await expect(evidenceTable).toBeFocused();
+
+    await page.goto(fixture.origin + `/operations/audit/${record.id}?object_id=${identity}`);
+    await expect(page.getByRole('heading', { name: '审计记录', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: record.operation, exact: true })).toBeVisible();
+    await expect(page.getByRole('link', { name: `打开事务 · ${transaction.slice(0, 8)}`, exact: true }))
+      .toHaveAttribute('href', `/changes/transactions/${transaction}`);
+    await page.getByRole('link', { name: /^打开作业 · / }).click();
+    await expect(page.getByRole('heading', { name: '作业详情', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '刷新资源', exact: true })).toBeVisible();
+    await expect(page.getByText('原因代码', { exact: true })).toBeVisible();
+
+    await page.goto(fixture.origin + '/admin/settings');
+    await page.getByLabel('语言', { exact: true }).selectOption('en-US');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
+    await page.goto(fixture.origin + `/operations/events?object_id=${identity}`);
+  }
 }
 
 test('explicit internal Interface MTU follows responsive Candidate review, actual device proof and exact rollback', async ({

@@ -1,5 +1,5 @@
 <script lang="ts">
-  let { value, neutral = false }: { value: string | null | undefined; neutral?: boolean } = $props();
+  let { value, neutral = false, text }: { value: string | null | undefined; neutral?: boolean; text?: string } = $props();
   const green = [
     'ready',
     'fresh',
@@ -26,5 +26,5 @@
     ? 'good'
     : red.includes(value ?? '')
       ? 'bad'
-      : 'neutral'}>{value ?? 'Unknown'}</span
+      : 'neutral'}>{text ?? value ?? 'Unknown'}</span
 >

@@ -198,6 +198,9 @@ func CreateJob(ctx context.Context, tx *sql.Tx, j Job) (Job, error) {
 	if !validOutcomes(j) {
 		return Job{}, apitypes.Fail(422, "INVALID_JOB_OUTCOME")
 	}
+	if _, err := j.lifecycleAssessment(); err != nil {
+		return Job{}, err
+	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO jobs VALUES(?,?,?,?)", j.ID, nullable(j.Transaction), j.State, []byte(`{}`)); err != nil {
 		return Job{}, err
 	}

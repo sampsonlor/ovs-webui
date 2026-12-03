@@ -73,9 +73,11 @@ func (r *Repository) ReadAuth(ctx context.Context, credential string, input auth
 		var value any
 		switch op.ID {
 		case "readSession":
-			value = c // Private claims; webd adds its CSRF and workspace epoch.
+			var roles []string
+			roles, err = sessionRoleNames(ctx, tx, c.PrincipalID)
+			value = authn.SessionClaims{Claims: c, AssignedRoleNames: roles}
 		case "readAAA":
-			value, err = r.localAAAStatus(ctx, tx)
+			value, err = r.localAAAStatus(ctx, tx, c)
 		case "readManagementNetwork":
 			if err = require(c, "inventory.read", false, 0); err != nil {
 				return err
@@ -153,6 +155,24 @@ func (r *Repository) ReadAuth(ctx context.Context, credential string, input auth
 		return authn.Response{}, err
 	}
 	return out, nil
+}
+func sessionRoleNames(ctx context.Context, q querier, principal string) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `SELECT a.name FROM principal_roles p
+		JOIN roles r ON r.id=p.role_id JOIN auth_roles a ON a.role_id=r.id
+		WHERE p.principal_id=? ORDER BY a.name`, principal)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := []string{}
+	for rows.Next() {
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		names = append(names, name)
+	}
+	return names, rows.Err()
 }
 func (r *Repository) user(ctx context.Context, q querier, id string) (map[string]any, error) {
 	var name, revision string

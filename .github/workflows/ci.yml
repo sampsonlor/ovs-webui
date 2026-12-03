@@ -167,18 +167,16 @@ jobs:
   go-runtime:
     name: Go runtime (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    # arm64 needs time for the final schema and recovery tests after browser acceptance.
-    timeout-minutes: ${{ matrix.timeout_minutes }}
+    # Leave time for the final native schema, recovery, and evidence upload on both runners.
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: amd64
             runner: ubuntu-24.04
-            timeout_minutes: 50
           - arch: arm64
             runner: ubuntu-24.04-arm
-            timeout_minutes: 65
     env:
       CGO_ENABLED: '0'
       GOTOOLCHAIN: local

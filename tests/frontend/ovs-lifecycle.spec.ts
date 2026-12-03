@@ -65,6 +65,15 @@ test('OVS Lifecycle distinguishes live daemon identity from missing package auth
   await expect(admission).toContainText('unavailable');
   await expect(admission.getByRole('button')).toHaveCount(0);
 
+  await page.goto(fixture.origin + '/admin/settings');
+  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.goto(fixture.origin + path);
+  await expect(page.getByRole('region', { name: 'OVSDB 绑定', exact: true })
+    .getByText('已验证', { exact: true })).toBeVisible();
+  const localizedAdmission = page.getByRole('region', { name: '升级准入', exact: true });
+  await expect(localizedAdmission).toContainText('无法将已安装软件包绑定到此审阅记录。');
+  await expect(localizedAdmission.getByRole('button')).toHaveCount(0);
+
   const denied = await browser.newContext({ ignoreHTTPSErrors: true });
   try {
     const deniedPage = await denied.newPage();

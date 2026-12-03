@@ -18,12 +18,13 @@ const cancellation = /^\/jobs\/([0-9a-f-]{36})\/cancellations$/;
 
 export type CaptureProfile = CaptureArtifact['profile'];
 export const captureProfiles = [
-  { id: 'arp-ethernet-headers', label: 'ARP Ethernet headers' },
+  { id: 'arp-ethernet-headers', label: 'ARP Ethernet headers', chinese: 'ARP 以太网帧头' },
   {
     id: 'slow-protocol-ethernet-headers',
     label: 'Slow Protocol (including LACP) Ethernet headers',
+    chinese: '慢速协议（含 LACP）以太网帧头',
   },
-  { id: 'lldp-ethernet-headers', label: 'LLDP Ethernet headers' },
+  { id: 'lldp-ethernet-headers', label: 'LLDP Ethernet headers', chinese: 'LLDP 以太网帧头' },
 ] as const;
 
 export function capturePermission(session: Session | null): boolean {

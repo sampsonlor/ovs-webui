@@ -131,5 +131,17 @@ test('Support Bundle saves only explicitly selected redacted sections after veri
   const reviewBundle = page.getByRole('link', { name: 'Review Support Bundle', exact: true });
   await expect(reviewBundle).toBeVisible();
   await expect(reviewBundle).toHaveAttribute('href', `${route}?job_id=${approval.job_id}`);
+
+  await page.goto(fixture.origin + '/admin/settings');
+  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.goto(`${fixture.origin}${legacy}?job_id=${approval.job_id}`);
+  const localizedManifest = page.getByRole('region', { name: '支持包清单', exact: true });
+  await expect(localizedManifest.getByText('到期时间', { exact: true })).toBeVisible();
+  await expect(localizedManifest.locator('time').last()).toHaveAttribute('datetime', metadata.manifest.expires_at);
+  await expect(localizedManifest.getByRole('listitem').filter({ hasText: '运行状态' })).toBeVisible();
+  await expect(localizedManifest.getByRole('button', { name: '下载已验证的 ZIP', exact: true })).toBeEnabled();
+  await page.getByRole('link', { name: '新建支持包', exact: true }).click();
+  await expect(page.getByRole('checkbox', { name: '运行状态', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '创建支持包', exact: true })).toBeDisabled();
   expect(posts).toBe(1);
 });

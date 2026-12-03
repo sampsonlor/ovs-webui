@@ -13,6 +13,7 @@ import (
 	"github.com/sampsonlor/ovs-webui/internal/apicontract"
 	"github.com/sampsonlor/ovs-webui/internal/apitypes"
 	"github.com/sampsonlor/ovs-webui/internal/authn"
+	"github.com/sampsonlor/ovs-webui/internal/lifecycle"
 	"github.com/sampsonlor/ovs-webui/internal/repository"
 	"github.com/sampsonlor/ovs-webui/internal/repository/evidence"
 	"github.com/sampsonlor/ovs-webui/internal/repository/requests"
@@ -88,6 +89,9 @@ func (r *Repository) ExecuteAuth(ctx context.Context, credential string, input a
 	}
 	if op.ID == captureOperation {
 		return r.prepareCapture(ctx, credential, input)
+	}
+	if op.ID == lifecycle.InspectionOperation {
+		return r.preflightOVSLifecycle(ctx, credential, input)
 	}
 	if op.ID == "restartManagementService" {
 		return r.restartManagementService(ctx, credential, input)

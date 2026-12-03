@@ -13,6 +13,7 @@ test.use({ screenshot: 'off', trace: 'off', video: 'off' });
 
 async function localSignIn(page: Page, account: string) {
   try {
+    await page.getByLabel('Authentication provider', { exact: true }).selectOption('local');
     await page.getByLabel('Username', { exact: true }).fill(account);
     await page.getByLabel('Password', { exact: true }).fill(fixture.accounts[account]);
     const response = page.waitForResponse((reply) =>
@@ -36,9 +37,30 @@ test('opens the formal AAA route with real Manager Local admission evidence', as
   expect(status.allowed_actions).toEqual([]);
   expect(status.local_administrator).toBe('present');
   expect(status.tacacs_reason).toBe('AUTH_PROVIDER_UNAVAILABLE');
+  expect(status.local_admin_sign_in_at).toBeTruthy();
   await expect(page.getByRole('heading', { name: 'Authentication chain', exact: true })).toBeVisible();
   await expect(page.getByText('Choose Local explicitly on the sign-in page.', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'AAA', exact: true })).toHaveAttribute('href', route);
+});
+
+test('a separate Local emergency administrator session has its own Manager sign-in evidence', async ({ browser, page }) => {
+  expect((await page.goto(fixture.origin + route))?.status()).toBe(200);
+  await localSignIn(page, 'browser-aaa-security');
+  await expect(page.getByText('Local emergency sign-in is unverified for this session.', { exact: true })).toBeVisible();
+  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const emergency = await context.newPage();
+    expect((await emergency.goto(fixture.origin + route))?.status()).toBe(200);
+    await localSignIn(emergency, 'browser-aaa-emergency');
+    await expect(emergency.getByText('This session signed in as a protected Local administrator.', { exact: false })).toBeVisible();
+    const evidence = emergency.getByRole('region', { name: 'Verify Local emergency sign-in' });
+    await expect(evidence.locator('time')).toHaveAttribute('datetime', /T.*Z$/);
+    const original = await page.request.get(fixture.origin + endpoint);
+    expect(original.status()).toBe(200);
+    expect((await original.json() as LocalAAAStatus).local_admin_sign_in_at).toBeUndefined();
+  } finally {
+    await context.close();
+  }
 });
 
 test('Reader opens the formal link without acquiring AAA read authority', async ({ page }) => {
