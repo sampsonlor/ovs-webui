@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import unittest
 from types import SimpleNamespace
 
@@ -10,7 +11,8 @@ PORT_UUID = "1eaa07b2-586d-44f0-b401-456bde5dcc35"
 IFACE_UUID = "914efcdd-2359-4ecf-b939-5d84fcb946c1"
 RUNTIME_UUID = "1249da6f-dba1-450c-9c56-30b59d40d900"
 OTHER_UUID = "b2529797-6c0d-4ec3-a7b0-c35a951f4b21"
-ANCHORS = {name: "recorded-" + name for name in qualification.ANCHORS}
+KNOWN_BRIDGE = Path(__file__).resolve().parents[2] / "internal/ovswitness/testdata/known.json"
+ANCHORS = qualification.fence(json.loads(KNOWN_BRIDGE.read_text(encoding="utf-8")))
 TARGET = {"ovs_uuid": PORT_UUID, "interface_uuid": IFACE_UUID, "ofport": 2, "ifindex": 11}
 
 
@@ -27,7 +29,7 @@ def parse(report):
 
 class PortWitnessSampleWindow(unittest.TestCase):
     def setUp(self):
-        self.before = {**ANCHORS, "configuration_epoch": 9, "idl_seqno": 12}
+        self.before = {**ANCHORS, "configuration_epoch": "9", "idl_seqno": "12"}
         self.reply = observed()
         self.reply["fence"] = dict(self.before)
         self.targets = {"owp-a": (TARGET, "1234")}
@@ -42,27 +44,39 @@ class PortWitnessSampleWindow(unittest.TestCase):
         self.assertEqual(self.check(self.before), {"owp-a": RUNTIME_UUID})
 
     def test_recollects_after_a_proven_same_source_epoch_advance(self):
-        after = {**self.before, "configuration_epoch": 10, "idl_seqno": 13}
+        after = {**self.before, "configuration_epoch": "10", "idl_seqno": "13"}
         self.assertIsNone(self.check(after))
         self.reply["fence"] = after
         self.assertIsNone(self.check(after))
 
     def test_rejects_changed_immutable_source_during_epoch_advance(self):
-        for key in qualification.ANCHORS - qualification.SAMPLING_EPOCHS:
+        for key in qualification.ANCHORS - qualification.SAMPLING_EPOCHS.keys():
             with self.subTest(key=key):
-                after = {**self.before, "configuration_epoch": 10, key: "other"}
+                after = {**self.before, "configuration_epoch": "10", key: "other"}
                 with self.assertRaisesRegex(qualification.QualificationError, "source identity"):
                     self.check(after)
 
     def test_rejects_out_of_window_reply_or_reversed_epoch(self):
-        self.reply["fence"]["configuration_epoch"] = 11
+        self.reply["fence"]["configuration_epoch"] = "11"
         with self.assertRaisesRegex(qualification.QualificationError, "outside"):
-            self.check({**self.before, "configuration_epoch": 10})
+            self.check({**self.before, "configuration_epoch": "10"})
         with self.assertRaisesRegex(qualification.QualificationError, "backwards"):
-            self.check({**self.before, "idl_seqno": 11})
+            self.check({**self.before, "idl_seqno": "11"})
+
+    def test_rejects_noncanonical_or_out_of_range_wire_counters(self):
+        for bad in (12, True, "", "012", "+12", "-1", "１２", "12\n"):
+            with self.subTest(counter=bad):
+                self.reply["fence"]["idl_seqno"] = bad
+                with self.assertRaisesRegex(qualification.QualificationError, "canonical decimal string"):
+                    self.check(self.before)
+        self.reply["fence"]["idl_seqno"] = "12"
+        for key, invalid in (("idl_seqno", "4294967296"), ("configuration_epoch", "18446744073709551615")):
+            with self.subTest(counter=key):
+                with self.assertRaisesRegex(qualification.QualificationError, "native range"):
+                    self.check({**self.before, key: invalid})
 
     def test_known_wrong_native_value_or_denial_cannot_be_retried(self):
-        after = {**self.before, "configuration_epoch": 10}
+        after = {**self.before, "configuration_epoch": "10"}
         with self.assertRaisesRegex(qualification.QualificationError, "unqualified Port"):
             self.check(after, qualification.UNAPPLIED)
         self.reply["port"]["installed_path_cost"] = 4321
@@ -75,7 +89,7 @@ class PortWitnessSampleWindow(unittest.TestCase):
         with self.assertRaises(qualification.QualificationError) as raised:
             self.check(self.before)
         self.assertEqual(raised.exception.withheld_reason, "PORT_BINDING_UNPROVEN")
-        self.assertIsNone(self.check({**self.before, "configuration_epoch": 10}))
+        self.assertIsNone(self.check({**self.before, "configuration_epoch": "10"}))
 
 
 class PortWitnessContract(unittest.TestCase):

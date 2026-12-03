@@ -8,8 +8,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from native_qualification import (
+    EMPTY_CERT_CONTROL_UNPROVEN,
     MANAGER_PAP_OUTCOMES,
+    POSITIVE_RECEIPT_UNOBSERVED,
     exact_fixture_file,
+    fixture_handshake_result,
     manager_cli_report,
     manager_fixture_gate,
     manager_grant_counts,
@@ -19,6 +22,20 @@ from native_qualification import (
 
 
 class ManagerCompatibilityEvidence(unittest.TestCase):
+    def test_fixture_proof_requires_stock_default_and_explicit_isolation_controls(self):
+        stock = {"status": EMPTY_CERT_CONTROL_UNPROVEN}
+        enabled = {"status": POSITIVE_RECEIPT_UNOBSERVED}
+        self.assertEqual(fixture_handshake_result(stock, stock, enabled), "missing-client-certificate-control-proven")
+        for states in (
+            (stock, stock, stock),
+            (stock, enabled, enabled),
+            (enabled, stock, enabled),
+            (stock, stock, {"status": "compatible"}),
+            (stock, stock, {"status": "upstream-untrusted-certificate-control-unproven"}),
+        ):
+            with self.subTest(states=states):
+                self.assertEqual(fixture_handshake_result(*states), "unproven")
+
     def test_transport_control_reason_is_not_a_pap_result(self):
         receipt = "TACACS_LIVE_PEER_RECEIPT_UNOBSERVED"
         timeout = "TACACS_PAP_TRIAL_TIMED_OUT"

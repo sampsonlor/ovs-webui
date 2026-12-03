@@ -23,6 +23,10 @@ on:
         description: Also exercise the exact Manager against the private pinned server
         type: boolean
         default: false
+      fixture_certificate_assertion:
+        description: Compare exact Manager results with the separate private fixture certificate requirement
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -106,6 +110,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.manager_compatibility
         env:
           CGO_ENABLED: '0'
+          FIXTURE_CERTIFICATE_ASSERTION: ${{ inputs.fixture_certificate_assertion }}
         shell: bash
         run: |
           manager="$RUNNER_TEMP/tacacs-compatibility-ovs-mgrd"
@@ -117,9 +122,13 @@ jobs:
           manager_sha="$(sha256sum "$manager" | cut -d ' ' -f 1)"
           jq -n --arg commit "$FIXTURE_REVISION" --arg manager_sha256 "$manager_sha" --arg arch "$FIXTURE_MACHINE" \
             '{commit:$commit, manager_sha256:$manager_sha256, arch:$arch}' > "$report/source.json"
+          proof=()
+          if [[ "$FIXTURE_CERTIFICATE_ASSERTION" == 'true' ]]; then
+            proof+=(--prove-fixture-client-certificate)
+          fi
           python3 -I -B tests/tacacs_qualification/native_qualification.py \
             --archive "$archive" --manager-binary "$manager" --manager-sha256 "$manager_sha" \
-            > "$report/qualification.json"
+            "${proof[@]}" > "$report/qualification.json"
           test -s "$report/qualification.json"
       - name: Retain the Manager qualification report
         if: always() && github.event_name == 'workflow_dispatch' && inputs.manager_compatibility

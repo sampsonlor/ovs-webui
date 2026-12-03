@@ -50,6 +50,35 @@ runs both architectures when dispatched with `qualify` and
 `manager_compatibility` enabled. It preserves the JSON report on failure so
 the refusal reason can be reviewed.
 
+### Fixture-only client-certificate handshake proof
+
+Add `--prove-fixture-client-certificate` to the Manager qualification command
+above to build a second daemon from the same digest-verified source. This
+additional check compares three independently isolated runs with the same
+generated profile and Manager executable.
+
+| Daemon and selection | Expected Manager observation |
+| --- | --- |
+| Stock daemon | Required authenticated empty-certificate alert unobserved |
+| Patched daemon with default settings | Required authenticated empty-certificate alert unobserved |
+| Patched daemon with the explicit fixture opt-in | Both negative controls verified, then positive receipt unobserved |
+
+The opt-in changes an individual TLS connection only on the private IPv4
+loopback listener at `127.0.0.1:1300`. The eligibility checks require explicit
+TACACS+ over TLS 1.3, certificate chain and peer SAN validation, and no automatic
+TLS detection, PSK, proxy, SNI realm selection or custom certificate types.
+The fixture code adds OpenSSL's missing-client-certificate requirement to the
+already configured verification mode. It keeps the existing verification
+callback, certificate and CRL tests, and ticket behavior. Every run requires
+standalone PAP PASS and FAIL and zero stored credentials.
+
+The proof exits 0 when the treatment accounts for the changed outcome. The
+stock Manager compatibility result still records its failure. An unproven
+comparison exits 3 and preserves its report. The pinned daemon explicitly
+sets its TLS 1.3 ticket count to zero on OpenSSL, leaving the admitted-client
+receipt and the Manager PAP exchange unresolved. The patched binary is an
+isolated test fixture. [Pinned ticket handling](https://github.com/tacplus-ng/event-driven-servers/blob/27afb13b003d2cf198124a81968f97481d846809/tac_plus-ng/main.c#L2139-L2147)
+
 ## Staged server trust preflight
 
 An operator can review an independently approved snapshot of the server's

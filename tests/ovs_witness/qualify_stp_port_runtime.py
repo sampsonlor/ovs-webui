@@ -25,7 +25,7 @@ ANCHORS = {
     "bridge_uuid", "bridge_runtime_instance_id", "bridge_binding_epoch",
     "configuration_epoch", "root_next_cfg", "runtime_input_digest",
 }
-SAMPLING_EPOCHS = {"configuration_epoch", "idl_seqno"}
+SAMPLING_EPOCHS = {"configuration_epoch": (1 << 64) - 2, "idl_seqno": (1 << 32) - 1}
 TRANSIENT_PORT_REASONS = {"CONFIGURATION_IN_PROGRESS", "PORT_BINDING_UNPROVEN", "PORT_NOT_PARTICIPATING"}
 REPORTABLE_CHECKS = {
     "the existing Bridge witness did not settle",
@@ -36,7 +36,9 @@ REPORTABLE_CHECKS = {
     "eligible Port was withheld",
     "source fence differs from the settled Bridge witness",
     "source identity, authority or inputs changed during Port samples",
-    "source epochs moved backwards or were invalid",
+    "source sampling counter is not a canonical decimal string",
+    "source sampling counter exceeds its native range",
+    "source epochs moved backwards",
     "Port reply was outside the verified Bridge epochs",
     "no stable Bridge epoch covered the complete Port observation",
     "candidate returned trusted evidence for an unqualified Port",
@@ -288,14 +290,26 @@ def port_reply(fixture, module, port_uuid, bridge_uuid=None):
 
 def check_fence_scope(expected, actual):
     require(all(type(actual[key]) is type(expected[key]) and actual[key] == expected[key]
-                for key in ANCHORS - SAMPLING_EPOCHS),
+                for key in ANCHORS - SAMPLING_EPOCHS.keys()),
             "source identity, authority or inputs changed during Port samples")
+
+
+def sampling_epoch(source, key):
+    # Both C witnesses serialize the counters as strings, and the existing
+    # Go decoder bounds them to these same native widths.
+    raw = source[key]
+    require(isinstance(raw, str) and re.fullmatch(r"0|[1-9][0-9]{0,19}", raw),
+            "source sampling counter is not a canonical decimal string")
+    number = int(raw)
+    require(number <= SAMPLING_EPOCHS[key], "source sampling counter exceeds its native range")
+    return number
 
 
 def check_sample_window(before, after, replies, targets, costs, expected_denial):
     check_fence_scope(before, after)
-    require(all(type(before[key]) is int and type(after[key]) is int and 0 <= before[key] <= after[key]
-                for key in SAMPLING_EPOCHS), "source epochs moved backwards or were invalid")
+    first = {key: sampling_epoch(before, key) for key in SAMPLING_EPOCHS}
+    last = {key: sampling_epoch(after, key) for key in SAMPLING_EPOCHS}
+    require(all(first[key] <= last[key] for key in SAMPLING_EPOCHS), "source epochs moved backwards")
     changed = before != after
     observed = {}
     for name, reply in replies.items():
@@ -310,7 +324,7 @@ def check_sample_window(before, after, replies, targets, costs, expected_denial)
         if reply["state"] == "known":
             sampled = reply["fence"]
             check_fence_scope(before, sampled)
-            require(all(type(sampled[key]) is int and before[key] <= sampled[key] <= after[key]
+            require(all(first[key] <= sampling_epoch(sampled, key) <= last[key]
                         for key in SAMPLING_EPOCHS), "Port reply was outside the verified Bridge epochs")
             # Even a crossed window cannot excuse a contradictory native value.
             expected = {**before, **{key: sampled[key] for key in SAMPLING_EPOCHS}}
