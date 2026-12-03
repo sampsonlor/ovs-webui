@@ -99,6 +99,9 @@ func (r *Repository) ExecuteAuth(ctx context.Context, credential string, input a
 	if op.ID == "setManagementDebug" {
 		return r.setManagementDebug(ctx, credential, input, op, path, query)
 	}
+	if op.ID == attachAccessVLANProfileBinding || op.ID == detachAccessVLANProfileBinding {
+		return r.changeAccessVLANProfileBinding(ctx, credential, input, op.ID, path["port_id"])
+	}
 	if op.ID == "reconcileTransaction" {
 		return r.reconcileFields(ctx, credential, input)
 	}

@@ -3,6 +3,7 @@
   import { canDraftPortProfile, portProfileTarget, type ProfilePortDraftReview } from './profile-port-draft';
   import { label, type Locale } from './preferences';
   import Link from './Link.svelte';
+  import ProfileBindingPanel from './ProfileBindingPanel.svelte';
 
   let { model, desktop, expert, locale }: { model: Model; desktop: boolean; expert: boolean; locale: Locale } = $props();
   const t = (en: string, zh: string) => label(locale, en, zh);
@@ -114,6 +115,8 @@
     {/if}
   </section>
 {/if}
+
+<ProfileBindingPanel {model} {locale} {expert} />
 
 <style>
   select { margin-inline: 0.5rem; max-width: 100%; }

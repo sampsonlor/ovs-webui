@@ -135,6 +135,9 @@ func (r *Repository) ExecutionAuthorizer(credential string) executions.Authorize
 		if snapshot.Policy != v.ProviderPolicy {
 			return out, apitypes.Fail(409, "AUTHORITY_POLICY_CHANGED")
 		}
+		if err = r.checkProfileReapply(ctx, q, c, envelope.Candidate, snapshot); err != nil {
+			return out, err
+		}
 		checks, _ := plan.Checks(envelope.Candidate, snapshot)
 		if !plan.Passed(checks) {
 			return out, apitypes.Fail(409, "EXECUTION_PREFLIGHT_CONFLICT")

@@ -292,6 +292,12 @@ func Prepare(e Envelope, cmd Command, s Snapshot) (Envelope, error) {
 	// dedicated stage path may attach new provenance after checking the recipe
 	// and target. Retain the old envelope's proof for already admitted records.
 	for i := range c.Intents {
+		if origin := c.Intents[i].AccessVLANProfile; origin != nil && origin.BindingRevision != "" {
+			if cmd.Operation != "remove" && cmd.Operation != "discard" {
+				return e, apitypes.Fail(409, "PROFILE_REAPPLY_RESTAGE_REQUIRED")
+			}
+			continue
+		}
 		c.Intents[i].AccessVLANProfile = nil
 	}
 	if c.Consumed != nil {

@@ -15,12 +15,40 @@ type AccessVLANProfileTarget struct {
 	Revision   string  `json:"target_revision"`
 }
 
+type AccessVLANProfileTagComparison struct {
+	State       string `json:"state"`
+	Reason      string `json:"reason"`
+	ObservedTag *int   `json:"observed_vlan_tag"`
+}
+
+func CompareAccessVLANProfileTag(port Binding, expectedTag int, view Snapshot) AccessVLANProfileTagComparison {
+	if view.Generation != port.Generation {
+		return AccessVLANProfileTagComparison{State: "unknown", Reason: "PROFILE_GENERATION_CHANGED"}
+	}
+	p, ok := view.Ports[port.ManagementID]
+	if !ok || p.Binding != port {
+		return AccessVLANProfileTagComparison{State: "unknown", Reason: "PROFILE_BINDING_CHANGED"}
+	}
+	if !p.Known {
+		return AccessVLANProfileTagComparison{State: "unknown", Reason: "PROFILE_CURRENT_UNAVAILABLE"}
+	}
+	target, ok := AccessVLANProfileTargetFor(p, view.Schema)
+	if !ok {
+		return AccessVLANProfileTagComparison{State: "unsupported", Reason: "PROFILE_CURRENT_UNSUPPORTED"}
+	}
+	if target.CurrentTag != expectedTag {
+		return AccessVLANProfileTagComparison{State: "drifted", Reason: "PROFILE_TAG_DIFFERS", ObservedTag: &target.CurrentTag}
+	}
+	return AccessVLANProfileTagComparison{State: "matches", Reason: "PROFILE_TAG_MATCHES", ObservedTag: &target.CurrentTag}
+}
+
 // AccessVLANProfileOrigin ties one Manager-sealed VLAN draft to the Web-owned
 // immutable recipe that was reviewed. It has no command or grant semantics.
 type AccessVLANProfileOrigin struct {
 	ProfileID       string `json:"profile_id"`
 	ProfileRevision string `json:"profile_revision"`
 	TargetRevision  string `json:"target_revision"`
+	BindingRevision string `json:"binding_revision,omitempty"`
 }
 
 func AccessVLANProfileTargetFor(p Port, schema string) (AccessVLANProfileTarget, bool) {

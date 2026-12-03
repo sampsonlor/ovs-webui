@@ -32,8 +32,10 @@ func (p *confirmedProfilePortCapture) ReadConfirmedProfilePorts(_ context.Contex
 
 func TestFormalValidationProfileApplicationRequiresOwnerConfirmationAndExactPort(t *testing.T) {
 	r, _ := fixture(t)
-	admin := login(t, r, "admin", true)
-	createUser(t, r, admin, "profile-reader", roleID(t, r, admin, "Reader"))
+	root := login(t, r, "admin", true)
+	createUser(t, r, root, "profile-reader", roleID(t, r, root, "Reader"))
+	createUser(t, r, root, "profile-owner", roleID(t, r, root, "NetworkAdmin"))
+	admin := login(t, r, "profile-owner", true)
 	other := login(t, r, "profile-reader", false)
 	empty, inventory, intent := planSetup(t, r, admin)
 	p := inventory.snapshot.Ports[intent.Object.ManagementID]
@@ -141,7 +143,7 @@ func TestFormalValidationProfileApplicationRequiresOwnerConfirmationAndExactPort
 		}
 		var evidence struct {
 			Proof      executions.AccessVLANProfileApplication `json:"proof"`
-			Comparison profileTagComparison                    `json:"comparison"`
+			Comparison plan.AccessVLANProfileTagComparison     `json:"comparison"`
 		}
 		if err := json.Unmarshal(result.Body, &evidence); err != nil {
 			t.Fatal(err)
@@ -162,6 +164,11 @@ func TestFormalValidationProfileApplicationRequiresOwnerConfirmationAndExactPort
 	if readApplied("matches", planPointer(20)) != first {
 		t.Fatal("a later observation changed historical evidence")
 	}
+	bindingCommand, attachedBinding := verifyAccessVLANProfileBindingCommands(t, r, root, admin, other, first, inventory.snapshot)
+	if readApplied("matches", planPointer(20)) != first {
+		t.Fatal("explicit attachment and detachment rewrote the confirmed application")
+	}
+	bindingCommand, attachedBinding = verifyPinnedProfileReapply(t, r, admin, staged, inventory.snapshot, first, attachedBinding.Receipt.Resource.ID)
 	current.Authority = "externally-controlled"
 	inventory.snapshot.Ports[p.Binding.ManagementID] = current
 	readApplied("unsupported", nil)
@@ -176,6 +183,16 @@ func TestFormalValidationProfileApplicationRequiresOwnerConfirmationAndExactPort
 	}); err != nil {
 		t.Fatal(err)
 	}
+	bindingPath := "/ports/" + p.Binding.ManagementID + "/access-vlan-profile-binding"
+	_, err = r.ReadAuth(testContext, admin.Grant, authn.Query{Method: "GET", URI: "/api/v1" + bindingPath})
+	wantCode(t, err, "NOT_FOUND")
+	replay, err := r.ExecuteAuth(testContext, admin.Grant, bindingCommand)
+	if err != nil || !replay.Replayed || replay.Receipt.CorrelationID != attachedBinding.Receipt.CorrelationID {
+		t.Fatal("retirement hid the actor's immutable completed receipt", err)
+	}
+	requireProfileBindingReceipt(t, r, admin, attachedBinding.Receipt, "historical-resource")
+	_, err = r.ExecuteAuth(testContext, admin.Grant, request(t, r, "PATCH", bindingPath, map[string]any{}, `"`+attachedBinding.Receipt.Resource.ID+`"`))
+	wantCode(t, err, "PROFILE_BINDING_TARGET_UNAVAILABLE")
 	readProfileSelection(admin.Grant, origin.ProfileRevision, nil)
 	if err = r.store.Write(testContext, func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, "UPDATE inventory_state SET restore_required=1 WHERE singleton=1")

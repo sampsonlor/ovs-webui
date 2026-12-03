@@ -420,10 +420,13 @@ s.Port.properties.access_vlan_profile_target = ref('AccessVLANProfileTarget');
 s.AccessVLANProfileDraftReview = closed({
  profile:ref('AccessVLANProfile'),target:ref('AccessVLANProfileTarget'),candidate_id:id,candidate_revision:id,
 });
+s.AccessVLANProfileDraftReview.properties.binding_revision = id;
 s.AccessVLANProfileDraftCommand = command({
  profile_id:id,profile_revision:id,target_revision:targetReviewRevision,
 });
+s.AccessVLANProfileDraftCommand.properties.binding_revision = id;
 s.AccessVLANProfileOrigin = closed({profile_id:id,profile_revision:id,target_revision:targetReviewRevision});
+s.AccessVLANProfileOrigin.properties.binding_revision = id;
 s.ObservedIntent.properties.access_vlan_profile_origin = ref('AccessVLANProfileOrigin');
 s.AccessVLANProfileApplication = closed({
  proof:closed({
@@ -895,19 +898,82 @@ api.paths['/ports/{port_id}/user-label'].get.description = 'Read the current pri
 api.paths['/ports/{port_id}/user-label'].patch.description = 'Replace or clear the current principal’s private label for the reviewed Port and instance generation. Empty text clears the label. Requires the current strong ETag and workspace receipt identity.';
 const profileDraftPath = '/ports/{port_id}/access-vlan-profile-draft';
 add(profileDraftPath,'get','readAccessVLANProfileDraft','AccessVLANProfileDraftReview','workspace.write',43,{
- query:[param('profile_id','query',id,true),param('profile_revision','query',id,true)],
+ query:[param('profile_id','query',id,true),param('profile_revision','query',id,true),param('binding_revision','query',id)],
 });
 add(profileDraftPath,'patch','stageAccessVLANProfileDraft','Candidate','workspace.write',43,{
  domain:'workspace',status:200,etag:true,body:'AccessVLANProfileDraftCommand',
 });
 Object.assign(api.paths[profileDraftPath].get, {'x-service-state':'implemented',
- description:'Review an exact authorized existing access Port, the current private Profile revision and an empty Candidate. Uses fresh native and Manager field-authority evidence.'});
+ description:'Review an exact authorized existing access Port, the current private Profile revision and an empty Candidate. A supplied binding revision instead selects the exact pinned recipe for explicit reapplication. Uses fresh native and Manager field-authority evidence.'});
 Object.assign(api.paths[profileDraftPath].patch, {'x-service-state':'implemented',
- description:'Stage only the reviewed access VLAN tag in the exact empty Candidate. Requires current Profile revision, target evidence, strong Candidate ETag and workspace receipt identity. No live configuration or binding is written by staging.'});
+ description:'Stage only the reviewed access VLAN tag in the exact empty Candidate. A binding revision requires the same active owner binding and its pinned Profile revision. Requires fresh target evidence, strong Candidate ETag and workspace receipt identity. Staging writes the Candidate.'});
 const profileApplicationPath = '/transactions/{transaction_id}/access-vlan-profile-evidence';
 add(profileApplicationPath,'get','readAccessVLANProfileApplication','AccessVLANProfileApplication','config.read',43);
 Object.assign(api.paths[profileApplicationPath].get, {'x-service-state':'implemented',
  description:'Read the original owner’s confirmed Profile-origin VLAN result from this exact Safe Apply and Validation. Compares that historical applied tag with a fresh authorized observation of the same native Port when available. Gives no active Profile binding, current recipe revision, or backfill of ordinary VLAN history.'});
+const profileBindingPath = '/ports/{port_id}/access-vlan-profile-binding';
+s.AccessVLANProfileBinding = closed({
+ state:choices('attached','detached'), object:ref('ObjectBinding'), revision:id,
+ profile_id:id, profile_revision:id, managed_field:{type:'string',const:'Port.tag'},
+ vlan_tag:integer(1,4094), transaction_id:id, bound_at:ref('DateTime'),
+});
+s.AccessVLANProfileBindingStatus = closed({
+ binding:ref('AccessVLANProfileBinding'),
+ native_comparison:closed({
+  state:choices('in-sync','drifted','unsupported','unknown'),
+  reason:choices('PROFILE_GENERATION_CHANGED','PROFILE_BINDING_CHANGED','PROFILE_CURRENT_UNAVAILABLE',
+   'PROFILE_CURRENT_UNSUPPORTED','PROFILE_TAG_DIFFERS','PROFILE_TAG_MATCHES'),
+  observed_vlan_tag:nullable(integer(1,4094)),
+ }),
+});
+s.AttachAccessVLANProfileBindingCommand = command({
+ object:ref('ObjectBinding'), profile_id:id, profile_revision:id, transaction_id:id, target_revision:targetReviewRevision,
+});
+s.DetachAccessVLANProfileBindingCommand = command({});
+add(profileBindingPath,'get','readAccessVLANProfileBinding','AccessVLANProfileBinding','workspace.read',43);
+const profileBindingStatusPath = profileBindingPath + '-status';
+add(profileBindingStatusPath,'get','readAccessVLANProfileBindingStatus','AccessVLANProfileBindingStatus','workspace.read',43);
+Object.assign(api.paths[profileBindingStatusPath].get, {'x-service-state':'implemented',
+ description:'Compare the current principal’s exact active binding with a fresh Manager observation of the same Port when available.'});
+add(profileBindingPath,'post','attachAccessVLANProfileBinding','AccessVLANProfileBinding','workspace.write',43,{
+ domain:'management',status:201,body:'AttachAccessVLANProfileBindingCommand',
+});
+add(profileBindingPath,'patch','detachAccessVLANProfileBinding','AccessVLANProfileBinding','workspace.write',43,{
+ domain:'management',status:200,etag:true,body:'DetachAccessVLANProfileBindingCommand',
+});
+Object.assign(api.paths[profileBindingPath].get, {'x-service-state':'implemented',
+ description:'Read the current principal’s own binding on the exact active Port and its strong ETag.'});
+Object.assign(api.paths[profileBindingPath].post, {'x-service-state':'implemented',
+ description:'Explicitly attach from the current principal’s owned confirmed access VLAN application after checking the reviewed current native target and absence of another binding. Returns the original command result on replay. Does not write OVS.'});
+Object.assign(api.paths[profileBindingPath].patch, {'x-service-state':'implemented',
+ description:'Explicitly detach the current principal’s binding from the active Port with the reviewed binding ETag. Returns the original command result on replay. Retains historical confirmation and leaves native fields intact.'});
+const profileOverridePath = '/ports/{port_id}/access-vlan-profile-override';
+const profileOverrideEventPath = profileOverridePath + '/events/{event_id}';
+s.AccessVLANProfileOverride = closed({
+ object:ref('ObjectBinding'),binding_revision:id,revision:id,pinned_vlan_tag:integer(1,4094),
+ override_vlan_tag:nullable(integer(1,4094)),event_id:nullable(id),target:nullable(ref('AccessVLANProfileTarget')),
+});
+s.AccessVLANProfileOverrideCommand = command({
+ object:ref('ObjectBinding'),binding_revision:id,action:choices('accept-current','clear'),
+ target_revision:nullable(targetReviewRevision),observed_vlan_tag:nullable(integer(1,4094)),
+});
+s.AccessVLANProfileOverrideEvent = closed({
+ id,owner_id:id,binding_revision:id,object:ref('ObjectBinding'), request_id:ref('RequestId'),request_epoch:id,
+ action:choices('accept-current','clear'),prior_vlan_tag:nullable(integer(1,4094)),
+ override_vlan_tag:nullable(integer(1,4094)),target_revision:nullable(targetReviewRevision),created_at:ref('DateTime'),
+});
+const profileOverrideScope = [param('binding_revision','query',id,true)];
+add(profileOverridePath,'get','readAccessVLANProfileOverride','AccessVLANProfileOverride','workspace.read',43,{query:profileOverrideScope});
+add(profileOverridePath,'patch','changeAccessVLANProfileOverride','AccessVLANProfileOverride','workspace.write',43,{
+ domain:'workspace',status:200,etag:true,body:'AccessVLANProfileOverrideCommand',
+});
+add(profileOverrideEventPath,'get','readAccessVLANProfileOverrideEvent','AccessVLANProfileOverrideEvent','audit.read',43,{query:profileOverrideScope});
+Object.assign(api.paths[profileOverridePath].get, {'x-service-state':'implemented',
+ description:'Review the current owner’s exact active Port binding, desired override, and fresh eligible access VLAN target when available.'});
+Object.assign(api.paths[profileOverridePath].patch, {'x-service-state':'implemented',
+ description:'Explicitly accept the reviewed current access VLAN tag as a private workspace override, or clear the reviewed override, using its strong ETag. The mutation and its private event commit with the original workspace receipt.'});
+Object.assign(api.paths[profileOverrideEventPath].get, {'x-service-state':'implemented',
+ description:'Read one private workspace audit event with current owner and exact active Port binding authority.'});
 for (const [path, method, operation, response, description] of [
  ['/access-vlan-profiles','get','listAccessVLANProfiles','AccessVLANProfileList','List the latest revisions of the current principal’s private access VLAN Profiles.'],
  ['/access-vlan-profiles','post','createAccessVLANProfile','AccessVLANProfile','Save the first immutable revision of a private access VLAN Profile.'],
@@ -1159,7 +1225,7 @@ s.Job.properties.related_object_refs = array(ref('ResourceRef'), 32);
 
 pagePaths['SW-10'].push('/inventory/spanning-tree', '/bridges/{bridge_id}/spanning-tree');
 scopePaths['P1-SW-04'].push('/inventory/spanning-tree', '/bridges/{bridge_id}/spanning-tree');
-scopePaths['P1-SW-06'].push('/access-vlan-profiles', '/access-vlan-profiles/{profile_id}', '/access-vlan-profiles/{profile_id}/revisions/{revision_id}');
+scopePaths['P1-SW-06'].push('/access-vlan-profiles', '/access-vlan-profiles/{profile_id}', '/access-vlan-profiles/{profile_id}/revisions/{revision_id}', profileBindingPath);
 pagePaths['SW-05'].push(profileDraftPath);
 scopePaths['P1-SW-06'].push(profileDraftPath);
 pagePaths['CH-03'].push(profileApplicationPath);

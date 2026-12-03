@@ -84,7 +84,7 @@
   {#if detail}<p><Link href={base}>{t('← QoS & Queues', '← QoS 与队列')}</Link></p>{/if}
   <LoadNotice load={model.resource} {locale} />
   {#if !detail}
-    <QoSCreateEditor status={createStatus} {model} {desktop} />
+    <QoSCreateEditor status={createStatus} {model} {desktop} {locale} />
   {/if}
   {#if model.resource.status === 'ready'}
     {#if !detail}
@@ -178,9 +178,9 @@
   {/if}
   {#if detail}
     {#key model.path}
-      <QoSRateEditor item={observation && model.resource.status === 'ready' ? entry : null} {model} {desktop} />
-      <QoSDetachEditor item={observation && model.resource.status === 'ready' ? entry : null} {model} {desktop} />
-      <QoSAttachEditor item={observation && model.resource.status === 'ready' ? entry : null} {model} {desktop} />
+      <QoSRateEditor item={observation && model.resource.status === 'ready' ? entry : null} {model} {desktop} {locale} />
+      <QoSDetachEditor item={observation && model.resource.status === 'ready' ? entry : null} {model} {desktop} {locale} />
+      <QoSAttachEditor item={observation && model.resource.status === 'ready' ? entry : null} {model} {desktop} {locale} />
     {/key}
   {/if}
   {#if model.resource.status === 'ready' && entry && observation}

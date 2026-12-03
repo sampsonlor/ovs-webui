@@ -16,6 +16,7 @@ export type ProfilePortDraftReview = {
   target: ProfilePortTarget;
   candidate_id: string;
   candidate_revision: string;
+  binding_revision?: string;
 };
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -78,8 +79,10 @@ export function checkedProfilePortDraftReview(value: unknown, expectedPort: stri
   const target = checkedTarget(row.target);
   const profile = checkedAccessVLANProfile(row.profile);
   if (!profile || !target || target.object.management_id !== expectedPort || target.current_vlan_tag === profile.vlan_tag ||
-    !isManagementID(row.candidate_id) || !isManagementID(row.candidate_revision)) return null;
-  return { profile, target, candidate_id: row.candidate_id, candidate_revision: row.candidate_revision };
+    !isManagementID(row.candidate_id) || !isManagementID(row.candidate_revision) ||
+    (row.binding_revision !== undefined && !isManagementID(row.binding_revision))) return null;
+  return { profile, target, candidate_id: row.candidate_id, candidate_revision: row.candidate_revision,
+    ...(row.binding_revision ? { binding_revision: row.binding_revision } : {}) };
 }
 
 export function isReviewedEmptyCandidate(candidate: Candidate | null | undefined): candidate is Candidate {
@@ -98,8 +101,12 @@ export function matchesStagedPortProfile(value: unknown, review: ProfilePortDraf
   const object = binding(intent?.object);
   const before = record(intent?.before);
   const desired = record(intent?.value);
+  const origin = record(intent?.access_vlan_profile_origin);
   return intent?.operation === 'port.vlan.set' && isManagementID(intent.intent_id) &&
     !!object && sameBinding(object, review.target.object) &&
+    (!review.binding_revision || (origin?.binding_revision === review.binding_revision &&
+      origin.profile_id === review.profile.id && origin.profile_revision === review.profile.revision &&
+      origin.target_revision === review.target.target_revision)) &&
     accessTag(before, review.target.current_vlan_tag) && accessTag(desired, review.profile.vlan_tag);
 }
 
