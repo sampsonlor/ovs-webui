@@ -93,6 +93,10 @@ import {
   type SwitchingOverview,
 } from './switching-read.ts';
 import { checkedVlanPortPage, vlanOverviewEndpoint, vlanOverviewRoute, type VlanPortPage } from './vlan-overview.ts';
+import {
+  canReviewVLANMembership, checkedMembershipRow, currentMembershipReview, maxVLANMembershipPorts,
+  membershipList, vlanMembershipDesktop, type VLANMembershipAction, type VLANMembershipReview, type VLANMembershipRow,
+} from './vlan-membership.ts';
 import { checkpointEvidence, checkpointLocation, checkpointPath, checkpointRestorePath, isManagementID, type CheckpointEvidence } from './checkpoints.ts';
 import {
   canRestoreCheckpoint, checkpointDestinationQuery, checkpointPortTarget,
@@ -282,6 +286,7 @@ function route(value: string) {
   return { path: existingPage(path), query: query ? `?${query}` : '' };
 }
 function existingPage(path: string) {
+  if (path === '/overview') return '/';
   if (/^\/switching\/(bridges|ports|interfaces)(\/|$)/u.test(path))
     return path.slice('/switching'.length);
   if (path === '/changes/workspace') return '/changes/candidate';
@@ -387,7 +392,7 @@ export class Controller {
   readonly api: API;
   constructor(api: API, path = '/ports') {
     this.api = api;
-    this.state = initial(path === '/' ? '/ports' : path);
+    this.state = initial(path);
     this.store = writable(this.state);
   }
   private update(value: Partial<Model>) {
@@ -1056,7 +1061,7 @@ export class Controller {
       } else if (path === '/changes/transactions') {
         resourceURL = '/transactions';
         capability = 'configuration.read';
-      } else if (path === '/overview') resourceURL = '/runtime';
+      } else if (path === '/') resourceURL = '/runtime';
       // The server reports remaining Controller evidence life when it reads the snapshot.
       // Counting from our GET start includes transport and processing time.
       const resourceReadStarted = performance.now();
@@ -1391,6 +1396,53 @@ export class Controller {
     return this.mutate(
       () => this.api.command<Candidate>(vlanImportPath, 'POST', 'workspace', command, candidate.revision),
       (response) => this.state.path === vlanTransferRoute ? refPath({ kind: 'candidate', id: (response as Candidate).id }) : null,
+    );
+  }
+  async reviewVLANMembership(ids: readonly string[], vlan: number, action: VLANMembershipAction, desktop: boolean): Promise<VLANMembershipReview | null> {
+    const { session, workspace, switchingVlans, query } = this.state;
+    const candidate = workspace.value?.candidate;
+    if (!session || !canReviewVLANMembership(session) || !isReviewedEmptyCandidate(candidate) ||
+        !Number.isInteger(vlan) || vlan < 1 || vlan > 4094 || ids.length === 0 ||
+        ids.length > maxVLANMembershipPorts || ids.length !== new Set(ids).size) return null;
+    const expected = {
+      candidateID: candidate.id, candidateRevision: candidate.revision, query,
+      principal: session.principal_id, epoch: session.request_epochs.workspace,
+    };
+    const context = this.context;
+    const route = this.routeGeneration;
+    const active = () => this.state.path === vlanOverviewRoute &&
+      this.state.sessionReady && !this.state.pending && !this.state.busy && vlanMembershipDesktop(desktop) &&
+      this.context === context && this.routeGeneration === route && this.state.session?.csrf_token === session.csrf_token &&
+      canReviewVLANMembership(this.state.session) &&
+      this.state.workspace.value?.candidate?.revision === expected.candidateRevision && this.state.query === expected.query;
+    const page = switchingVlans.value;
+    if (!active() || !page || page.availability !== 'complete' || page.source.freshness !== 'fresh') return null;
+    const rows = await Promise.all(ids.map(async (id) => {
+      const listed = page.ports.find((port) => port.id === id);
+      if (!listed || !membershipList(listed, vlan, action)) return null;
+      const detail = await this.api.read<Port>(`/ports/${id}`);
+      return checkedMembershipRow(detail, listed, session, vlan, action);
+    })).catch((error: unknown) => {
+      if (error instanceof APIError && (error.status === 401 || error.status === 403)) void this.refresh();
+      throw error;
+    });
+    if (!active()) return null;
+    if (!rows.every((row): row is VLANMembershipRow => row !== null)) throw new Error('VLAN_MEMBERSHIP_TARGET_CHANGED');
+    return { ...expected, rows, command: { operation: 'stage-vlan-membership', action, vlan, targets: rows.map((row) => row.target) } };
+  }
+  stageVLANMembership(review: VLANMembershipReview, desktop: boolean) {
+    const context = this.context;
+    const route = this.routeGeneration;
+    const session = this.state.session;
+    const current = () => vlanMembershipDesktop(desktop) && context === this.context && route === this.routeGeneration &&
+      this.state.path === vlanOverviewRoute && this.state.sessionReady && canReviewVLANMembership(this.state.session) &&
+      this.state.session?.csrf_token === session?.csrf_token &&
+      currentMembershipReview(review, this.state.workspace.value?.candidate, this.state.session, this.state.query);
+    if (!current()) return;
+    return this.mutate(
+      () => this.api.stageVLANMembership(review, current),
+      () => this.state.path === vlanOverviewRoute && route === this.routeGeneration
+        ? `/changes/candidates/${review.candidateID}` : null,
     );
   }
   restoreCheckpoint(reviewKey: string) {

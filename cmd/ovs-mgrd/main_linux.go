@@ -143,7 +143,12 @@ func run() int {
 	tacacsClientCSR := flag.String(prepareTACACSClientCSRFlag, "", "Offline root action to prepare the public TACACS+ client CSR for one exact DNS name or IP")
 	tacacsClientAdmission := flag.String(admitTACACSClientCertificateFlag, "", "Offline root action to admit a pinned issued certificate for the staged TACACS+ client key")
 	tacacsClientAdmissionPin := flag.String(tacacsClientCertificatePinFlag, "", "Independently approved SHA-256 for the TACACS+ client certificate manifest")
+	tacacsLiveTLS := flag.String(inspectTACACSLiveTLSFlag, "", "Offline root action to observe TLS handshakes at one reviewed TACACS+ destination")
+	tacacsLiveTLSPin := flag.String(tacacsLiveTLSPinFlag, "", "Independently approved SHA-256 for the TACACS+ live TLS manifest")
 	flag.Parse()
+	if requestedTACACSLiveTLS(flag.CommandLine) {
+		return runTACACSLiveTLS(flag.CommandLine, *tacacsLiveTLS, *tacacsLiveTLSPin, *database, *secretDir, os.Stdout, os.Stderr)
+	}
 	if requestedTACACSClientAdmission(flag.CommandLine) {
 		return runTACACSClientAdmission(flag.CommandLine, *tacacsClientAdmission, *tacacsClientAdmissionPin, *database, *secretDir, os.Stdout, os.Stderr)
 	}

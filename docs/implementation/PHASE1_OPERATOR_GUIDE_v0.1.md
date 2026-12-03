@@ -80,6 +80,12 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
   [Native topology](NATIVE_TOPOLOGY_v0.1.md)
   [Bond and LACP](PORT_BOND_LACP_v0.1.md)
 
+  To change one VLAN across several Ports, open **Switching → VLANs** on
+  desktop with an empty Candidate. Select up to eight eligible Ports on the
+  page, review the before and after trunk lists, and stage the selection
+  together. If any selected Port changes before staging, review the selection
+  again. Validate and complete the shared Safe Apply workflow for the batch.
+
   For a repeatable access VLAN, create a private, revisioned template in
   **Changes → Drift**. Open the eligible Port, review the exact template
   revision and the current and proposed tags, then stage the draft. After the
@@ -92,7 +98,9 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
   Ports inventory by your retained confirmations. This filter uses the
   exact template revision and the current native Port identity. A later
   tag change can appear as drift while the original confirmation remains
-  in the history.
+  in the history. The evidence panel also checks the currently saved
+  profile revision separately. A profile edit leaves the confirmed
+  configuration in place until a new change is reviewed and applied.
 
 - **Identity.** Use Local for first login and console recovery. Retain a usable
   local break-glass administrator. The login contract contains a TACACS+
@@ -108,6 +116,10 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
   During an approved maintenance window, Manager can prepare the public
   client certificate request and retain its private key in the privileged
   SecretStore. [Manager client certificate request](../../tests/tacacs_qualification/README.md#manager-client-certificate-request)
+  After offline admission, the root Console can check mutual TLS against the
+  exact approved server endpoint. This checks the handshake only and leaves
+  the active authentication chain unchanged.
+  [Live TLS observation](../../tests/tacacs_qualification/README.md#bounded-live-mutual-tls-observation)
   The page shows when the current authorized administrator session signed in
   if Manager retains that session's Local sign-in evidence. Earlier sessions
   and pruned evidence can leave the result unverified. The sign-in uses the

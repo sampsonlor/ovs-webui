@@ -1,10 +1,17 @@
 import { test, expect } from '@playwright/test';
 import type { Page, BrowserContext, Request } from '@playwright/test';
 import type {
+  Accepted,
+  Candidate,
   InterfacePage,
+  Port,
+  PortsPage,
+  RequestReceipt,
   TopologyNode,
   Transaction,
+  Validation,
 } from '../../clients/typescript/public-v1.generated';
+import { receiptURL } from '../../clients/typescript/recovery';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { requestID } from '../../frontend/src/api';
@@ -2975,6 +2982,157 @@ test('Interface configuration withholding, empty filters, stale provider and ret
     expect(replacementURL.searchParams.get('limit')).toBe('25');
   } finally {
     vsctl('--if-exists', 'del-port', 'br-inv', 'if-retire');
+  }
+});
+
+test('VLAN membership rejects stale targets and rolls back both native Ports through shared Safe Apply', async ({page, context}) => {
+  const names = ['iso-ui-data', 'mcast-ui-data'];
+  const operator = 'browser-vlan-membership';
+  const originals = names.map((name) => ['vlan_mode', 'tag', 'trunks', 'cvlans'].map((field) => `${field}=${vsctl('get', 'Port', name, field)}`));
+  const nativeConfig = (name: string, trunks: boolean) => vsctl('--format=json',
+    '--columns=_uuid,interfaces,vlan_mode,tag,cvlans,other_config,protected' + (trunks ? ',trunks' : ''), 'list', 'Port', name);
+  const untouched = ['inv-p1', 'inv-p2'];
+  const untouchedBefore = untouched.map((name) => nativeConfig(name, true));
+  const admission: { posts: number; accepted?: Accepted } = {posts: 0};
+  try {
+    vsctl('set', 'Port', names[0], 'vlan_mode=trunk', 'tag=[]', 'trunks=10,20', 'cvlans=[]',
+      '--', 'set', 'Port', names[1], 'vlan_mode=native-tagged', 'tag=90', 'trunks=10,30', 'cvlans=[]');
+    await login(page, operator);
+    const filter = 'ui-data';
+    const initial: PortsPage = await get(context, '/ports?filter=' + filter);
+    const targets = names.map((name) => initial.items.find((item) => item.name === name));
+    expect(targets.every(Boolean)).toBe(true);
+    const [first, second] = targets as Port[];
+    await expect.poll(async () => {
+      const detail: Port = await get(context, '/ports/' + second.management_id);
+      return detail.vlan.native?.trunks;
+    }).toEqual([10, 30]);
+    await page.setViewportSize({width: 1000, height: 800});
+    await page.goto(fixture.origin + '/switching/vlans?filter=' + filter);
+    await expect(page.getByRole('heading', {name: 'VLANs', exact: true})).toBeVisible();
+    const title = page.getByText('Edit trunk VLAN membership across Ports', {exact: true});
+    await expect(title).toHaveCount(0);
+    await page.setViewportSize({width: 1440, height: 900});
+    await title.click();
+    await page.getByLabel('VLAN ID', {exact: true}).fill('40');
+    for (const name of names) await page.getByRole('checkbox', {name, exact: true}).check();
+    const review = page.getByRole('region', {name: 'Reviewed Port impact'});
+    const reviewButton = page.getByRole('button', {name: 'Review selected Ports'});
+    const stage = page.getByRole('button', {name: 'Stage reviewed VLAN memberships'});
+    await reviewButton.click();
+    await expect(review).toContainText('10, 20 → 10, 20, 40');
+    await expect(review).toContainText('10, 30 → 10, 30, 40');
+
+    vsctl('set', 'Port', names[1], 'trunks=10,30,70');
+    await expect.poll(async () => {
+      const detail: Port = await get(context, '/ports/' + second.management_id);
+      return detail.vlan.native?.trunks;
+    }).toEqual([10, 30, 70]);
+    const candidateResponse = () => page.waitForResponse((r) => r.request().method() === 'PATCH' && r.url().endsWith('/api/v1/candidate'));
+    const rejection = candidateResponse();
+    await stage.click();
+    const staleReply = await rejection;
+    expect(staleReply.status()).toBe(409);
+    expect(await staleReply.json()).toMatchObject({
+      code: 'VLAN_MEMBERSHIP_TARGET_CHANGED',
+      command_effect: 'not-started',
+      request_id: staleReply.request().headers()['idempotency-key'],
+      request_domain: 'workspace',
+    });
+    await expect(page.getByRole('alert').filter({hasText: 'The selected Port configuration changed.'})).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Recover original request', exact: true})).toHaveCount(0);
+    expect((await get(context, '/candidate')).intents).toEqual([]);
+    const unchangedFirst: Port = await get(context, '/ports/' + first.management_id);
+    expect(unchangedFirst.vlan.native?.trunks).toEqual([10, 20]);
+
+    await expect(reviewButton).toBeEnabled();
+    await reviewButton.click();
+    await expect(review).toContainText('10, 30, 70 → 10, 30, 40, 70');
+    const success = candidateResponse();
+    await stage.click();
+    expect((await success).status()).toBe(200);
+    const draft: Candidate = await (await success).json();
+    await expect(page).toHaveURL(fixture.origin + '/changes/candidates/' + draft.id);
+    expect(draft.intents).toHaveLength(2);
+    expect(draft.intents).toEqual(expect.arrayContaining([
+      expect.objectContaining({operation: 'port.vlan.set', object: expect.objectContaining({management_id: first.management_id}),
+        value: {vlan_mode: 'trunk', tag: null, trunks: [10, 20, 40], cvlans: []}}),
+      expect.objectContaining({operation: 'port.vlan.set', object: expect.objectContaining({management_id: second.management_id}),
+        value: {vlan_mode: 'native-tagged', tag: 90, trunks: [10, 30, 40, 70], cvlans: []}}),
+    ]));
+    const liveSecond: Port = await get(context, '/ports/' + second.management_id);
+    expect(liveSecond.vlan.native).toEqual({vlan_mode: 'native-tagged', tag: 90, trunks: [10, 30, 70], cvlans: []});
+    const beforeApply = names.map((name) => nativeConfig(name, true));
+    const preserved = names.map((name) => nativeConfig(name, false));
+    const validating = page.waitForResponse((r) => r.request().method() === 'POST' && r.url().endsWith('/api/v1/validations'));
+    await validate(page);
+    const validationAccepted: Accepted = await (await validating).json();
+    const validation: Validation = await get(context, '/validations/' + validationAccepted.resource_ref.id);
+    expect(validation).toMatchObject({candidate_id: draft.id, candidate_revision: draft.revision, usable: true, execution_ready: true});
+    expect(validation.diff).toEqual(expect.arrayContaining([
+      expect.objectContaining({object: expect.objectContaining({management_id: first.management_id}),
+        field: 'trunks', before: [10, 20], after: [10, 20, 40]}),
+      expect.objectContaining({object: expect.objectContaining({management_id: second.management_id}),
+        field: 'trunks', before: [10, 30, 70], after: [10, 30, 40, 70]}),
+    ]));
+    await prepareApply(page, operator);
+    expect(names.map((name) => nativeConfig(name, true))).toEqual(beforeApply);
+
+    await page.route('**/api/v1/transactions', async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      admission.posts++;
+      const actual = await route.fetch();
+      if (actual.status() !== 202) return route.fulfill({response: actual});
+      admission.accepted = await actual.json();
+      await route.abort('failed');
+    });
+    await page.getByRole('button', {name: 'Start Safe Apply', exact: true}).click();
+    const recover = page.getByRole('button', {name: 'Recover original request', exact: true});
+    await expect(recover).toBeVisible();
+    const accepted = admission.accepted;
+    if (!accepted) throw new Error('The real Safe Apply admission was unavailable');
+    const identity = {request_domain: 'management' as const, request_id: accepted.request_id, request_epoch: accepted.request_epoch};
+    const receiptRead = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().endsWith(receiptURL(identity)));
+    await recover.click();
+    const receipt: RequestReceipt = await (await receiptRead).json();
+    expect(receipt).toMatchObject({...identity, resource_ref: accepted.resource_ref,
+      job_ref: {kind: 'job', id: accepted.job_id}, correlation_id: accepted.correlation_id});
+    const tx = '/transactions/' + accepted.resource_ref.id;
+    await expect(page).toHaveURL(fixture.origin + '/changes' + tx);
+    await awaiting(page);
+    expect(admission.posts).toBe(1);
+    expect(await get(context, tx)).toMatchObject({candidate_id: draft.id, candidate_revision: draft.revision,
+      validation_id: validation.id, applied_outcome: 'applied', job_ref: receipt.job_ref});
+    expect(names.map((name) => JSON.parse(vsctl('get', 'Port', name, 'trunks')))).toEqual([[10, 20, 40], [10, 30, 40, 70]]);
+    expect(names.map((name) => nativeConfig(name, false))).toEqual(preserved);
+    expect(untouched.map((name) => nativeConfig(name, true))).toEqual(untouchedBefore);
+
+    await chooseDecision(page, 'Request rollback', 'rolled-back');
+    await page.reload();
+    await expect(page.getByTestId('safe-state')).toHaveText('rolled-back');
+    expect(await get(context, tx)).toMatchObject({phase: 'settled', safe_apply: 'rolled-back',
+      recovery_reason: 'rollback-applied-management-reachable', job_ref: receipt.job_ref,
+      rollback_evidence: {commit_outcome: 'committed', applied_outcome: 'applied'}});
+    expect(names.map((name) => nativeConfig(name, true))).toEqual(beforeApply);
+    expect(untouched.map((name) => nativeConfig(name, true))).toEqual(untouchedBefore);
+    const job = page.getByRole('link', {name: 'Execution Job', exact: true});
+    await expect(job).toHaveAttribute('href', '/operations/jobs/' + accepted.job_id);
+    await job.click();
+    await expect(page).toHaveURL(fixture.origin + '/operations/jobs/' + accepted.job_id);
+    await expect(page.getByRole('heading', {name: 'Jobs', exact: true})).toBeVisible();
+  } finally {
+    try {
+      if (admission.accepted) {
+        const tx = '/transactions/' + admission.accepted.resource_ref.id;
+        const state: Transaction = await get(context, tx);
+        if (state.allowed_actions.includes('rollback')) {
+          await command(context, tx + '/decisions', {decision: 'rollback', expected_sequence: state.sequence});
+          await expect.poll(async () => (await get(context, tx)).safe_apply).toBe('rolled-back');
+        }
+      }
+    } finally {
+      for (const [index, name] of names.entries()) vsctl('set', 'Port', name, ...originals[index]);
+    }
   }
 });
 

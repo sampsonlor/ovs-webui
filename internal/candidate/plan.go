@@ -280,6 +280,13 @@ func Review(c Candidate, s Snapshot) View {
 // field group/dependency requires an explicit, snapshot-bound user choice.
 func Prepare(e Envelope, cmd Command, s Snapshot) (Envelope, error) {
 	c := e.Candidate
+	if cmd.Operation == StageVLANMembership {
+		var err error
+		cmd, err = prepareVLANMembership(c, cmd, s)
+		if err != nil {
+			return e, err
+		}
+	}
 	c.Intents = append([]StoredIntent{}, c.Intents...)
 	// Any ordinary Candidate change invalidates Profile attribution. The
 	// dedicated stage path may attach new provenance after checking the recipe

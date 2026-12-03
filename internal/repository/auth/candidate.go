@@ -45,6 +45,24 @@ func (r *Repository) candidateSnapshot(ctx context.Context, bindings []plan.Bind
 	return p.CandidateSnapshot(ctx, bindings)
 }
 
+func checkVLANMembershipScope(ctx context.Context, q querier, claims authn.Claims, targets []plan.VLANMembershipTarget) error {
+	for _, cap := range []string{"workspace.read", "workspace.write", "configuration.read", "inventory.read", "state.read", "ovs.port.vlan.write"} {
+		if err := require(claims, cap, false, 0); err != nil {
+			return err
+		}
+	}
+	refs := make([]apitypes.Ref, 0, len(targets))
+	for _, target := range targets {
+		refs = append(refs, apitypes.Ref{Kind: "port", ID: target.Object.ManagementID})
+	}
+	err := checkRefs(ctx, q, claims, refs)
+	var problem *apitypes.Problem
+	if errors.As(err, &problem) && problem.Code == "NOT_FOUND" {
+		return apitypes.Fail(409, "VLAN_MEMBERSHIP_TARGET_CHANGED")
+	}
+	return err
+}
+
 // Captured originals and fresh Diff/checks are configuration evidence. A draft
 // preparation grant never substitutes the independent current read permission.
 func treeReadDenied(c plan.Candidate, caps []string) bool {
@@ -187,8 +205,19 @@ func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in
 	if treeStage && (!slices.Contains(c.Capabilities, "configuration.read") || !slices.Contains(c.Capabilities, treeCapability)) {
 		return out, apitypes.Fail(403, "CAPABILITY_DENIED")
 	}
-	if !transferring && (cmd.Operation == "stage" || cmd.Operation == "rebase") {
+	membershipStage := cmd.Operation == plan.StageVLANMembership
+	if membershipStage {
+		if err := r.store.Read(ctx, func(ctx context.Context, q *sql.Conn) error {
+			return checkVLANMembershipScope(ctx, q, c, cmd.VLANMembershipTargets)
+		}); err != nil {
+			return out, err
+		}
+	}
+	if !transferring && (cmd.Operation == "stage" || cmd.Operation == "rebase" || membershipStage) {
 		bindings := plan.Bindings(in.Envelope.Candidate)
+		for _, target := range cmd.VLANMembershipTargets {
+			bindings = append(bindings, target.Object)
+		}
 		for _, i := range cmd.Intents {
 			if i.Operation == plan.QoSCreate {
 				bindings = append(bindings, plan.Binding{Table: "QoS"})
@@ -217,6 +246,11 @@ func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in
 		}
 		if err := candidateFence(ctx, tx, in.Envelope, false); err != nil {
 			return err
+		}
+		if membershipStage {
+			if err := checkVLANMembershipScope(ctx, tx, currentClaims, cmd.VLANMembershipTargets); err != nil {
+				return err
+			}
 		}
 		if profileDraft {
 			for _, cap := range []string{"workspace.read", "state.read", "ovs.port.vlan.write"} {

@@ -1,15 +1,17 @@
 <script lang="ts">
   import Link from './Link.svelte';
+  import VlanMembershipEditor from './VlanMembershipEditor.svelte';
   import { controller, navigate, type Model } from './model';
   import { searchURL } from './navigation-query';
   import { has } from './policy';
   import { formatTime, label, type Locale } from './preferences';
+  import { canReviewVLANMembership } from './vlan-membership';
   import {
     canBrowseVlanPorts, explicitVlanMatch, explicitVlanRanges, portMembership,
     vlanNumber, vlanOverviewQuery, vlanOverviewURL,
   } from './vlan-overview';
 
-  let { model, locale, expert }: { model: Model; locale: Locale; expert: boolean } = $props();
+  let { model, locale, expert, desktop }: { model: Model; locale: Locale; expert: boolean; desktop: boolean } = $props();
   const t = (en: string, zh: string) => label(locale, en, zh);
   const permitted = $derived(canBrowseVlanPorts(model.session));
   const configuration = $derived(has(model.session, 'configuration.read'));
@@ -115,6 +117,11 @@
     {#if query.cursor}<Link href={vlanOverviewURL(query.filter, query.vlan)}>{t('Return to first page', '返回第一页')}</Link>{/if}
   </div>
 {:else}
+  {#if desktop && canReviewVLANMembership(model.session)}
+    {#key `${model.session?.principal_id}:${model.session?.request_epochs.workspace}:${model.query}`}
+      <VlanMembershipEditor ports={matched.map(({port}) => port)} {model} {locale} {desktop} />
+    {/key}
+  {/if}
   <section class="panel">
     <h2>{t('Port VLAN memberships', '端口 VLAN 成员关系')}</h2>
     {#if !configuration}

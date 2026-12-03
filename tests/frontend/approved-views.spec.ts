@@ -105,6 +105,36 @@ test('approved administration views preserve account permissions, locale and dep
   expect((await page.request.get(fixture.origin + '/api/v1/session')).status()).toBe(401);
 });
 
+test('the approved Dashboard opens at the root and preserves existing Overview links', async ({ page }) => {
+  const runtime = page.waitForResponse(reply => reply.request().method() === 'GET' &&
+    new URL(reply.url()).pathname === '/api/v1/runtime');
+  expect((await page.goto(fixture.origin + '/'))?.status()).toBe(200);
+  await signIn(page, 'browser-profile-confirmation');
+  expect((await runtime).status()).toBe(200);
+  const overview = page.getByRole('heading', { name: 'Management overview', exact: true });
+  await expect(overview).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Service readiness', exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Open Ports →', exact: true })).toHaveAttribute('href', '/ports');
+  await expect(page.getByText('Staged changes', { exact: true })).toBeVisible();
+  await expect(page.getByText('No transaction recorded', { exact: true })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Product domains', exact: true })
+    .getByRole('link', { name: 'Overview', exact: true })).toHaveAttribute('aria-current', 'page');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const aliasRuntime = page.waitForResponse(reply => reply.request().method() === 'GET' &&
+    new URL(reply.url()).pathname === '/api/v1/runtime');
+  expect((await page.goto(fixture.origin + '/overview'))?.status()).toBe(200);
+  expect((await aliasRuntime).status()).toBe(200);
+  await expect(page).toHaveURL(fixture.origin + '/overview');
+  await expect(overview).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Service readiness', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Start Safe Apply', exact: true })).toHaveCount(0);
+  const candidate = page.getByRole('link', { name: 'Open Candidate →', exact: true });
+  await candidate.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Candidate Workspace', exact: true })).toBeVisible();
+});
+
 test('global search links current Bridge results to a one-hop mobile view', async ({ page }) => {
   expect((await page.goto(fixture.origin + '/overview'))?.status()).toBe(200);
   await signIn(page, 'browser-page-search');
@@ -191,7 +221,7 @@ test('favorite Ports open only the exact current native identity', async ({ page
   const inventoryRead = page.waitForResponse((reply) =>
     reply.request().method() === 'GET' && reply.ok() &&
     new URL(reply.url()).pathname === '/api/v1/ports');
-  expect((await page.goto(fixture.origin + '/'))?.status()).toBe(200);
+  expect((await page.goto(fixture.origin + '/ports'))?.status()).toBe(200);
   await signIn(page, 'browser-page-reader');
   const inventory: PortsPage = await (await inventoryRead).json();
   const pinned = inventory.items[0];

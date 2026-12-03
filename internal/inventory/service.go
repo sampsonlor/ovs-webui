@@ -594,6 +594,11 @@ func (s *Service) read(ctx context.Context, op string, path map[string]string, q
 			if target, ok := candidate.AccessVLANProfileTargetFor(p, v.observation.Schema.Digest); ok {
 				item["access_vlan_profile_target"] = target
 			}
+			if op == "readPort" && slices.Contains(c.Capabilities, "workspace.read") {
+				if revision := candidate.VLANMembershipRevision(p, v.observation.Schema.Digest); revision != "" {
+					item["vlan_membership_review_revision"] = revision
+				}
+			}
 		}
 		bondEditable := fresh == "fresh" && candidate.BondFieldsEditable(p) && slices.Contains(c.Capabilities, "workspace.write") && slices.Contains(c.Capabilities, "ovs.port.bond.write")
 		item["bond_configuration"], item["bond_ownership"], item["bond_editable"] = p.Bond, p.BondAuthority, bondEditable

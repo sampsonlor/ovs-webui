@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { confirmedProfileFilterFor, profileApplicationEvidence, profileApplicationScope } from '../frontend/src/profile-application-evidence.ts';
+import { confirmedProfileFilterFor, confirmedProfileRevisionStatus, profileApplicationEvidence, profileApplicationScope } from '../frontend/src/profile-application-evidence.ts';
 
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const transaction = {
@@ -51,4 +51,15 @@ void test('confirmed profile evidence preserves the applied and observed tag wit
   assert.equal(profileApplicationEvidence(compare('drifted', 'PROFILE_TAG_DIFFERS', 120), transaction), null);
   assert.equal(profileApplicationEvidence(compare('matches', 'PROFILE_TAG_DIFFERS', 120), transaction), null);
   assert.equal(profileApplicationEvidence(compare('unsupported', 'PROFILE_CURRENT_UNSUPPORTED', 121), transaction), null);
+});
+
+void test('saved recipe revisions are compared independently of confirmed native state', () => {
+  const origin = evidence.proof.origin;
+  const saved = { id: origin.profile_id, revision: origin.profile_revision, version: 1,
+    managed_field: 'Port.tag', name: 'synthetic current recipe', vlan_tag: 120 };
+  const newer = { ...saved, revision: id(16), version: 2, vlan_tag: 122 };
+  assert.equal(confirmedProfileRevisionStatus(origin, { items: [saved] }), 'current');
+  assert.equal(confirmedProfileRevisionStatus(origin, { items: [newer] }), 'outdated');
+  assert.equal(confirmedProfileRevisionStatus(origin, { items: [{ ...newer, id: id(18) }] }), 'unknown');
+  assert.equal(confirmedProfileRevisionStatus(origin, { items: [saved, newer] }), 'unknown');
 });

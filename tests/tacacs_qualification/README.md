@@ -81,3 +81,31 @@ the staged key. An identical retry rechecks both the certificate path and each
 full signed CRL while it is current. The command withholds changed approvals
 or replacement certificates. Live mutual TLS and later AAA trial activation
 require separately verified current trust and Local emergency access.
+
+## Bounded live mutual TLS observation
+
+Follow an approved maintenance window and stop Manager before invoking the
+observer. The operator reviews the exact destination before running it. The
+root-owned manifest uses `ovs-webui.tacacs-live-tls.v1`, a canonical numeric
+`destination` with TCP port, and independently pinned `server_trust` and
+`client_admission` file references. Each reference contains its exact local
+`path` and `sha256`. Use the same admitted client manifest and currently valid
+CRLs. The destination cannot be a DNS name or the legacy TCP port 49.
+
+```sh
+sudo /usr/libexec/ovs-mgrd --inspect-tacacs-live-tls /etc/ovs-webui/tacacs-live.json \
+  --tacacs-live-tls-sha256 "$reviewed_live_manifest_sha256"
+```
+
+The observer performs three fresh TLS 1.3 handshakes. An observed result
+requires the verified server to reject an absent client certificate and a
+synthetic untrusted certificate, then request the admitted client certificate
+and emit a post-handshake ticket. The observer discards the ticket, never
+resumes a session and sends no application data or PAP. Both certificate
+chains and the signed revocation evidence are checked for freshness. This is
+an observation of those handshakes only. A server that emits no ticket yields
+an unproven observation even if its mutual TLS is valid. The command does
+not enable AAA or impose a session resumption setting on future sign-in.
+The observations apply individually to the reviewed connections, including
+when one endpoint and certificate front several server processes.
+[TLS 1.3 post-handshake messages](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.6)
