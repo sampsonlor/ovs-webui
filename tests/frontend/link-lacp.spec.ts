@@ -132,7 +132,7 @@ test('Link and LACP observes an exact native Port through one durable Job', asyn
 
   await page.goto(fixture.origin + '/admin/settings');
   await page.getByLabel('View depth', { exact: true }).selectOption('expert');
-  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.locator('#settings-language').selectOption('zh-CN');
   const apiResult = fixture.origin + `${diagnostic}/${accepted.job_id}`;
   let release = () => {};
   const hold = new Promise<void>((resolve) => { release = resolve; });

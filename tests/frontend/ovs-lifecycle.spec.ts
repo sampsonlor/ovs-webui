@@ -66,7 +66,7 @@ test('OVS Lifecycle distinguishes live daemon identity from missing package auth
   await expect(admission.getByRole('button')).toHaveCount(0);
 
   await page.goto(fixture.origin + '/admin/settings');
-  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.locator('#settings-language').selectOption('zh-CN');
   await page.goto(fixture.origin + path);
   await expect(page.getByRole('region', { name: 'OVSDB 绑定', exact: true })
     .getByText('已验证', { exact: true })).toBeVisible();

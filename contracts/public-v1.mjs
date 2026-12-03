@@ -388,6 +388,24 @@ s.InterfacePolicingIntent.description = 'Single controlled Interface ingress pol
 s.Intent = { oneOf: [ref('VlanIntent'), ...Object.keys(intentSchemas).map(ref)] };
 s.CandidateCommand.oneOf[0].properties.intents.items = ref('Intent');
 s.ProfileCommand = command({ name: string(), description: { type: 'string', maxLength: 4096 }, intents: array(ref('Intent'), 32) });
+const accessVLANProfileValues = { name: string(64), vlan_tag: integer(1, 4094) };
+s.AccessVLANProfile = closed({
+ id, revision: id, version: integer(1, 16), managed_field: { type: 'string', const: 'Port.tag' },
+ ...accessVLANProfileValues,
+});
+s.AccessVLANProfileList = closed({items:array(ref('AccessVLANProfile'),32)});
+s.AccessVLANProfileCommand = command(accessVLANProfileValues);
+const targetReviewRevision = { type:'string', pattern:'^[a-f0-9]{64}$' };
+s.AccessVLANProfileTarget = closed({
+ object:ref('ObjectBinding'), current_vlan_tag:integer(1,4094), target_revision:targetReviewRevision,
+});
+s.Port.properties.access_vlan_profile_target = ref('AccessVLANProfileTarget');
+s.AccessVLANProfileDraftReview = closed({
+ profile:ref('AccessVLANProfile'),target:ref('AccessVLANProfileTarget'),candidate_id:id,candidate_revision:id,
+});
+s.AccessVLANProfileDraftCommand = command({
+ profile_id:id,profile_revision:id,target_revision:targetReviewRevision,
+});
 s.LabelCommand = command({ name: string(), description: { type: 'string', maxLength: 4096 } });
 s.UserPortLabel = closed({
  port_id: id, instance_generation: id, label: {type:'string', maxLength:48},
@@ -839,6 +857,32 @@ api.paths['/ports/{port_id}/user-label'].get['x-service-state'] = 'implemented';
 api.paths['/ports/{port_id}/user-label'].patch['x-service-state'] = 'implemented';
 api.paths['/ports/{port_id}/user-label'].get.description = 'Read the current principal’s private label for a fresh confirmed Port identity. Empty text means no label. Changes are scoped to Web metadata.';
 api.paths['/ports/{port_id}/user-label'].patch.description = 'Replace or clear the current principal’s private label for the reviewed Port and instance generation. Empty text clears the label. Requires the current strong ETag and workspace receipt identity.';
+const profileDraftPath = '/ports/{port_id}/access-vlan-profile-draft';
+add(profileDraftPath,'get','readAccessVLANProfileDraft','AccessVLANProfileDraftReview','workspace.write',43,{
+ query:[param('profile_id','query',id,true),param('profile_revision','query',id,true)],
+});
+add(profileDraftPath,'patch','stageAccessVLANProfileDraft','Candidate','workspace.write',43,{
+ domain:'workspace',status:200,etag:true,body:'AccessVLANProfileDraftCommand',
+});
+Object.assign(api.paths[profileDraftPath].get, {'x-service-state':'implemented',
+ description:'Review an exact authorized existing access Port, the current private Profile revision and an empty Candidate. Uses fresh native and Manager field-authority evidence.'});
+Object.assign(api.paths[profileDraftPath].patch, {'x-service-state':'implemented',
+ description:'Stage only the reviewed access VLAN tag in the exact empty Candidate. Requires current Profile revision, target evidence, strong Candidate ETag and workspace receipt identity. No live configuration or binding is written by staging.'});
+for (const [path, method, operation, response, description] of [
+ ['/access-vlan-profiles','get','listAccessVLANProfiles','AccessVLANProfileList','List the latest revisions of the current principal’s private access VLAN Profiles.'],
+ ['/access-vlan-profiles','post','createAccessVLANProfile','AccessVLANProfile','Save the first immutable revision of a private access VLAN Profile.'],
+ ['/access-vlan-profiles/{profile_id}','get','readAccessVLANProfile','AccessVLANProfile','Read the current private Profile revision and its strong ETag.'],
+ ['/access-vlan-profiles/{profile_id}','patch','reviseAccessVLANProfile','AccessVLANProfile','Append an immutable Profile revision using the current strong ETag.'],
+ ['/access-vlan-profiles/{profile_id}/revisions/{revision_id}','get','readAccessVLANProfileRevision','AccessVLANProfile','Read the specified immutable revision of a private Profile.'],
+]) {
+ const write = method !== 'get';
+ add(path, method, operation, response, write ? 'workspace.write' : 'workspace.read', 43, {
+  kind:'access-vlan-profile',
+  ...(write ? {domain:'workspace',body:'AccessVLANProfileCommand',status:method === 'post' ? 201 : 200,etag:method === 'patch'} : {}),
+ });
+ Object.assign(api.paths[path][method], {'x-service-state':'implemented',
+  description: description + ' This recipe expresses desired Port.tag only and does not bind or reconfigure any Port.'});
+}
 add('/inventory/spanning-tree', 'get', 'listSpanningTreeObservations', 'SpanningTreeObservationPage', 'state.read', 43, {page:true, kind:'bridge'});
 add('/bridges/{bridge_id}/spanning-tree', 'get', 'readSpanningTreeObservation', 'SpanningTree', 'state.read', 43, {kind:'bridge'});
 api.paths['/inventory/spanning-tree'].get['x-service-state'] = 'implemented';
@@ -1075,3 +1119,6 @@ s.Job.properties.related_object_refs = array(ref('ResourceRef'), 32);
 
 pagePaths['SW-10'].push('/inventory/spanning-tree', '/bridges/{bridge_id}/spanning-tree');
 scopePaths['P1-SW-04'].push('/inventory/spanning-tree', '/bridges/{bridge_id}/spanning-tree');
+scopePaths['P1-SW-06'].push('/access-vlan-profiles', '/access-vlan-profiles/{profile_id}', '/access-vlan-profiles/{profile_id}/revisions/{revision_id}');
+pagePaths['SW-05'].push(profileDraftPath);
+scopePaths['P1-SW-06'].push(profileDraftPath);

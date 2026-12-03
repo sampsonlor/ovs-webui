@@ -28,6 +28,26 @@ func (p *planProvider) Read(context.Context, string, map[string]string, url.Valu
 func (p *planProvider) CandidateSnapshot(context.Context, []plan.Binding) (plan.Snapshot, error) {
 	return p.snapshot, p.failure
 }
+
+type exactProfilePlanProvider struct {
+	*planProvider
+}
+
+func (p exactProfilePlanProvider) CandidateSnapshot(ctx context.Context, bindings []plan.Binding) (plan.Snapshot, error) {
+	snapshot, err := p.planProvider.CandidateSnapshot(ctx, bindings)
+	if err != nil {
+		return snapshot, err
+	}
+	ports := make(map[string]plan.Port, len(bindings))
+	for _, binding := range bindings {
+		if port, ok := snapshot.Ports[binding.ManagementID]; ok && port.Binding == binding {
+			ports[binding.ManagementID] = port
+		}
+	}
+	snapshot.Ports = ports
+	return snapshot, nil
+}
+
 func planPointer[T any](v T) *T { return &v }
 func planRequestID() string     { id, _ := uuid.NewV7(); return id.String() }
 func planSetup(t *testing.T, r *Repository, login authn.LoginResult) (plan.Envelope, *planProvider, plan.Intent) {
@@ -69,6 +89,82 @@ func readPlanValidation(t *testing.T, r *Repository, g string, e plan.Envelope, 
 		t.Fatal(err, string(out.Body))
 	}
 	return v
+}
+
+func TestFormalValidationFromReviewedAccessVLANProfile(t *testing.T) {
+	r, _ := fixture(t)
+	admin := login(t, r, "admin", true)
+	e, provider, intent := planSetup(t, r, admin)
+	r.WithInventory(exactProfilePlanProvider{provider})
+	p := provider.snapshot.Ports[intent.Object.ManagementID]
+	p.Members, p.MemberKindsSupported = []string{repository.NewID()}, true
+	provider.snapshot.Ports[intent.Object.ManagementID] = p
+	if err := r.store.Write(testContext, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO generations VALUES(?,?,?)", p.Binding.Generation, []byte("{}"), 1); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO inventory_state(singleton,generation,state,reason,evidence) VALUES(1,?,'confirmed','fixture',?)",
+			p.Binding.Generation, []byte("{}")); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "INSERT INTO identities VALUES(?,?,?,?,?)",
+			p.Binding.ManagementID, p.Binding.Generation, "Port", p.Binding.OVSUUID, "active")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	target, ok := plan.AccessVLANProfileTargetFor(p, provider.snapshot.Schema)
+	if !ok {
+		t.Fatal("missing eligible target")
+	}
+	profile, revision := repository.NewID(), repository.NewID()
+	request := func(e plan.Envelope, tag int, targetRevision string) plan.PrepareRequest {
+		id := planRequestID()
+		body, _ := json.Marshal(map[string]any{
+			"request_id": id, "profile_id": profile, "profile_revision": revision, "target_revision": targetRevision,
+		})
+		return plan.PrepareRequest{
+			Envelope: e, ProfileVLANTag: tag, Command: authn.Command{
+				Method: "PATCH", URI: "/api/v1/ports/" + p.Binding.ManagementID + "/access-vlan-profile-draft",
+				RequestID: id, Epoch: e.Epoch, Precondition: `"` + e.Candidate.Revision + `"`, Payload: body,
+			},
+		}
+	}
+	withoutVLAN := execute(t, r, admin, "POST", "/roles", map[string]any{
+		"name": "Workspace without VLAN", "capabilities": []string{"workspace.read", "workspace.write", "configuration.read", "inventory.read"},
+	}, "").Receipt.Resource.ID
+	createUser(t, r, admin, "no-profile-vlan", withoutVLAN)
+	other := login(t, r, "no-profile-vlan", false)
+	otherEnvelope := e
+	otherEnvelope.Owner = other.Claims.PrincipalID
+	_, err := r.PrepareCandidate(testContext, other.Grant, request(otherEnvelope, 20, target.Revision))
+	wantCode(t, err, "CAPABILITY_DENIED")
+	_, err = r.PrepareCandidate(testContext, admin.Grant, request(e, 10, target.Revision))
+	wantCode(t, err, "PROFILE_ALREADY_MATCHES")
+	changed := p
+	changed.VLAN.Tag = planPointer(30)
+	provider.snapshot.Ports[p.Binding.ManagementID] = changed
+	_, err = r.PrepareCandidate(testContext, admin.Grant, request(e, 20, target.Revision))
+	wantCode(t, err, "PROFILE_TARGET_CHANGED")
+	replacement := p
+	replacement.Binding.OVSUUID = repository.NewID()
+	provider.snapshot.Ports[p.Binding.ManagementID] = replacement
+	_, err = r.PrepareCandidate(testContext, admin.Grant, request(e, 20, target.Revision))
+	wantCode(t, err, "PROFILE_TARGET_CHANGED")
+	provider.snapshot.Ports[p.Binding.ManagementID] = p
+	staged, err := r.PrepareCandidate(testContext, admin.Grant, request(e, 20, target.Revision))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := r.ValidateCandidate(testContext, admin.Grant, validationRequest(staged, admin.Claims.RequestEpoch))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := readPlanValidation(t, r, admin.Grant, staged, out.Receipt.Resource.ID)
+	if v.State != "passed" || len(v.Diff) != 4 || *provider.snapshot.Ports[p.Binding.ManagementID].VLAN.Tag != 10 ||
+		staged.Candidate.Intents[0].Object != p.Binding || *staged.Candidate.Intents[0].Value.Tag != 20 {
+		t.Fatal("Profile draft did not use ordinary Candidate validation")
+	}
 }
 func TestFormalValidationReceiptRestartAndIndependentBusinessOutcome(t *testing.T) {
 	r, options := fixture(t)

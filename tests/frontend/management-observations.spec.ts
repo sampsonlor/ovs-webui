@@ -169,7 +169,7 @@ test('Management pages render live readiness and read-only capability evidence',
   ).toHaveCount(0);
 
   await page.goto(fixture.origin + '/admin/settings');
-  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.locator('#settings-language').selectOption('zh-CN');
   await page.goto(fixture.origin + capabilities);
   const localizedRegistry = page.getByRole('region', { name: '能力注册表', exact: true });
   const localizedOpenFlow = localizedRegistry.getByRole('row', { name: /OpenFlow 观测/ });
@@ -234,7 +234,7 @@ test('Health access does not grant Capabilities access in Standard or Expert', a
   ).toHaveCount(0);
   await screenshot(page, 'capabilities-withheld');
   await page.goto(fixture.origin + '/admin/settings');
-  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.locator('#settings-language').selectOption('zh-CN');
   await page.goto(fixture.origin + capabilities);
   await expect(page.getByText('权限不足', { exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: '能力注册表', exact: true })).toHaveCount(0);

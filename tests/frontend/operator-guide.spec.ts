@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import type {
+  Accepted,
   Login,
   Port,
   RequestReceipt,
@@ -27,7 +28,7 @@ function postExample<T>(path: string): T {
 
 test.use({ trace: 'off', video: 'off', screenshot: 'off' });
 
-test('operator guide session and scoped token examples work against real OVS inventory', async ({ page }) => {
+test('operator guide scoped token issuance, recovery and revocation work against real OVS inventory', async ({ page }) => {
   const username = 'browser-operator-guide';
   const password = fixture.accounts[username];
   const origin = new URL(fixture.origin);
@@ -36,6 +37,10 @@ test('operator guide session and scoped token examples work against real OVS inv
 
   const sessions = '/api/v1/sessions';
   const tokens = '/api/v1/tokens';
+  const revocation = {
+    ...postExample<{ request_id: string }>(tokens + '/{token_id}/revocations'),
+    request_id: requestID(),
+  };
   const login = { ...postExample<Login>(sessions), username, password };
   const command = { ...postExample<TokenCommand>(tokens), request_id: requestID(),
     expires_at: new Date(Date.now() + 3600_000).toISOString() };
@@ -44,7 +49,7 @@ test('operator guide session and scoped token examples work against real OVS inv
 
   // Keep the session, CSRF and one-time bearer in the browser context. Return
   // only sanitized results, including when an HTTP or JSON check fails.
-  const result = await page.evaluate(async ({ sessions, tokens, login, command }) => {
+  const result = await page.evaluate(async ({ sessions, tokens, login, command, revocation }) => {
     const fetchExpected = async (step: string, path: string, status: number, init?: RequestInit) => {
       const response = await fetch(path, { ...init, cache: 'no-store', redirect: 'error' });
       if (response.status !== status) throw new Error(step + ' returned HTTP ' + response.status);
@@ -90,14 +95,34 @@ test('operator guide session and scoped token examples work against real OVS inv
       throw new Error('Bearer inventory did not preserve the native identity and withhold VLAN configuration.');
     await fetchExpected('Bearer configuration authority', '/api/v1/candidate', 403, bearer);
 
-    const receiptPath = '/api/v1/requests/' + command.request_id +
+    const receiptPath = (requestID: string) => '/api/v1/requests/' + requestID +
       '?' + new URLSearchParams({ domain: 'management', epoch });
-    const recovered = await fetchExpected('Original token receipt', receiptPath, 200);
+    const recovered = await fetchExpected('Original token receipt', receiptPath(command.request_id), 200);
     const receipt = await json<RequestReceipt>(recovered);
     if (receipt.request_id !== command.request_id || receipt.request_domain !== 'management' || receipt.request_epoch !== epoch ||
         receipt.resource_ref?.kind !== 'token' || receipt.resource_ref.id !== token.id || JSON.stringify(receipt).includes(token.secret))
       throw new Error('Recovery did not return only the matching token metadata.');
-    return { readiness: true, scopedInventory: true, receiptRecovery: true };
-  }, { sessions, tokens, login, command });
-  expect(result).toEqual({ readiness: true, scopedInventory: true, receiptRecovery: true });
+    const revoke = await json<Accepted>(await fetchExpected(
+      'Token revocation', tokens + '/' + encodeURIComponent(token.id) + '/revocations', 202,
+      post(revocation, { ...csrf, 'Idempotency-Key': revocation.request_id, 'X-OVS-Request-Epoch': epoch }),
+    ));
+    const revokeReceipt = await json<RequestReceipt>(
+      await fetchExpected('Original token revocation receipt', receiptPath(revocation.request_id), 200),
+    );
+    if (revoke.request_id !== revocation.request_id || revoke.request_domain !== 'management' ||
+        revoke.request_epoch !== epoch || revoke.resource_ref?.kind !== 'token' || revoke.resource_ref.id !== token.id ||
+        revokeReceipt.request_id !== revocation.request_id || revokeReceipt.request_domain !== 'management' ||
+        revokeReceipt.request_epoch !== epoch || revokeReceipt.resource_ref?.kind !== 'token' ||
+        revokeReceipt.resource_ref.id !== token.id || revokeReceipt.job_ref?.kind !== 'job' ||
+        typeof revoke.job_id !== 'string' || revokeReceipt.job_ref.id !== revoke.job_id ||
+        JSON.stringify(revokeReceipt).includes(token.secret))
+      throw new Error('Revocation did not return the expected token and Job evidence.');
+    await fetchExpected('Revoked bearer inventory', inventory, 401, bearer);
+    const activeSession = await json<Session>(await fetchExpected('Browser session after revocation', '/api/v1/session', 200));
+    const currentPort = await port('Browser inventory after revocation');
+    if (activeSession.principal_id !== session.principal_id || currentPort?.management_id !== observed.management_id)
+      throw new Error('Revoking the API credential altered the browser session or inventory identity.');
+    return { readiness: true, scopedInventory: true, receiptRecovery: true, scopedRevocation: true };
+  }, { sessions, tokens, login, command, revocation });
+  expect(result).toEqual({ readiness: true, scopedInventory: true, receiptRecovery: true, scopedRevocation: true });
 });

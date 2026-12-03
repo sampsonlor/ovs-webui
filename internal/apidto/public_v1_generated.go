@@ -143,24 +143,25 @@ func (v ObservedIntent) MarshalJSON() ([]byte, error) {
 }
 
 type Port struct {
-	ManagementId       Id                          `json:"management_id"`
-	OvsUuid            string                      `json:"ovs_uuid"`
-	InstanceGeneration Id                          `json:"instance_generation"`
-	ConfigRevision     Revision                    `json:"config_revision"`
-	Name               string                      `json:"name"`
-	BridgeRef          ResourceRef                 `json:"bridge_ref"`
-	InterfaceRefs      []ResourceRef               `json:"interface_refs"`
-	Kind               string                      `json:"kind"`
-	Vlan               VlanObservation             `json:"vlan"`
-	OvsLinkState       map[string]json.RawMessage  `json:"ovs_link_state"`
-	LinuxCarrier       map[string]json.RawMessage  `json:"linux_carrier"`
-	AllowedOperations  []string                    `json:"allowed_operations"`
-	QinqEditable       bool                        `json:"qinq_editable,omitempty"`
-	QinqEthertype      json.RawMessage             `json:"qinq_ethertype,omitempty"`
-	IsolationExecution IsolationExecution          `json:"isolation_execution,omitempty"`
-	QosBinding         map[string]json.RawMessage  `json:"qos_binding,omitempty"`
-	SpanningTree       SpanningTreePortObservation `json:"spanning_tree,omitempty"`
-	ExtraFields        map[string]json.RawMessage  `json:"-"`
+	ManagementId            Id                          `json:"management_id"`
+	OvsUuid                 string                      `json:"ovs_uuid"`
+	InstanceGeneration      Id                          `json:"instance_generation"`
+	ConfigRevision          Revision                    `json:"config_revision"`
+	Name                    string                      `json:"name"`
+	BridgeRef               ResourceRef                 `json:"bridge_ref"`
+	InterfaceRefs           []ResourceRef               `json:"interface_refs"`
+	Kind                    string                      `json:"kind"`
+	Vlan                    VlanObservation             `json:"vlan"`
+	OvsLinkState            map[string]json.RawMessage  `json:"ovs_link_state"`
+	LinuxCarrier            map[string]json.RawMessage  `json:"linux_carrier"`
+	AllowedOperations       []string                    `json:"allowed_operations"`
+	QinqEditable            bool                        `json:"qinq_editable,omitempty"`
+	QinqEthertype           json.RawMessage             `json:"qinq_ethertype,omitempty"`
+	IsolationExecution      IsolationExecution          `json:"isolation_execution,omitempty"`
+	QosBinding              map[string]json.RawMessage  `json:"qos_binding,omitempty"`
+	AccessVlanProfileTarget AccessVLANProfileTarget     `json:"access_vlan_profile_target,omitempty"`
+	SpanningTree            SpanningTreePortObservation `json:"spanning_tree,omitempty"`
+	ExtraFields             map[string]json.RawMessage  `json:"-"`
 }
 
 func (v *Port) UnmarshalJSON(data []byte) error {
@@ -2028,6 +2029,39 @@ type ProfileCommand struct {
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	Intents     []Intent  `json:"intents"`
+}
+type AccessVLANProfile struct {
+	Id           Id     `json:"id"`
+	Revision     Id     `json:"revision"`
+	Version      int64  `json:"version"`
+	ManagedField string `json:"managed_field"`
+	Name         string `json:"name"`
+	VlanTag      int64  `json:"vlan_tag"`
+}
+type AccessVLANProfileList struct {
+	Items []AccessVLANProfile `json:"items"`
+}
+type AccessVLANProfileCommand struct {
+	RequestId RequestId `json:"request_id"`
+	Name      string    `json:"name"`
+	VlanTag   int64     `json:"vlan_tag"`
+}
+type AccessVLANProfileTarget struct {
+	Object         ObjectBinding `json:"object"`
+	CurrentVlanTag int64         `json:"current_vlan_tag"`
+	TargetRevision string        `json:"target_revision"`
+}
+type AccessVLANProfileDraftReview struct {
+	Profile           AccessVLANProfile       `json:"profile"`
+	Target            AccessVLANProfileTarget `json:"target"`
+	CandidateId       Id                      `json:"candidate_id"`
+	CandidateRevision Id                      `json:"candidate_revision"`
+}
+type AccessVLANProfileDraftCommand struct {
+	RequestId       RequestId `json:"request_id"`
+	ProfileId       Id        `json:"profile_id"`
+	ProfileRevision Id        `json:"profile_revision"`
+	TargetRevision  string    `json:"target_revision"`
 }
 type LabelCommand struct {
 	RequestId   RequestId `json:"request_id"`

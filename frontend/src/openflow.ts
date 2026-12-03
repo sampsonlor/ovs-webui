@@ -1,5 +1,6 @@
 import type { OpenFlowReadPage, OpenFlowReadQuery, OpenFlowReadRow, Session } from '../../clients/typescript/public-v1.generated';
 import { has } from './policy.ts';
+import { label, type Locale } from './preferences.ts';
 
 export const openFlowRoute = '/switching/openflow';
 export const openFlowFlowsRoute = '/switching/openflow/flows';
@@ -148,17 +149,18 @@ export function matchesOpenFlowExport(exported: OpenFlowReadPage, original: Open
     JSON.stringify(exported.evidence.meter_rows) === JSON.stringify(original.evidence.meter_rows);
 }
 
-const reasons = new Map([
-  ['OPENFLOW_SNAPSHOT_UNAVAILABLE', 'This OpenFlow snapshot is unavailable or expired. Observe again to create a new snapshot.'],
-  ['OPENFLOW_SCOPE_CHANGED', 'The Bridge instance changed. Observe its current scope again.'],
-  ['OPENFLOW_AUTHORITY_CHANGED', 'OpenFlow permissions changed. Refresh the session and scope.'],
-  ['OPENFLOW_SOURCE_UNAVAILABLE', 'This Bridge has no available qualified OpenFlow source.'],
-  ['OPENFLOW_INVENTORY_UNAVAILABLE', 'Current Bridge identity could not be verified.'],
-  ['OPENFLOW_SNAPSHOT_CAPACITY', 'The snapshot limit has been reached. Wait for a retained snapshot to expire.'],
-  ['INVALID_OPENFLOW_PAGE', 'This page is outside the retained snapshot.'],
-  ['OPENFLOW_VIEW_MISMATCH', 'The response does not match the requested snapshot. Observe the Bridge again.'],
+const reasons = new Map<string, readonly [string, string]>([
+  ["OPENFLOW_SNAPSHOT_UNAVAILABLE", ["This OpenFlow snapshot is unavailable or expired. Observe again to create a new snapshot.", "此 OpenFlow 快照不可用或已过期。请重新观测以创建快照。"]],
+  ["OPENFLOW_SCOPE_CHANGED", ["The Bridge instance changed. Observe its current scope again.", "网桥实例已变更。请重新观测当前范围。"]],
+  ["OPENFLOW_AUTHORITY_CHANGED", ["OpenFlow permissions changed. Refresh the session and scope.", "OpenFlow 权限已变更。请刷新会话和观测范围。"]],
+  ["OPENFLOW_SOURCE_UNAVAILABLE", ["This Bridge has no available qualified OpenFlow source.", "此网桥没有可用且符合要求的 OpenFlow 来源。"]],
+  ["OPENFLOW_INVENTORY_UNAVAILABLE", ["Current Bridge identity could not be verified.", "当前网桥标识无法验证。"]],
+  ["OPENFLOW_SNAPSHOT_CAPACITY", ["The snapshot limit has been reached. Wait for a retained snapshot to expire.", "快照数量已达上限。请等待已保留的快照过期。"]],
+  ["INVALID_OPENFLOW_PAGE", ["This page is outside the retained snapshot.", "此页超出已保留快照的范围。"]],
+  ["OPENFLOW_VIEW_MISMATCH", ["The response does not match the requested snapshot. Observe the Bridge again.", "响应与请求的快照不匹配。请重新观测此网桥。"]],
 ]);
 
-export function openFlowReason(code: string): string {
-  return reasons.get(code) ?? 'Current OpenFlow evidence is unavailable.';
+export function openFlowReason(code: string, locale: Locale = 'en-US'): string {
+  const reason = reasons.get(code);
+  return reason ? label(locale, ...reason) : label(locale, 'Current OpenFlow evidence is unavailable.', '当前 OpenFlow 证据不可用。');
 }

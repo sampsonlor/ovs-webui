@@ -96,6 +96,8 @@ func workspaceDraftCapabilities(operation string) []string {
 		return []string{"config.stage"}
 	case "importVLANConfiguration", "restoreVLANCheckpointToCandidate":
 		return []string{"configuration.import", "workspace.write", "ovs.port.vlan.write"}
+	case "stageAccessVLANProfileDraft":
+		return []string{"workspace.read", "workspace.write", "state.read", "ovs.port.vlan.write"}
 	default:
 		return nil
 	}
@@ -121,6 +123,12 @@ func (w *Workspace) Read(ctx context.Context, s publicapi.Subject, q publicapi.Q
 		}
 		var labelReceipt, historical bool
 		receipt, err := w.receipts.Find(ctx, s.ID, epoch, q.Path["request_id"], func(ctx context.Context, op string, ref *apitypes.Ref) error {
+			if op == "createAccessVLANProfile" || op == "reviseAccessVLANProfile" {
+				if ref == nil || ref.Kind != accessVLANProfileKind || !apitypes.ManagementID(ref.ID) {
+					return apitypes.Fail(403, "RESOURCE_DENIED")
+				}
+				return w.authorize(ctx, s, "workspace.read")
+			}
 			if op == "saveUserPortLabel" {
 				labelReceipt = true
 				var err error
@@ -275,11 +283,26 @@ func (w *Workspace) Execute(ctx context.Context, s publicapi.Subject, q publicap
 	if prior, found, err := w.receipts.Replay(ctx, c, authorize); err != nil || found {
 		return prior, err
 	}
+	profileStage := q.Operation.ID == "stageAccessVLANProfileDraft"
+	var selected profileDraftSelection
+	var tag int
+	if profileStage {
+		if json.Unmarshal(c.Payload, &selected) != nil {
+			return out, profileCommandRejection(422, "INVALID_ACCESS_VLAN_PROFILE")
+		}
+		p, err := w.loadDraftProfile(ctx, s.ID, selected)
+		if err != nil {
+			return out, err
+		}
+		tag = p.Tag
+	}
 	e, err := w.envelope(ctx, s.ID)
 	if err != nil {
 		return out, err
 	}
-	prepared, err := w.manager.PrepareCandidate(ctx, s.Credential, candidate.PrepareRequest{Envelope: e, Command: authCommand(c)})
+	prepared, err := w.manager.PrepareCandidate(ctx, s.Credential, candidate.PrepareRequest{
+		Envelope: e, Command: authCommand(c), ProfileVLANTag: tag,
+	})
 	if err != nil {
 		return out, err
 	}
@@ -300,6 +323,15 @@ func (w *Workspace) Execute(ctx context.Context, s publicapi.Subject, q publicap
 		if current.Candidate.Revision != e.Candidate.Revision || c.Precondition != `"`+current.Candidate.Revision+`"` {
 			return requests.Mutation{}, apitypes.Fail(412, "ETAG_MISMATCH")
 		}
+		if profileStage {
+			p, err := currentDraftProfile(ctx, tx, s.ID, selected)
+			if err != nil {
+				return requests.Mutation{}, err
+			}
+			if p.Tag != tag {
+				return requests.Mutation{}, apitypes.Fail(503, "PROFILE_STORAGE_INVALID")
+			}
+		}
 		var reservations int
 		if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM candidate_execution_reservations WHERE owner_id=?", s.ID).Scan(&reservations); err != nil {
 			return requests.Mutation{}, err
@@ -314,7 +346,7 @@ func (w *Workspace) Execute(ctx context.Context, s publicapi.Subject, q publicap
 		}
 		return requests.Mutation{Status: 200, Body: body, Resource: &apitypes.Ref{Kind: "candidate", ID: e.Candidate.ID}, Terminal: true}, nil
 	})
-	if err == nil {
+	if err == nil && !out.Replayed {
 		_, _ = w.manager.ReadCandidate(ctx, s.Credential, candidate.ReadRequest{Envelope: prepared})
 	}
 	return out, err

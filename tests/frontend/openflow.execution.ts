@@ -81,6 +81,11 @@ test('qualified OpenFlow observes exact native scope, exports its original snaps
       code: 'CAPABILITY_DENIED',
     });
 
+    // Prepare the same-session Settings tab before taking the 30-second snapshot.
+    const settings = await page.context().newPage();
+    await settings.goto(`${fixture.origin}/admin/settings`);
+    await expect(settings.locator('#settings-language')).toHaveValue('en-US');
+
     const captures: string[] = [];
     const mutations: string[] = [];
     page.on('request', (request) => {
@@ -227,6 +232,27 @@ test('qualified OpenFlow observes exact native scope, exports its original snaps
     expect(JSON.parse(readFileSync((await download.path())!, 'utf8'))).toEqual(
       observed,
     );
+
+    await settings.locator('#settings-language').selectOption('zh-CN');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+    const localized = page.getByRole('region', { name: '原始快照', exact: true });
+    await expect(localized.getByText('仅元数据', { exact: true })).toBeVisible();
+    await expect(localized.getByText(fixture.cookie, { exact: true })).toBeVisible();
+    const time = localized.locator('time');
+    await expect(time.first()).toHaveAttribute('datetime', observed.snapshot.observed_at);
+    await expect(time.nth(1)).toHaveAttribute('datetime', observed.snapshot.expires_at);
+    const localizedTime = await time.first().evaluate((element) => ({
+      text: element.textContent?.trim(),
+      expected: new Intl.DateTimeFormat('zh-CN', {
+        year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+        second: '2-digit', timeZoneName: 'short',
+      }).format(new Date(element.getAttribute('datetime')!)),
+    }));
+    expect(localizedTime.text).toBe(localizedTime.expected);
+    await expect(page.getByText('组 17 · 类型 0', { exact: true })).toBeVisible();
+    await settings.locator('#settings-language').selectOption('en-US');
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
+    await settings.close();
 
     await deniedPage.goto(`${fixture.origin}${viewer}?snapshot=${id}&offset=0`);
     await expect(

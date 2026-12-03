@@ -249,8 +249,9 @@ type Validation struct {
 	ExecutionReady    bool          `json:"execution_ready"`
 }
 type PrepareRequest struct {
-	Envelope Envelope      `json:"envelope"`
-	Command  authn.Command `json:"command"`
+	Envelope       Envelope      `json:"envelope"`
+	Command        authn.Command `json:"command"`
+	ProfileVLANTag int           `json:"profile_vlan_tag,omitempty"`
 }
 type ValidateRequest struct {
 	Envelope Envelope      `json:"envelope"`

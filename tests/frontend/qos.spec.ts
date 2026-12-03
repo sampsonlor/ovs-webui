@@ -158,6 +158,30 @@ test('Native QoS reads shared Port bindings, explicit Queue zero and a restricte
       fullPage: true,
     });
 
+    await page.goto(fixture.origin + '/admin/settings');
+    await page.locator('#settings-language').selectOption('zh-CN');
+    await page.goto(href);
+    await expect(page.getByRole('heading', { name: 'QoS 与队列', exact: true })).toBeVisible();
+    const localizedShared = page.getByRole('table', { name: '已观测的 QoS 配置' })
+      .getByRole('row').filter({ hasText: 'linux-htb' });
+    await expect(localizedShared).toContainText('多个端口共享');
+    await localizedShared.getByRole('link').click();
+    await expect(page.getByRole('heading', { name: '原生配置', exact: true })).toBeVisible();
+    await expect(page.getByText('linux-htb', { exact: true })).toBeVisible();
+    const queueRegion = page.getByRole('region', { name: '此 QoS 配置中的队列编号' });
+    await queueRegion.focus();
+    await expect(queueRegion).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(() => queueRegion.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+    const localizedDefault = queueRegion.getByRole('row').filter({ hasText: '0（默认）' });
+    await expect(localizedDefault).toContainText('100000 bit/s');
+    await expect(localizedDefault.getByRole('cell', { name: '0', exact: true })).toBeVisible();
+    await expect(page.getByText('观测调度器和队列需要唯一的端口绑定。', { exact: true })).toBeVisible();
+    await page.screenshot({
+      path: 'test-results/frontend-evidence/qos-mobile-zh.png',
+      fullPage: true,
+    });
+
     const restricted = await browser.newPage({ ignoreHTTPSErrors: true });
     try {
       await login(restricted, 'browser-qos-observer');

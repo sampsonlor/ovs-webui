@@ -58,7 +58,7 @@ test('DPDK and Offload keep native OVS configuration, reported runtime and Linux
   await expect(hardware.getByText('unknown', { exact: true })).toBeVisible();
   await expect(hardware.getByText('HARDWARE_OFFLOAD_RUNTIME_UNOBSERVED', { exact: true })).toBeVisible();
   await page.goto(fixture.origin + '/admin/settings');
-  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.locator('#settings-language').selectOption('zh-CN');
   await page.goto(fixture.origin + '/visibility/dpdk');
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
   const runtimeZh = page.getByRole('region', { name: 'OVS 报告的运行态', exact: true });

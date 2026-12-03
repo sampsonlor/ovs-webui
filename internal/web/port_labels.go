@@ -72,7 +72,7 @@ func (w *Workspace) checkPortLabelAuthority(ctx context.Context, s publicapi.Sub
 	return nil
 }
 
-func (w *Workspace) readPortLabelInventory(ctx context.Context, s publicapi.Subject, uri string, selection *authn.PortLabelSelection) (authn.Response, error) {
+func (w *Workspace) readWorkspaceInventory(ctx context.Context, s publicapi.Subject, uri string, selection *authn.PortLabelSelection) (authn.Response, error) {
 	query := authn.Query{Method: "GET", URI: uri, PortLabelSelection: selection}
 	if reader, ok := w.auth.(interface {
 		ReadInventory(context.Context, string, authn.Query) (authn.Response, error)
@@ -83,7 +83,7 @@ func (w *Workspace) readPortLabelInventory(ctx context.Context, s publicapi.Subj
 }
 
 func (w *Workspace) currentPortLabelScope(ctx context.Context, s publicapi.Subject, port, capability string) (portLabelScope, error) {
-	result, err := w.readPortLabelInventory(ctx, s, "/api/v1/ports/"+port, nil)
+	result, err := w.readWorkspaceInventory(ctx, s, "/api/v1/ports/"+port, nil)
 	if err != nil {
 		return portLabelScope{}, err
 	}
@@ -185,7 +185,7 @@ func (w *Workspace) authorizePortLabelReceipt(ctx context.Context, s publicapi.S
 		}
 		return false, err
 	}
-	result, err := w.readPortLabelInventory(ctx, s, "/api/v1/inventory", nil)
+	result, err := w.readWorkspaceInventory(ctx, s, "/api/v1/inventory", nil)
 	if err != nil {
 		return false, err
 	}

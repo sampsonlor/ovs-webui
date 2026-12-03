@@ -138,6 +138,22 @@ test('native static tunnel review separates configuration, permission, dynamic o
     ),
   ).toBeVisible();
   await screen(page, 'expert');
+  await page.goto(fixture.origin + '/admin/settings');
+  await page.locator('#settings-language').selectOption('zh-CN');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await page.goto(href);
+  const localized = page.getByRole('region', { name: '原生静态隧道', exact: true });
+  await expect(localized.getByRole('heading', { name: '隧道', exact: true })).toBeVisible();
+  await expect(localized.getByText('192.0.2.20', { exact: true })).toBeVisible();
+  await expect(localized.locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}T/);
+  await expect(localized.getByRole('link', { name: '查看端口', exact: true }))
+    .toHaveAttribute('href', '/ports/' + new URL(href).pathname.split('/').at(-1));
+  await expect(localized.getByRole('button', { name: '暂存隧道变更', exact: true })).toHaveCount(0);
+  await screen(page, 'zh-reader');
+  await page.goto(fixture.origin + '/admin/settings');
+  await page.locator('#settings-language').selectOption('en-US');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
+  await page.goto(href);
   await page
     .getByRole('button', { name: 'Toggle color theme', exact: true })
     .click();

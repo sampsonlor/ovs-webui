@@ -128,6 +128,11 @@ func (a *Authentication) Allow(ctx context.Context, s publicapi.Subject, capabil
 		}
 		return nil
 	}
+	if len(refs) == 1 && refs[0].Kind == accessVLANProfileKind && apitypes.ManagementID(refs[0].ID) &&
+		(capability == "workspace.read" || capability == "workspace.write") {
+		// Profile identity and ownership are verified by the typed Web metadata reader/writer.
+		refs = nil
+	}
 	c, err := a.manager.CheckAuth(ctx, s.Credential, authn.Check{Capability: capability, Resources: refs})
 	if err != nil {
 		return authError(err)
@@ -213,6 +218,18 @@ func (a *Authentication) Session(ctx context.Context, s publicapi.Subject, q pub
 }
 func (a *Authentication) Read(ctx context.Context, s publicapi.Subject, q publicapi.Query) (publicapi.Response, error) {
 	switch q.Operation.ID {
+	case "readAccessVLANProfileDraft":
+		if a.workspace == nil {
+			return publicapi.Response{}, apitypes.Fail(503, "WORKSPACE_UNAVAILABLE")
+		}
+		out, err := a.workspace.readAccessVLANProfileDraft(ctx, s, q)
+		return out, authError(err)
+	case "listAccessVLANProfiles", "readAccessVLANProfile", "readAccessVLANProfileRevision":
+		if a.workspace == nil {
+			return publicapi.Response{}, apitypes.Fail(503, "WORKSPACE_UNAVAILABLE")
+		}
+		out, err := a.workspace.readAccessVLANProfiles(ctx, s, q)
+		return out, authError(err)
 	case "readHealth", "listCapabilities", "readCapability":
 		return a.readRuntimeHealth(ctx, s, q)
 	case "listPorts":
@@ -282,6 +299,12 @@ func (a *Authentication) Read(ctx context.Context, s publicapi.Subject, q public
 }
 func (a *Authentication) Execute(ctx context.Context, s publicapi.Subject, q publicapi.Query, c requests.Command) (apitypes.Result, error) {
 	switch q.Operation.ID {
+	case "createAccessVLANProfile", "reviseAccessVLANProfile":
+		if a.workspace == nil {
+			return apitypes.Result{}, apitypes.Fail(503, "WORKSPACE_UNAVAILABLE")
+		}
+		out, err := a.workspace.writeAccessVLANProfile(ctx, s, q.Path["profile_id"], c)
+		return out, authError(err)
 	case "saveUserPortLabel":
 		if a.workspace == nil {
 			return apitypes.Result{}, apitypes.Fail(503, "WORKSPACE_UNAVAILABLE")
@@ -296,7 +319,7 @@ func (a *Authentication) Execute(ctx context.Context, s publicapi.Subject, q pub
 			}
 		}
 		return out, err
-	case "changeCandidate", "createValidation", "createTransaction", "importVLANConfiguration", "restoreVLANCheckpointToCandidate":
+	case "changeCandidate", "createValidation", "createTransaction", "importVLANConfiguration", "restoreVLANCheckpointToCandidate", "stageAccessVLANProfileDraft":
 		if a.workspace == nil {
 			return apitypes.Result{}, apitypes.Fail(503, "WORKSPACE_UNAVAILABLE")
 		}
@@ -305,6 +328,13 @@ func (a *Authentication) Execute(ctx context.Context, s publicapi.Subject, q pub
 		// These draft-only rejections occur before web.db commits the Candidate.
 		// Other failures, especially validation/execution handoffs, remain unknown.
 		var problem *apitypes.Problem
+		if q.Operation.ID == "stageAccessVLANProfileDraft" && errors.As(err, &problem) {
+			switch problem.Code {
+			case "PROFILE_REVISION_CHANGED", "PROFILE_CANDIDATE_NOT_EMPTY", "PROFILE_TARGET_CHANGED", "PROFILE_ALREADY_MATCHES",
+				"INVALID_ACCESS_VLAN_PROFILE", "ETAG_MISMATCH", "CANDIDATE_RESERVED", "NOT_FOUND", "CAPABILITY_DENIED":
+				problem.CommandEffect = "not-started"
+			}
+		}
 		if q.Operation.ID == "changeCandidate" && errors.As(err, &problem) {
 			switch problem.Code {
 			case "ETAG_MISMATCH", "CONFLICT_SNAPSHOT_CHANGED", "RESOLUTION_REQUIRED", "INVALID_RESOLUTION", "INVALID_INTENT", "UNSUPPORTED_CONFIGURATION", "INTENT_BINDING_MISMATCH", "DUPLICATE_FIELD_INTENT", "OBJECT_BINDING_CHANGED", "NATIVE_CONFIGURATION_UNKNOWN", "CANDIDATE_RESERVED", "CANDIDATE_CONSUMED", "CONFIG_MIGRATION_RESTAGE_REQUIRED":
