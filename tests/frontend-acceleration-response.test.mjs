@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { validAccelerationEvidence } from '../frontend/src/acceleration.ts';
 
-test('acceleration view distinguishes missing and unavailable runtime evidence', () => {
+void test('acceleration view distinguishes missing and unavailable runtime evidence', () => {
   assert.equal(validAccelerationEvidence({}), false);
   assert.equal(validAccelerationEvidence({ ovs: { state: 'ready' } }), false);
   assert.equal(validAccelerationEvidence({ ovs: { state: 'unknown' } }), true);
@@ -11,7 +11,7 @@ test('acceleration view distinguishes missing and unavailable runtime evidence',
   assert.equal(validAccelerationEvidence({ ovs: { state: 'stale' }, host: { state: 'observed' } }), false);
 });
 
-test('observed acceleration blocks incomplete nested samples and non-numeric pool values', () => {
+void test('observed acceleration blocks incomplete nested samples and non-numeric pool values', () => {
   const sample = { state: 'observed', value: 0 };
   const absent = { state: 'unknown' };
   const snapshot = {
