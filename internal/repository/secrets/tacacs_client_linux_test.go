@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -17,7 +18,11 @@ import (
 
 func TestTACACSClientCSRWriteOnceAndFailsClosed(t *testing.T) {
 	ctx := t.Context()
-	opts := sqlite.Options{Path: filepath.Join(t.TempDir(), "manager.db"), Kind: repository.Manager, SoftwareVersion: "csr-test"}
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	opts := sqlite.Options{Path: filepath.Join(root, "manager.db"), Kind: repository.Manager, SoftwareVersion: "csr-test"}
 	if err := sqlite.Initialize(ctx, opts); err != nil {
 		t.Fatal(err)
 	}

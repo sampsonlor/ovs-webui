@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"flag"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -17,6 +18,9 @@ import (
 func TestOfflineTACACSClientCSRRespectsManagerGuard(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	database, keyDir := filepath.Join(root, "manager.db"), filepath.Join(root, "secret-keys")
 	opts := sqlite.Options{Path: database, Kind: repository.Manager, SoftwareVersion: buildinfo.SoftwareVersion()}
 	if err := sqlite.Initialize(ctx, opts); err != nil {

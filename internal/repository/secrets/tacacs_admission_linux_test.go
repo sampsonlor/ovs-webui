@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"math/big"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -27,7 +28,11 @@ import (
 
 func TestAdmissionSealsOnceIntoExistingManagerCSR(t *testing.T) {
 	ctx := t.Context()
-	opts := sqlite.Options{Path: filepath.Join(t.TempDir(), "manager.db"), Kind: repository.Manager, SoftwareVersion: "admission-test"}
+	root := t.TempDir()
+	if err := os.Chmod(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	opts := sqlite.Options{Path: filepath.Join(root, "manager.db"), Kind: repository.Manager, SoftwareVersion: "admission-test"}
 	if err := sqlite.Initialize(ctx, opts); err != nil {
 		t.Fatal(err)
 	}
