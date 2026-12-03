@@ -14,6 +14,7 @@ const fixture: {
 } = JSON.parse(readFileSync(fixturePath, 'utf8'));
 
 const viewer = '/switching/openflow';
+const groupsViewer = `${viewer}/groups-meters`;
 const api = '/api/v1';
 const observations = `/openflow/bridges/${fixture.bridgeId}/snapshots`;
 const observer = 'browser-fdb-observer';
@@ -254,6 +255,17 @@ test('qualified OpenFlow observes exact native scope, exports its original snaps
     await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
     await settings.close();
 
+    const flows = `/switching/openflow/flows?snapshot=${id}&offset=0`;
+    const flowsLink = page.getByRole('navigation', { name: 'OpenFlow views', exact: true })
+      .getByRole('link', { name: 'Flows', exact: true });
+    await expect(flowsLink).toHaveAttribute('href', flows);
+    await flowsLink.click();
+    await expect(page).toHaveURL(`${fixture.origin}${flows}`);
+    await expect(page.getByRole('heading', { name: 'Flows', exact: true })).toBeVisible();
+    await expect(rows.getByRole('cell', { name: '405', exact: true })).toBeVisible();
+    await expect(original.locator('time').first()).toHaveAttribute('datetime', observed.snapshot.observed_at);
+    await expect(page.getByRole('region', { name: 'Group and Meter configuration', exact: true })).toHaveCount(0);
+
     await deniedPage.goto(`${fixture.origin}${viewer}?snapshot=${id}&offset=0`);
     await expect(
       deniedPage.getByText(
@@ -303,6 +315,95 @@ test('qualified OpenFlow observes exact native scope, exports its original snaps
     const deniedList = await deniedContext.request.get(`${fixture.origin}${controllerAPI}?limit=25`);
     expect(deniedList.status()).toBe(403);
     expect(await deniedList.json()).toMatchObject({ code: 'CAPABILITY_DENIED' });
+    expect(deniedReads).toEqual([]);
+    expect(captures).toHaveLength(1);
+    expect(mutations).toEqual([]);
+  } finally {
+    await deniedContext.close();
+  }
+});
+
+test('standalone Groups and Meters keeps its read-only scope on a retained native snapshot', async ({
+  page,
+  browser,
+}) => {
+  const deniedContext = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    serviceWorkers: 'block',
+  });
+  try {
+    const deniedPage = await deniedContext.newPage();
+    await Promise.all([login(page, observer), login(deniedPage, denied)]);
+
+    const groupInventory = new URL(groupsViewer, fixture.origin);
+    groupInventory.searchParams.set('filter', fixture.bridge);
+    expect((await page.goto(groupInventory.href))?.status()).toBe(200);
+    await expect(page.getByRole('heading', { name: 'Groups & Meters', exact: true })).toBeVisible();
+    const scope = page.getByRole('region', { name: 'Observation scope', exact: true });
+    const bridge = scope.getByLabel('Bridge', { exact: true });
+    await expect(bridge.locator(`option[value="${fixture.bridgeId}"]`)).toHaveText(fixture.bridge);
+    await expect(scope.getByText('Capture Group and Meter configuration for this Bridge.', { exact: true })).toBeVisible();
+    await expect(scope.getByLabel('Table', { exact: true })).toHaveCount(0);
+    await expect(scope.getByLabel('Cookie (optional decimal)', { exact: true })).toHaveCount(0);
+    await expect(scope.getByLabel('Include raw Flow fields', { exact: true })).toHaveCount(0);
+    await bridge.selectOption(fixture.bridgeId);
+
+    const captures: string[] = [];
+    const mutations: string[] = [];
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (!url.pathname.startsWith(`${api}/openflow/`)) return;
+      if (url.pathname === `${api}${observations}`) captures.push(url.search);
+      if (request.method() !== 'GET') mutations.push(url.pathname);
+    });
+    const observedResponse = page.waitForResponse((reply) =>
+      new URL(reply.url()).pathname === `${api}${observations}`);
+    await scope.getByRole('button', { name: 'Observe OpenFlow', exact: true }).click();
+    const response = await observedResponse;
+    expect(response.request().method()).toBe('GET');
+    expect(Object.fromEntries(new URL(response.url()).searchParams)).toEqual({
+      table: '0', row_limit: '50', groups_meters: 'true',
+    });
+    const observed = await readPage(response);
+    expect(observed.snapshot.bridge_id).toBe(fixture.bridgeId);
+    expect(observed.evidence).toMatchObject({
+      ownership: 'unknown',
+      field_coverage: 'metadata-only',
+      groups: 'observed',
+      group_rows: expect.arrayContaining([expect.objectContaining({ group_id: 17 })]),
+      group_meter_statistics: 'unknown',
+    });
+
+    const retained = `${fixture.origin}${groupsViewer}?snapshot=${observed.snapshot.id}&offset=0`;
+    const snapshotPath = `${api}/openflow/snapshots/${observed.snapshot.id}`;
+    await expect(page).toHaveURL(retained);
+    const metadata = page.getByRole('region', { name: 'Group and Meter configuration', exact: true });
+    await expect(metadata.getByText('Group 17 · Type 0', { exact: true })).toBeVisible();
+    await expect(metadata.getByText('No Meter descriptors retained in this snapshot.', { exact: true })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Retained OpenFlow rows', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Next page', exact: true })).toHaveCount(0);
+
+    const retainedResponse = page.waitForResponse((reply) => {
+      const url = new URL(reply.url());
+      return url.pathname === snapshotPath && url.searchParams.get('offset') === '0';
+    });
+    await page.reload();
+    expect(await readPage(await retainedResponse)).toEqual(observed);
+    await expect(page).toHaveURL(retained);
+    await expect(metadata.getByText('Group 17 · Type 0', { exact: true })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Original snapshot', exact: true }).locator('time').first())
+      .toHaveAttribute('datetime', observed.snapshot.observed_at);
+
+    const deniedReads: string[] = [];
+    deniedPage.on('request', (request) => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith(`${api}/openflow/`)) deniedReads.push(path);
+    });
+    await deniedPage.goto(retained);
+    await expect(deniedPage.getByRole('heading', { name: 'Groups & Meters', exact: true })).toBeVisible();
+    await expect(deniedPage.getByText('Current permissions or connection do not allow OpenFlow observations.')).toBeVisible();
+    await expect(deniedPage.getByRole('region', { name: 'Group and Meter configuration', exact: true })).toHaveCount(0);
+    await expect(deniedPage.getByRole('button', { name: 'Download original snapshot as JSON', exact: true })).toHaveCount(0);
     expect(deniedReads).toEqual([]);
     expect(captures).toHaveLength(1);
     expect(mutations).toEqual([]);

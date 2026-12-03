@@ -337,6 +337,8 @@ func (a *Authentication) Execute(ctx context.Context, s publicapi.Subject, q pub
 		}
 		if q.Operation.ID == "changeCandidate" && errors.As(err, &problem) {
 			switch problem.Code {
+			case "INVALID_VLAN_MEMBERSHIP", "VLAN_MEMBERSHIP_CANDIDATE_NOT_EMPTY", "VLAN_MEMBERSHIP_TARGET_CHANGED", "VLAN_MEMBERSHIP_TARGET_INELIGIBLE":
+				problem.CommandEffect = "not-started"
 			case "ETAG_MISMATCH", "CONFLICT_SNAPSHOT_CHANGED", "RESOLUTION_REQUIRED", "INVALID_RESOLUTION", "INVALID_INTENT", "UNSUPPORTED_CONFIGURATION", "INTENT_BINDING_MISMATCH", "DUPLICATE_FIELD_INTENT", "OBJECT_BINDING_CHANGED", "NATIVE_CONFIGURATION_UNKNOWN", "CANDIDATE_RESERVED", "CANDIDATE_CONSUMED", "CONFIG_MIGRATION_RESTAGE_REQUIRED":
 				problem.CommandEffect = "not-started"
 			}

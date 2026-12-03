@@ -78,29 +78,38 @@ func runTACACSTrust(flags *flag.FlagSet, manifest, pin string, output, failure i
 }
 
 func checkTACACSTrust(ctx context.Context, raw []byte, read func(context.Context, string, string, int64) ([]byte, bool)) string {
-	var manifest approvedTACACSTrust
-	if ipc.DecodeStrict(raw, &manifest) != nil || manifest.Format != tacacsTrustFormat ||
-		manifest.PeerName == "" || len(manifest.Chain) < 1 || len(manifest.Chain) > tacacstrustpreview.MaxCertificateChain ||
-		len(manifest.CRLs) < 1 || len(manifest.CRLs) > tacacstrustpreview.MaxIssuerCRLs {
-		return "TACACS_TRUST_MANIFEST_INVALID"
+	review, reason := loadTACACSServerTrust(ctx, raw, read)
+	if reason != "" {
+		return reason
 	}
-	anchor, ok := readTACACSMaterial(ctx, []approvedTACACSFile{manifest.Anchor}, tacacstrustpreview.MaxCertificateBytes, read)
-	if !ok {
-		return "TACACS_TRUST_MATERIAL_UNAVAILABLE"
-	}
-	chain, ok := readTACACSMaterial(ctx, manifest.Chain, tacacstrustpreview.MaxCertificateBytes, read)
-	if !ok {
-		return "TACACS_TRUST_MATERIAL_UNAVAILABLE"
-	}
-	crls, ok := readTACACSMaterial(ctx, manifest.CRLs, tacacstrustpreview.MaxIssuerCRLBytes, read)
-	if !ok {
-		return "TACACS_TRUST_MATERIAL_UNAVAILABLE"
-	}
-	reason := tacacstrustpreview.CheckServerSnapshot(manifest.PeerName, anchor[0], chain, crls, time.Now())
+	reason = tacacstrustpreview.CheckServerSnapshot(review.Identity, review.Anchor, review.Chain, review.CRLs, time.Now())
 	if ctx.Err() != nil {
 		return "TACACS_TRUST_MATERIAL_UNAVAILABLE"
 	}
 	return reason
+}
+
+func loadTACACSServerTrust(ctx context.Context, raw []byte, read func(context.Context, string, string, int64) ([]byte, bool)) (tacacstrustpreview.LiveServerTrust, string) {
+	var manifest approvedTACACSTrust
+	var empty tacacstrustpreview.LiveServerTrust
+	if ipc.DecodeStrict(raw, &manifest) != nil || manifest.Format != tacacsTrustFormat ||
+		manifest.PeerName == "" || len(manifest.Chain) < 1 || len(manifest.Chain) > tacacstrustpreview.MaxCertificateChain ||
+		len(manifest.CRLs) < 1 || len(manifest.CRLs) > tacacstrustpreview.MaxIssuerCRLs {
+		return empty, "TACACS_TRUST_MANIFEST_INVALID"
+	}
+	anchor, ok := readTACACSMaterial(ctx, []approvedTACACSFile{manifest.Anchor}, tacacstrustpreview.MaxCertificateBytes, read)
+	if !ok {
+		return empty, "TACACS_TRUST_MATERIAL_UNAVAILABLE"
+	}
+	chain, ok := readTACACSMaterial(ctx, manifest.Chain, tacacstrustpreview.MaxCertificateBytes, read)
+	if !ok {
+		return empty, "TACACS_TRUST_MATERIAL_UNAVAILABLE"
+	}
+	crls, ok := readTACACSMaterial(ctx, manifest.CRLs, tacacstrustpreview.MaxIssuerCRLBytes, read)
+	if !ok || ctx.Err() != nil {
+		return empty, "TACACS_TRUST_MATERIAL_UNAVAILABLE"
+	}
+	return tacacstrustpreview.LiveServerTrust{Identity: manifest.PeerName, Anchor: anchor[0], Chain: chain, CRLs: crls}, ""
 }
 
 func readTACACSMaterial(ctx context.Context, files []approvedTACACSFile, limit int64, read func(context.Context, string, string, int64) ([]byte, bool)) ([]tacacstrustpreview.Material, bool) {

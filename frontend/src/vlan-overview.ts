@@ -8,6 +8,7 @@ const portLimit = 25;
 const vlanMax = 4095;
 export type VlanPort = {
   id: string;
+  generation: string;
   name: string;
   bridge: ResourceRef;
   availability: string;
@@ -81,11 +82,11 @@ export function vlanOverviewEndpoint(query: string) {
   return invalid ? null : vlanTransferURL(filter, cursor, true);
 }
 
-function checkedPort(value: unknown, generation: string, configuration: boolean): VlanPort | null {
+export function checkedVlanPort(value: unknown, generation: string, configuration: boolean): VlanPort | null {
   if (!record(value) || !isManagementID(value.management_id) || value.instance_generation !== generation ||
       typeof value.name !== 'string' || !record(value.bridge_ref) ||
       value.bridge_ref.kind !== 'bridge' || !isManagementID(value.bridge_ref.id)) return null;
-  const port = { id: value.management_id, name: value.name, bridge: value.bridge_ref as ResourceRef };
+  const port = { id: value.management_id, generation, name: value.name, bridge: value.bridge_ref as ResourceRef };
   if (!configuration) return { ...port, availability: 'withheld', reason: '', native: null };
   if (!record(value.vlan) || typeof value.vlan.availability !== 'string')
     return { ...port, availability: 'unknown', reason: 'VLAN_REPRESENTATION_INVALID', native: null };
@@ -106,7 +107,7 @@ export function checkedVlanPortPage(value: unknown, configuration: boolean): Vla
   const ids = new Set<string>();
   if (current) {
     for (const item of value.items) {
-      const port = checkedPort(item, value.instance_generation, configuration);
+      const port = checkedVlanPort(item, value.instance_generation, configuration);
       if (!port || ids.has(port.id)) return null;
       ids.add(port.id);
       ports.push(port);

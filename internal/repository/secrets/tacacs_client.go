@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"time"
 
 	"github.com/sampsonlor/ovs-webui/internal/repository"
@@ -97,11 +98,33 @@ func (s *Store) AdmitTACACSClientCertificate(ctx context.Context, approved tacac
 	})
 }
 
-func (s *Store) readTACACSClientRequest(ctx context.Context, tx *sql.Tx) (secret.Value, error) {
+// ProbeTACACSClientTLS reads the sealed credential, then releases the SQLite
+// read connection before performing the bounded transport observations.
+func (s *Store) ProbeTACACSClientTLS(ctx context.Context, address netip.AddrPort, server tacacstrustpreview.LiveServerTrust, client tacacstrustpreview.ClientTrust) error {
+	if !s.tacacsClientStore(client.Identity) {
+		return secret.ErrUnavailable
+	}
+	var value secret.Value
+	if err := s.DB.Read(ctx, func(ctx context.Context, conn *sql.Conn) error {
+		var err error
+		value, err = s.readTACACSClientRequest(ctx, conn)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrTACACSClientRequestMissing
+		}
+		return err
+	}); err != nil {
+		return err
+	}
+	return tacacstrustpreview.ProbeMutualTLS(ctx, address, server, client, value)
+}
+
+func (s *Store) readTACACSClientRequest(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (secret.Value, error) {
 	var purpose, provider string
 	var version int
 	var envelope []byte
-	err := tx.QueryRowContext(ctx, `
+	err := q.QueryRowContext(ctx, `
 		SELECT purpose,provider,key_version,envelope FROM secret_records WHERE partition=? AND id=?
 	`, s.Partition, tacacsClientID).Scan(&purpose, &provider, &version, &envelope)
 	if err != nil {

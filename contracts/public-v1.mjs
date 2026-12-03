@@ -404,6 +404,15 @@ s.AccessVLANProfile = closed({
 s.AccessVLANProfileList = closed({items:array(ref('AccessVLANProfile'),32)});
 s.AccessVLANProfileCommand = command(accessVLANProfileValues);
 const targetReviewRevision = { type:'string', pattern:'^[a-f0-9]{64}$' };
+s.Port.properties.vlan_membership_review_revision = targetReviewRevision;
+s.VLANMembershipStageCommand = command({
+ operation: {type:'string',const:'stage-vlan-membership'},
+ action: choices('add','remove'),
+ vlan: integer(1,4094),
+ targets: array(closed({object:ref('ObjectBinding'),review_revision:targetReviewRevision}),8,1),
+});
+s.VLANMembershipStageCommand.description = 'Atomically stage one explicit trunk VLAN membership change for all reviewed Ports in an empty Candidate. Each authorized Port detail supplies its exact review revision. Implicit all-VLAN sets, the final explicit ID, the native tag, unknown and Advanced fields are preserved. The server computes the after-values and uses shared Validation and Safe Apply.';
+s.CandidateCommand.oneOf.push(ref('VLANMembershipStageCommand'));
 s.AccessVLANProfileTarget = closed({
  object:ref('ObjectBinding'), current_vlan_tag:integer(1,4094), target_revision:targetReviewRevision,
 });

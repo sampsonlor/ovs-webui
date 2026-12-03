@@ -129,6 +129,7 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                        ('browser-interface-config', 'Reader'), ('browser-interface-config-observer', 'InterfaceObserver'),
                        ('browser-internal-port', 'NetworkAdmin'), ('browser-internal-delete', 'NetworkAdmin'),
                        ('browser-capture', 'NetworkAdmin'), ('browser-vlan-transfer', 'NetworkAdmin'),
+                       ('browser-vlan-membership', 'NetworkAdmin'),
                        ('browser-vlan-restore', 'NetworkAdmin'), ('browser-vlan-rollback', 'NetworkAdmin'),
                        ('browser-vlan-migration', 'NetworkAdmin'),
                        ('browser-vlan-checkpoint', 'NetworkAdmin'),

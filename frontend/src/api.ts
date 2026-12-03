@@ -35,6 +35,7 @@ import {
   matchesStagedPortProfile, portProfileDraftPath, type ProfilePortDraftReview,
 } from './profile-port-draft.ts';
 import { vlanImportPath } from './vlan-transfer.ts';
+import { canReviewVLANMembership, type VLANMembershipReview } from './vlan-membership.ts';
 import {
   canRevokeToken,
   checkedIssuedSecret,
@@ -208,6 +209,12 @@ export class API {
           !isManagementID(revision) || !review.stillCurrent())
         throw new Error('CHECKPOINT_REVIEW_CHANGED');
       return this.dispatch<T>(path, method, domain, body, revision, review.id);
+    });
+  }
+  stageVLANMembership(review: VLANMembershipReview, stillCurrent: () => boolean): Promise<Candidate> {
+    return this.withRequestLock(() => {
+      if (!stillCurrent() || !canReviewVLANMembership(this.session)) throw new Error('VLAN_MEMBERSHIP_TARGET_CHANGED');
+      return this.dispatch<Candidate>('/candidate', 'PATCH', 'workspace', review.command, review.candidateRevision, review.candidateID);
     });
   }
   saveUserPortLabel(view: UserPortLabel, label: string, stillCurrent: () => boolean): Promise<UserPortLabel> {

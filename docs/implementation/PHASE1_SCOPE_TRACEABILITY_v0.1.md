@@ -236,7 +236,7 @@ G1 = Domain/unit/lint/static/fuzz；G2 = 公共 API/兼容与客户端契约；G
 
 | 页面 | 正式实现与待验收行为 |
 | --- | --- |
-| OV-01、SW-01–08、CH-01–04、AD-05 | Dashboard 在 `/overview`，根路径打开 Ports。Switching Overview 显示当前正式清单及覆盖状态，只有收到完整的新鲜原生证据才显示记录数。Bridge、Port、Interface、Candidate、Validation、Transaction 和配置传输的 IA 直接地址复用正式页面，现有短链接继续兼容。VLAN 概览按授权分页展示当前 Port 的显式与隐式集合、QinQ 及来源边界，跨端口编辑和完整 Drift 与 Conflict 汇总继续验收。 |
+| OV-01、SW-01–08、CH-01–04、AD-05 | 根路径打开 Dashboard，`/overview` 保留为同一页面入口。Dashboard 显示服务就绪状态及当前授权的候选变更、最近安全应用和对应入口。Switching Overview 显示当前正式清单及覆盖状态，只有收到完整的新鲜原生证据才显示记录数。Bridge、Port、Interface、Candidate、Validation、Transaction 和配置传输的 IA 直接地址复用正式页面，现有短链接继续兼容。VLAN 概览按授权分页展示当前 Port 的显式与隐式集合、QinQ 及来源边界，跨端口编辑和完整 Drift 与 Conflict 汇总继续验收。 |
 | OV-02、VI-01 | 搜索使用正式 `/api/v1/search`，展示授权分组、匹配资源、分页与来源缺口。一跳路径使用带资源类型和管理 ID 的 `/api/v1/topology`，显示原生 Bridge、Port、Interface 直接关联和当前 Interface 的来源观测。跨设备推断无产品入口。收藏和固定入口仍待交付。 |
 | SW-09–19、VI-02–08、OP-01–07、CH-05、AD-01、AD-03 | 已有正式组件分别覆盖原生交换功能、观测、运维证据、Checkpoint 和能力状态，依赖各功能单的实机验收。Bonds & LACP 清单使用正式分页 API，关联现有 Bond Port、Bridge 和成员 Interface。Flows 与 Groups & Meters 的独立入口复用有界只读快照，后者显式请求和显示配置元数据。Controllers 从当前 OVSDB 清单读取控制器连接和角色，并显示已核实的 Bridge 关联。配置的端点需配置读取权限。运行状态以 OVSDB 记录为准，其报告时间及与当前端点的对应关系仍待核实。流表归属仍未知，条件型本地 Flow 写入依赖 #53。AD-03 已展示 OVS 生命周期证据，执行入口依赖 #49。 |
 | AD-02 | 管理网络页面只读显示主机批准的精确 Interface、OVS 实例代际和独立 Linux 缓存样本。设备连续性、地址与路由归属、可达性及迁移继续验收。 |

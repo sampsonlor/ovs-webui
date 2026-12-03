@@ -35119,6 +35119,10 @@
             ],
             "additionalProperties": false
           },
+          "vlan_membership_review_revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
           "access_vlan_profile_target": {
             "$ref": "#/components/schemas/AccessVLANProfileTarget"
           },
@@ -35451,6 +35455,9 @@
               "resolutions"
             ],
             "additionalProperties": false
+          },
+          {
+            "$ref": "#/components/schemas/VLANMembershipStageCommand"
           }
         ]
       },
@@ -43396,6 +43403,61 @@
           "vlan_tag"
         ],
         "additionalProperties": false
+      },
+      "VLANMembershipStageCommand": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "$ref": "#/components/schemas/RequestId"
+          },
+          "operation": {
+            "type": "string",
+            "const": "stage-vlan-membership"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "add",
+              "remove"
+            ]
+          },
+          "vlan": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4094
+          },
+          "targets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "object": {
+                  "$ref": "#/components/schemas/ObjectBinding"
+                },
+                "review_revision": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                }
+              },
+              "required": [
+                "object",
+                "review_revision"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1,
+            "maxItems": 8
+          }
+        },
+        "required": [
+          "request_id",
+          "operation",
+          "action",
+          "vlan",
+          "targets"
+        ],
+        "additionalProperties": false,
+        "description": "Atomically stage one explicit trunk VLAN membership change for all reviewed Ports in an empty Candidate. Each authorized Port detail supplies its exact review revision. Implicit all-VLAN sets, the final explicit ID, the native tag, unknown and Advanced fields are preserved. The server computes the after-values and uses shared Validation and Safe Apply."
       },
       "AccessVLANProfileTarget": {
         "type": "object",

@@ -149,7 +149,7 @@
       : [],
   );
   const domains = [
-    { name: 'Overview', zh: '概览', href: '/overview', icon: '◈' },
+    { name: 'Overview', zh: '概览', href: '/', icon: '◈' },
     { name: 'Switching', zh: '交换配置', href: switchingRoute, icon: '⑂' },
     { name: 'Visibility', zh: '可观测性', href: '/visibility', icon: '◎' },
     { name: 'Operations', zh: '运维', href: '/operations/jobs', icon: '↗' },
@@ -330,7 +330,7 @@
 {:else}
   <div class="shell">
     <aside class="sidebar">
-      <Link href="/overview"
+      <Link href="/"
         ><span class="brand"
           ><span class="brand-mark">OVS</span><span
             >WebUI<small>{t('Single-node management', '单节点管理')}</small></span
@@ -524,7 +524,7 @@
             >
           </section>{/if}
         {#if path === vlanOverviewRoute}
-          <VlanOverview model={$model} {locale} {expert} />
+          <VlanOverview model={$model} {locale} {expert} {desktop} />
         {:else if path === switchingRoute || path === bondsRoute}
           <SwitchingRead model={$model} {locale} {expert} />
         {:else if path === searchRoute || path === localTopologyRoute}
@@ -964,8 +964,8 @@
               {/if}
             {/if}
           {/if}
-        {:else if path === '/overview'}
-          <Dashboard load={$model.resource} {locale} />
+        {:else if path === '/'}
+          <Dashboard model={$model} {locale} />
         {:else if path === ovsLifecycleRoute}
           {#await import('./OVSLifecycle.svelte')}
             <p class="notice" role="status">{t('Loading OVS Lifecycle…', '正在加载 OVS 生命周期…')}</p>

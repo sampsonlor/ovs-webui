@@ -109,14 +109,17 @@ type Envelope struct {
 	Seal      string    `json:"seal"`
 }
 type Command struct {
-	RequestID        string       `json:"request_id"`
-	Operation        string       `json:"operation"`
-	Intents          []Intent     `json:"intents,omitempty"`
-	IntentIDs        []string     `json:"intent_ids,omitempty"`
-	Generation       string       `json:"instance_generation,omitempty"`
-	ConfigRevision   string       `json:"current_config_revision,omitempty"`
-	ConflictSnapshot *string      `json:"conflict_snapshot_id,omitempty"`
-	Resolutions      []Resolution `json:"resolutions,omitempty"`
+	VLANMembershipTargets []VLANMembershipTarget `json:"targets,omitempty"`
+	VLANMembershipAction  string                 `json:"action,omitempty"`
+	VLANID                int                    `json:"vlan,omitempty"`
+	RequestID             string                 `json:"request_id"`
+	Operation             string                 `json:"operation"`
+	Intents               []Intent               `json:"intents,omitempty"`
+	IntentIDs             []string               `json:"intent_ids,omitempty"`
+	Generation            string                 `json:"instance_generation,omitempty"`
+	ConfigRevision        string                 `json:"current_config_revision,omitempty"`
+	ConflictSnapshot      *string                `json:"conflict_snapshot_id,omitempty"`
+	Resolutions           []Resolution           `json:"resolutions,omitempty"`
 }
 type Resolution struct {
 	IntentID string `json:"intent_id"`

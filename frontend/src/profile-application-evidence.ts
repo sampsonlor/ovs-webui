@@ -1,9 +1,17 @@
-import type { AccessVLANProfileApplication, Session, Transaction } from '../../clients/typescript/public-v1.generated';
+import type { AccessVLANProfileApplication, AccessVLANProfileOrigin, Session, Transaction } from '../../clients/typescript/public-v1.generated';
+import { checkedAccessVLANProfiles } from './access-vlan-profile.ts';
 import { isManagementID } from './checkpoints.ts';
 import { has } from './policy.ts';
 
 export type ConfirmedProfileSelection = { id: string; revision: string };
 export type ConfirmedProfileFilter = ConfirmedProfileSelection & { principal: string; workspaceEpoch: string };
+export type ConfirmedProfileRevisionStatus = 'current' | 'outdated' | 'unknown';
+
+export function confirmedProfileRevisionStatus(origin: AccessVLANProfileOrigin, catalog: unknown): ConfirmedProfileRevisionStatus {
+  const profile = checkedAccessVLANProfiles(catalog)?.items.find(item => item.id === origin.profile_id);
+  if (!profile) return 'unknown';
+  return profile.revision === origin.profile_revision ? 'current' : 'outdated';
+}
 
 export function canReadProfileApplications(session: Session | null): boolean {
   return ['configuration.read', 'workspace.read', 'inventory.read', 'state.read'].every(cap => has(session, cap));

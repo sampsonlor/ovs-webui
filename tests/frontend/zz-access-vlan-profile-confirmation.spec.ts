@@ -142,7 +142,28 @@ test('confirmed native access VLAN profile preserves the original recipe and det
       comparison: { state: 'matches', observed_vlan_tag: 120 },
     });
     await expect(panel.getByRole('status')).toHaveText('The live tag matched the tag recorded at confirmation.');
+    await expect(panel.getByText('Current saved revision', { exact: true })).toBeVisible();
     await expect(panel.locator('time')).toHaveAttribute('datetime', acceptedProof.proof.confirmed_at);
+
+    const revisionPage = await page.context().newPage();
+    try {
+      await revisionPage.goto(origin + drift);
+      const catalog = revisionPage.getByRole('region', { name: 'Access VLAN profiles', exact: true });
+      const recipe = catalog.getByRole('row').filter({ hasText: 'synthetic confirmation recipe' });
+      await recipe.getByRole('button', { name: 'Revise', exact: true }).click();
+      await catalog.getByLabel('VLAN tag', { exact: true }).fill('122');
+      const update = revisionPage.waitForResponse(responseFor('PATCH', '/access-vlan-profiles/' + profile));
+      await catalog.getByRole('button', { name: 'Save new version', exact: true }).click();
+      const revised = await update;
+      expect(revised.status()).toBe(200);
+      expect((await revised.json()).revision).not.toBe(revision);
+    } finally {
+      await revisionPage.close();
+    }
+    await check.click();
+    await expect(panel.getByText('Saved profile revision differs from confirmation', { exact: true })).toBeVisible();
+    await expect(panel.getByRole('status')).toHaveText('The live tag matched the tag recorded at confirmation.');
+    expect(native('get', 'Port', target.port, 'tag')).toBe('120');
 
     native('set', 'Port', target.port, 'tag=121');
     await expect.poll(async () => {
