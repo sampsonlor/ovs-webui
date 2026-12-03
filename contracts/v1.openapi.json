@@ -35693,6 +35693,9 @@
           },
           "conflict": {
             "type": "boolean"
+          },
+          "topology_member_names": {
+            "$ref": "#/components/schemas/TopologyDiffMemberNames"
           }
         },
         "required": [
@@ -38408,6 +38411,14 @@
           "tunnel_dependency": {
             "$ref": "#/components/schemas/Revision"
           },
+          "member_names": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TopologyMemberName"
+            },
+            "minItems": 0,
+            "maxItems": 8
+          },
           "mirror_change": {
             "$ref": "#/components/schemas/MirrorChange"
           },
@@ -39063,6 +39074,48 @@
             "$ref": "#/components/schemas/MirrorObjectBinding"
           }
         ]
+      },
+      "TopologyMemberName": {
+        "type": "object",
+        "properties": {
+          "binding": {
+            "$ref": "#/components/schemas/NativeGraphBinding"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "required": [
+          "binding",
+          "name"
+        ],
+        "additionalProperties": false,
+        "description": "Display-only name of a directly linked immutable member omitted from the compared topology rows. The full binding must match the link. Missing evidence leaves the name unknown."
+      },
+      "TopologyDiffMemberNames": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "draft": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TopologyMemberName"
+            },
+            "minItems": 0,
+            "maxItems": 8
+          },
+          "current": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TopologyMemberName"
+            },
+            "minItems": 0,
+            "maxItems": 8
+          }
+        },
+        "description": "Draft names come from the Manager snapshot captured at staging and apply only to Original and Yours. Current names come from the exact comparison snapshot. Missing and older captured names are never backfilled. Names add no transaction scope or ownership."
       },
       "MirrorConfiguration": {
         "type": "object",

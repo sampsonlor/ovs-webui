@@ -87,7 +87,7 @@ async function apply(page: Page, desired: 'enabled' | 'disabled') {
     page.getByRole('table', {
       name: 'Original → Current → Yours · values supplied by the server',
     }),
-  ).toContainText('mcast_snooping_enable');
+  ).toContainText('Multicast snooping enabled');
   await page
     .getByRole('button', { name: 'Validate Candidate', exact: true })
     .click();

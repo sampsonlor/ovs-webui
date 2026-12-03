@@ -28,3 +28,13 @@ void test('topology member names require the complete binding in the compared ev
   }
   assert.equal(capturedTopologyName(binding, [node(binding, '')]), undefined);
 });
+
+void test('unchanged topology members use matching evidence only from their column', () => {
+  const historical = node(binding, 'captured-uplink');
+  const current = node(binding, 'later-uplink');
+  assert.equal(capturedTopologyName(binding, [], [historical]), 'captured-uplink');
+  assert.equal(capturedTopologyName(binding, [], [current]), 'later-uplink');
+  assert.equal(capturedTopologyName(binding, [current], [historical]), 'later-uplink');
+  assert.equal(capturedTopologyName(binding, [], [node({ ...binding, ovs_uuid: otherIdentity }, historical.name)]), undefined);
+  assert.equal(capturedTopologyName(binding, []), undefined);
+});

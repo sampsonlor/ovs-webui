@@ -105,6 +105,9 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
   Before reviewing a future TACACS+ provider, use the Manager's offline trust
   preflight to verify the approved server chain, exact peer name and signed
   revocation lists. [Offline TACACS+ trust preflight](../../tests/tacacs_qualification/README.md)
+  During an approved maintenance window, Manager can prepare the public
+  client certificate request and retain its private key in the privileged
+  SecretStore. [Manager client certificate request](../../tests/tacacs_qualification/README.md#manager-client-certificate-request)
   The page shows when the current authorized administrator session signed in
   if Manager retains that session's Local sign-in evidence. Earlier sessions
   and pruned evidence can leave the result unverified. The sign-in uses the
@@ -187,7 +190,8 @@ states. [Frozen v1.0.0](../../contracts/releases/v1.0.0.openapi.json)
 
 The examples use synthetic IDs, credentials and inputs. Replace them with
 new UUIDv7 request IDs and the live response values before running a workflow.
-Use the same request ID in the request header and body.
+Send the same request ID in the `Idempotency-Key` header and body for each
+command that requires a request ID.
 
 **Authenticate.** Browser `POST /api/v1/sessions` requires the canonical HTTPS
 `Origin` and JSON. A successful 201 sets the Secure HttpOnly
@@ -290,6 +294,27 @@ and a Job ID. Read `GET /api/v1/jobs/{job_id}` and the linked resource. Job acce
 and receipt completion identify management-plane progress. Use the transaction's
 server Applied and management-path evidence and its current sequence for
 `POST /api/v1/transactions/{transaction_id}/decisions`.
+
+Read the exact transaction with `GET /api/v1/transactions/{transaction_id}`
+before taking a decision. Submit the returned `sequence` as a decimal string
+with a fresh request ID and the management request epoch. Send `confirm` only
+while the server allows confirmation and the reviewed management path is
+reachable. This example requests `rollback` during the confirmation window.
+
+<!-- example POST /api/v1/transactions/{transaction_id}/decisions -->
+```json
+{
+  "request_id":"01900a00-0000-7000-8000-000000000006",
+  "decision":"rollback",
+  "expected_sequence":"17"
+}
+```
+
+If the server returns `TRANSACTION_VERSION_CHANGED` with a `not-started`
+effect, read the latest transaction and review its available actions. For a
+missing reply, check the original decision receipt and current transaction
+before issuing another command. Verify the terminal transaction state and
+linked Job/Audit to establish the result of the decision.
 
 **Recover after a lost reply.** Query the original ID, domain and epoch as
 the same still-authorized principal. Preserve the linked resource and Job if

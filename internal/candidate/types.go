@@ -138,6 +138,8 @@ type Diff struct {
 	Operation string  `json:"operation"`
 	IntentID  string  `json:"intent_id"`
 	Conflict  bool    `json:"conflict"`
+
+	TopologyMemberNames *TopologyDiffMemberNames `json:"topology_member_names,omitempty"`
 }
 type View struct {
 	Candidate

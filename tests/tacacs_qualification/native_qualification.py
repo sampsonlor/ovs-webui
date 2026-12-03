@@ -23,7 +23,7 @@ SOURCE_SHA256 = "124d9c99633e3c041cc2383cdf19e7c7fa1f8b7f43d6c19288437322fb87627
 SOURCE_PREFIX = "event-driven-servers-" + SOURCE_COMMIT
 PROTOTYPES = {
     "pap.go": ("tacacspreview", "865866277b6af87c9bf856525d2a2d9fa8d0c65b0596120d23d44443d109f80c"),
-    "trust.go": ("tacacstrustpreview", "7cf1245db8a9c6d4957172a58c0b3ec149ae2ba331193d8a8a9625651c6a9107"),
+    "trust.go": ("tacacstrustpreview", "d8b100faab7f162cafac8048c9592cab48508acf9c1d6e6c761ac916fbae496e"),
 }
 CONFIG_REJECTED = "pinned tac_plus-ng TLS configuration rejected"
 CASE_RESULTS = {

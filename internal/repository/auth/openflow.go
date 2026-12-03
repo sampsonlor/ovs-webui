@@ -118,8 +118,20 @@ func (r *Repository) readScopedOpenFlow(ctx context.Context, credential string, 
 			return authn.Response{}, err
 		}
 		bridgeID = view.Snapshot.BridgeID
+		rawFields = captured.Query.RawFields
+		if err := r.store.Read(ctx, func(ctx context.Context, q *sql.Conn) error {
+			current, err := check(ctx, q, bridgeID)
+			if err == nil && openFlowScope(current) != scope {
+				return apitypes.Fail(403, "OPENFLOW_AUTHORITY_CHANGED")
+			}
+			return err
+		}); err != nil {
+			return authn.Response{}, err
+		}
+		if err := r.openFlow.source.CheckSnapshotSource(ctx, captured); err != nil {
+			return authn.Response{}, err
+		}
 	}
-	rawFields = captured.Query.RawFields
 	var response authn.Response
 	err := r.store.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		current, err := check(ctx, tx, bridgeID)

@@ -276,6 +276,11 @@ func TestSpanningTreeParticipationNativeExclusionsAndUnknownMirror(t *testing.T)
 
 func TestSpanningTreeBoundedDetailAndRetiredIdentity(t *testing.T) {
 	s, o, d, c, bridge, port := treeFixture(t)
+	// Use a fixed timestamp precision that places the complete detail on the
+	// other side of the byte cap from its port projection alone.
+	at := time.Date(2026, time.January, 2, 0, 0, 0, 123450000, time.UTC)
+	o.Evidence.ObservedAt = at
+	s.now = func() time.Time { return at }
 	for n := 0; n < 25; n++ {
 		id := repository.NewID()
 		o.Rows["Port"][id] = Row{UUID: id, Values: map[string]any{"name": "synthetic-extra", "interfaces": o.Rows["Port"][port.UUID].Values["interfaces"]}}
@@ -286,7 +291,7 @@ func TestSpanningTreeBoundedDetailAndRetiredIdentity(t *testing.T) {
 	item := treeRead(t, s, c, bridge)
 	body, _ := json.Marshal(item)
 	if item["ports_truncated"] != true || len(body) > 52<<10 || len(item["ports"].([]map[string]any)) == 0 {
-		t.Fatal("unbounded or silently incomplete detail")
+		t.Fatalf("unbounded or silently incomplete detail: truncated=%v bytes=%d rows=%d", item["ports_truncated"], len(body), len(item["ports"].([]map[string]any)))
 	}
 	delete(d.Bindings, Key("Bridge", bridge.UUID))
 	s.install(o, d)

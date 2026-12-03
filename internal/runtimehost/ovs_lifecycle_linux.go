@@ -397,10 +397,55 @@ func ReadApprovedHostFile(ctx context.Context, path, pin string, limit int64) ([
 	return raw, true
 }
 
-// ReadNobleDpkgStatus samples the fixed package database path without running
-// the package manager. Successful reads are stable snapshots, not write fences.
+// ReadNobleDpkgStatus samples a settled package status without invoking dpkg.
+// A pending update can override the base status file after interruption, so
+// withhold the snapshot unless the update directory stays empty and stable.
 func ReadNobleDpkgStatus(ctx context.Context) ([]byte, string, bool) {
-	return readBoundedOVSFile(ctx, "/var/lib/dpkg/status", 8<<20, true)
+	return readNobleDpkgStatus(ctx, "/var/lib/dpkg", 0)
+}
+
+func readNobleDpkgStatus(ctx context.Context, directory string, owner uint32) ([]byte, string, bool) {
+	if ctx.Err() != nil {
+		return nil, "", false
+	}
+	updates := filepath.Join(directory, "updates")
+	before, ok := emptyDpkgUpdates(updates, owner)
+	if !ok {
+		return nil, "", false
+	}
+	raw, digest, ok := readBoundedOVSFileOwned(ctx, filepath.Join(directory, "status"), 8<<20, true, owner)
+	if !ok {
+		return nil, "", false
+	}
+	after, ok := emptyDpkgUpdates(updates, owner)
+	if !ok || !ovsSameFile(before, after) || ctx.Err() != nil {
+		return nil, "", false
+	}
+	return raw, digest, true
+}
+
+func emptyDpkgUpdates(path string, owner uint32) (unix.Stat_t, bool) {
+	resolved, before, err := ovsPathIdentity(path, owner)
+	if err != nil || resolved != path || before.Uid != owner || before.Mode&unix.S_IFMT != unix.S_IFDIR || before.Mode&0022 != 0 {
+		return unix.Stat_t{}, false
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return unix.Stat_t{}, false
+	}
+	file := os.NewFile(uintptr(fd), "dpkg-updates")
+	defer file.Close()
+
+	var held unix.Stat_t
+	if unix.Fstat(fd, &held) != nil || !ovsSameFile(before, held) {
+		return unix.Stat_t{}, false
+	}
+	entries, err := file.ReadDir(1)
+	if len(entries) != 0 || err != io.EOF {
+		return unix.Stat_t{}, false
+	}
+	afterPath, after, err := ovsPathIdentity(path, owner)
+	return after, err == nil && afterPath == path && ovsSameFile(held, after)
 }
 
 func readTrustedOVSFile(ctx context.Context, path string) ([]byte, string, bool) {
@@ -408,11 +453,15 @@ func readTrustedOVSFile(ctx context.Context, path string) ([]byte, string, bool)
 }
 
 func readBoundedOVSFile(ctx context.Context, path string, limit int64, exactPath bool) ([]byte, string, bool) {
+	return readBoundedOVSFileOwned(ctx, path, limit, exactPath, 0)
+}
+
+func readBoundedOVSFileOwned(ctx context.Context, path string, limit int64, exactPath bool, owner uint32) ([]byte, string, bool) {
 	if ctx.Err() != nil {
 		return nil, "", false
 	}
-	resolved, before, err := ovsPathIdentity(path, 0)
-	if err != nil || !ovsTrustedRegular(before, 0, limit) || exactPath && (resolved != path || before.Nlink != 1) {
+	resolved, before, err := ovsPathIdentity(path, owner)
+	if err != nil || !ovsTrustedRegular(before, owner, limit) || exactPath && (resolved != path || before.Nlink != 1) {
 		return nil, "", false
 	}
 	fd, err := unix.Open(resolved, unix.O_RDONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
@@ -427,7 +476,7 @@ func readBoundedOVSFile(ctx context.Context, path string, limit int64, exactPath
 	}
 	raw := make([]byte, 0, before.Size)
 	sha, ok := ovsFileDigest(ctx, file, before, limit, &raw)
-	afterResolved, after, err := ovsPathIdentity(path, 0)
+	afterResolved, after, err := ovsPathIdentity(path, owner)
 	if !ok || err != nil || afterResolved != resolved || !ovsSameFile(before, after) || exactPath && after.Nlink != 1 {
 		return nil, "", false
 	}

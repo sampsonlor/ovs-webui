@@ -294,16 +294,17 @@ type ValidationCommand struct {
 	CandidateRevision Revision  `json:"candidate_revision"`
 }
 type DiffField struct {
-	Object      ObservedBinding            `json:"object"`
-	Field       string                     `json:"field"`
-	Before      json.RawMessage            `json:"before"`
-	After       json.RawMessage            `json:"after"`
-	Authority   string                     `json:"authority"`
-	Current     json.RawMessage            `json:"current,omitempty"`
-	Operation   string                     `json:"operation,omitempty"`
-	IntentId    Id                         `json:"intent_id,omitempty"`
-	Conflict    bool                       `json:"conflict,omitempty"`
-	ExtraFields map[string]json.RawMessage `json:"-"`
+	Object              ObservedBinding            `json:"object"`
+	Field               string                     `json:"field"`
+	Before              json.RawMessage            `json:"before"`
+	After               json.RawMessage            `json:"after"`
+	Authority           string                     `json:"authority"`
+	Current             json.RawMessage            `json:"current,omitempty"`
+	Operation           string                     `json:"operation,omitempty"`
+	IntentId            Id                         `json:"intent_id,omitempty"`
+	Conflict            bool                       `json:"conflict,omitempty"`
+	TopologyMemberNames TopologyDiffMemberNames    `json:"topology_member_names,omitempty"`
+	ExtraFields         map[string]json.RawMessage `json:"-"`
 }
 
 func (v *DiffField) UnmarshalJSON(data []byte) error {
@@ -1157,6 +1158,7 @@ type TopologyChange struct {
 	TunnelChange            StaticTunnelChange         `json:"tunnel_change,omitempty"`
 	TunnelAuthorityRevision Revision                   `json:"tunnel_authority_revision,omitempty"`
 	TunnelDependency        Revision                   `json:"tunnel_dependency,omitempty"`
+	MemberNames             []TopologyMemberName       `json:"member_names,omitempty"`
 	MirrorChange            MirrorChange               `json:"mirror_change,omitempty"`
 	MirrorAuthorityRevision Revision                   `json:"mirror_authority_revision,omitempty"`
 	MirrorDependency        Revision                   `json:"mirror_dependency,omitempty"`
@@ -1274,6 +1276,14 @@ type MirrorObjectBinding struct {
 	InstanceGeneration Id     `json:"instance_generation"`
 }
 type NativeGraphBinding = json.RawMessage
+type TopologyMemberName struct {
+	Binding NativeGraphBinding `json:"binding"`
+	Name    string             `json:"name"`
+}
+type TopologyDiffMemberNames struct {
+	Draft   []TopologyMemberName `json:"draft,omitempty"`
+	Current []TopologyMemberName `json:"current,omitempty"`
+}
 type MirrorConfiguration struct {
 	SelectAll          bool            `json:"select_all"`
 	SourcePortIds      []Id            `json:"source_port_ids"`

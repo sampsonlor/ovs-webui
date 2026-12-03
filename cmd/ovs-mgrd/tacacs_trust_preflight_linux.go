@@ -84,26 +84,15 @@ func checkTACACSTrust(ctx context.Context, raw []byte, read func(context.Context
 		len(manifest.CRLs) < 1 || len(manifest.CRLs) > tacacstrustpreview.MaxIssuerCRLs {
 		return "TACACS_TRUST_MANIFEST_INVALID"
 	}
-	load := func(files []approvedTACACSFile, limit int64) ([]tacacstrustpreview.Material, bool) {
-		result := make([]tacacstrustpreview.Material, len(files))
-		for i, file := range files {
-			der, ok := read(ctx, file.Path, file.SHA256, limit)
-			if !ok {
-				return nil, false
-			}
-			result[i] = tacacstrustpreview.Material{DER: der, SHA256: file.SHA256}
-		}
-		return result, true
-	}
-	anchor, ok := load([]approvedTACACSFile{manifest.Anchor}, tacacstrustpreview.MaxCertificateBytes)
+	anchor, ok := readTACACSMaterial(ctx, []approvedTACACSFile{manifest.Anchor}, tacacstrustpreview.MaxCertificateBytes, read)
 	if !ok {
 		return "TACACS_TRUST_MATERIAL_UNAVAILABLE"
 	}
-	chain, ok := load(manifest.Chain, tacacstrustpreview.MaxCertificateBytes)
+	chain, ok := readTACACSMaterial(ctx, manifest.Chain, tacacstrustpreview.MaxCertificateBytes, read)
 	if !ok {
 		return "TACACS_TRUST_MATERIAL_UNAVAILABLE"
 	}
-	crls, ok := load(manifest.CRLs, tacacstrustpreview.MaxIssuerCRLBytes)
+	crls, ok := readTACACSMaterial(ctx, manifest.CRLs, tacacstrustpreview.MaxIssuerCRLBytes, read)
 	if !ok {
 		return "TACACS_TRUST_MATERIAL_UNAVAILABLE"
 	}
@@ -112,4 +101,16 @@ func checkTACACSTrust(ctx context.Context, raw []byte, read func(context.Context
 		return "TACACS_TRUST_MATERIAL_UNAVAILABLE"
 	}
 	return reason
+}
+
+func readTACACSMaterial(ctx context.Context, files []approvedTACACSFile, limit int64, read func(context.Context, string, string, int64) ([]byte, bool)) ([]tacacstrustpreview.Material, bool) {
+	result := make([]tacacstrustpreview.Material, len(files))
+	for i, file := range files {
+		der, ok := read(ctx, file.Path, file.SHA256, limit)
+		if !ok {
+			return nil, false
+		}
+		result[i] = tacacstrustpreview.Material{DER: der, SHA256: file.SHA256}
+	}
+	return result, true
 }

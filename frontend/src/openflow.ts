@@ -151,7 +151,7 @@ export function matchesOpenFlowExport(exported: OpenFlowReadPage, original: Open
 
 const reasons = new Map<string, readonly [string, string]>([
   ["OPENFLOW_SNAPSHOT_UNAVAILABLE", ["This OpenFlow snapshot is unavailable or expired. Observe again to create a new snapshot.", "此 OpenFlow 快照不可用或已过期。请重新观测以创建快照。"]],
-  ["OPENFLOW_SCOPE_CHANGED", ["The Bridge instance changed. Observe its current scope again.", "网桥实例已变更。请重新观测当前范围。"]],
+  ["OPENFLOW_SCOPE_CHANGED", ["The reviewed OpenFlow source changed or is unavailable. Observe the Bridge again.", "已核对的 OpenFlow 来源已变更或不可用。请重新观测网桥。"]],
   ["OPENFLOW_AUTHORITY_CHANGED", ["OpenFlow permissions changed. Refresh the session and scope.", "OpenFlow 权限已变更。请刷新会话和观测范围。"]],
   ["OPENFLOW_SOURCE_UNAVAILABLE", ["This Bridge has no available qualified OpenFlow source.", "此网桥没有可用且符合要求的 OpenFlow 来源。"]],
   ["OPENFLOW_INVENTORY_UNAVAILABLE", ["Current Bridge identity could not be verified.", "当前网桥标识无法验证。"]],

@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sampsonlor/ovs-webui/internal/apitypes"
+	"github.com/sampsonlor/ovs-webui/internal/authn"
 	"github.com/sampsonlor/ovs-webui/internal/spanningtree"
 )
 
@@ -280,7 +281,12 @@ func spanningTreePortSummary(v *view, row, bridge Row, fresh string, config bool
 	return out
 }
 
-func spanningTreeResource(v *view, b Binding, fresh string, config, detail bool) (map[string]any, error) {
+type spanningTreeDetail struct {
+	prepare, execute map[string]bool
+	claims           authn.Claims
+}
+
+func spanningTreeResource(v *view, b Binding, fresh string, config bool, detail *spanningTreeDetail) (map[string]any, error) {
 	row, exists := v.observation.Rows["Bridge"][b.UUID]
 	if !exists || b.Table != "Bridge" || b.State != "active" {
 		return nil, apitypes.Fail(404, "NOT_FOUND")
@@ -300,7 +306,11 @@ func spanningTreeResource(v *view, b Binding, fresh string, config, detail bool)
 	out["port_count"] = len(refs(row.Values["ports"]))
 	out["mode"], out["editable"], out["allowed_operations"] = "observe", false, []string{}
 	out["write_reason"] = "SPANNING_TREE_WRITE_GATE_PENDING"
-	if detail {
+	if detail != nil {
+		// Measure the complete detail, including the policy observations used by
+		// the review UI, before admitting another port into the response.
+		out["preparation"] = spanningTreePreparation(v, b, fresh, config, detail.prepare, detail.claims)
+		out["execution"] = spanningTreeExecution(v, b, fresh, config, detail.prepare, detail.execute, detail.claims)
 		ports := []Row{}
 		for _, id := range refs(row.Values["ports"]) {
 			p, ok := v.observation.Rows["Port"][id]

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sampsonlor/ovs-webui/internal/apitypes"
+	"github.com/sampsonlor/ovs-webui/internal/inventory"
 )
 
 const (
@@ -80,6 +81,7 @@ type OpenFlowRow struct {
 }
 
 type OpenFlowSnapshot struct {
+	SourceFingerprint    string                `json:"-"`
 	BridgeID             string                `json:"bridge_id"`
 	InstanceGeneration   string                `json:"instance_generation"`
 	Query                OpenFlowCapturedQuery `json:"query"`
@@ -166,7 +168,8 @@ func (o *OpenFlowObserver) ObserveFlows(ctx context.Context, query OpenFlowQuery
 		return OpenFlowSnapshot{}, openFlowFailure(bounded, bounded.Err())
 	}
 	result := OpenFlowSnapshot{
-		BridgeID: before.BridgeID, InstanceGeneration: before.InstanceGeneration,
+		SourceFingerprint: openFlowSourceFingerprint(before),
+		BridgeID:          before.BridgeID, InstanceGeneration: before.InstanceGeneration,
 		Query: OpenFlowCapturedQuery{Limit: frozen.limit}, ObservedAt: observed,
 		Source: "openflow-1.3-unix", Ownership: "unknown", FieldCoverage: "metadata-only",
 		Groups: "unavailable", Meters: "unavailable", Rows: rows, Truncated: limited,
@@ -191,6 +194,40 @@ func (o *OpenFlowObserver) ObserveFlows(ctx context.Context, query OpenFlowQuery
 		return OpenFlowSnapshot{}, apitypes.Fail(503, "OPENFLOW_RESPONSE_INVALID")
 	}
 	return result, nil
+}
+
+// CheckSnapshotSource rechecks the original source before paging or export.
+// The resolver verifies installation and identity. It does not read flow rows
+// again or make any claim about the ownership of the previously observed flows.
+func (o *OpenFlowObserver) CheckSnapshotSource(ctx context.Context, captured OpenFlowSnapshot) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if o == nil || o.resolve == nil || captured.SourceFingerprint == "" {
+		return apitypes.Fail(409, "OPENFLOW_SCOPE_CHANGED")
+	}
+	select {
+	case o.read <- struct{}{}:
+		defer func() { <-o.read }()
+	default:
+		return apitypes.Fail(503, "OPENFLOW_PROVIDER_BUSY")
+	}
+	bounded, cancel := context.WithTimeout(ctx, openFlowTimeout)
+	defer cancel()
+	binding, err := o.resolve(bounded, captured.BridgeID)
+	if bounded.Err() != nil {
+		return openFlowFailure(bounded, bounded.Err())
+	}
+	if err != nil || !validOpenFlowBinding(binding, captured.BridgeID) ||
+		binding.InstanceGeneration != captured.InstanceGeneration ||
+		openFlowSourceFingerprint(binding) != captured.SourceFingerprint {
+		return apitypes.Fail(409, "OPENFLOW_SCOPE_CHANGED")
+	}
+	return nil
+}
+
+func openFlowSourceFingerprint(binding OpenFlowBinding) string {
+	return inventory.Digest([]any{binding, binding.installedProof})
 }
 
 type openFlowQuery struct {
