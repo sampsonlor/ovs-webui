@@ -2171,7 +2171,7 @@ test('Interface selections combine immutable Bridge, native type and OVS state b
     await screen(page, 'interface-selection-bridge-picker');
     const bridgeListURL = fixture.origin + '/bridges?filter=br-filter-ui&limit=1';
     await page.goto(fixture.origin + '/admin/settings');
-    await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+    await page.locator('#settings-language').selectOption('zh-CN');
     await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
     await page.goto(bridgeListURL);
     const bridgesTable = page.getByRole('region', { name: '网桥清单', exact: true });
@@ -2186,7 +2186,7 @@ test('Interface selections combine immutable Bridge, native type and OVS state b
     await expect(bridgeDetail.locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}T/);
     await screen(page, 'bridge-detail-zh');
     await page.goto(fixture.origin + '/admin/settings');
-    await page.getByLabel('语言', { exact: true }).selectOption('en-US');
+    await page.locator('#settings-language').selectOption('en-US');
     await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
     await page.goto(bridgeListURL);
     await page
@@ -2393,7 +2393,7 @@ test('Interface selections combine immutable Bridge, native type and OVS state b
     const preservedScope = page.url();
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto(fixture.origin + '/admin/settings');
-    await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+    await page.locator('#settings-language').selectOption('zh-CN');
     await page.goto(preservedScope);
     const localizedInventory = page.getByRole('region', { name: '接口清单', exact: true });
     await expect(localizedInventory.getByRole('link', { name: 'fs-ui-12', exact: true })).toBeVisible();
@@ -4226,7 +4226,7 @@ async function traceInterfaceEvidence(
   if (review) {
     await screen(page, 'interface-evidence-events');
     await page.goto(fixture.origin + '/admin/settings');
-    await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+    await page.locator('#settings-language').selectOption('zh-CN');
     await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
     await page.goto(fixture.origin + `/operations/events?object_id=${identity}`);
     await expect(page.getByRole('heading', { name: '事件', exact: true })).toBeVisible();
@@ -4247,7 +4247,7 @@ async function traceInterfaceEvidence(
     await expect(page.getByText('原因代码', { exact: true })).toBeVisible();
 
     await page.goto(fixture.origin + '/admin/settings');
-    await page.getByLabel('语言', { exact: true }).selectOption('en-US');
+    await page.locator('#settings-language').selectOption('en-US');
     await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
     await page.goto(fixture.origin + `/operations/events?object_id=${identity}`);
   }
@@ -5764,7 +5764,7 @@ test('native types and reciprocal patch configuration preserve exact navigation 
     await expect(panel).toContainText('PATCH_RECIPROCAL_CONFIGURATION');
     await screen(page, 'interface-native-types-expert');
     await page.goto(fixture.origin + '/admin/settings');
-    await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+    await page.locator('#settings-language').selectOption('zh-CN');
     await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
     await page.goto(fixture.origin + `/interfaces/${a.management_id}`);
     const localizedPanel = page.getByRole('region', { name: '原生类型和关联' });
@@ -5778,7 +5778,7 @@ test('native types and reciprocal patch configuration preserve exact navigation 
     );
     await screen(page, 'interface-native-types-zh');
     await page.goto(fixture.origin + '/admin/settings');
-    await page.getByLabel('语言', { exact: true }).selectOption('en-US');
+    await page.locator('#settings-language').selectOption('en-US');
     await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
     await page.goto(fixture.origin + `/interfaces/${a.management_id}`);
     await nativeTypeDepth(page, 'Expert');

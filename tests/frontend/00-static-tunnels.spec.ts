@@ -139,7 +139,7 @@ test('native static tunnel review separates configuration, permission, dynamic o
   ).toBeVisible();
   await screen(page, 'expert');
   await page.goto(fixture.origin + '/admin/settings');
-  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.locator('#settings-language').selectOption('zh-CN');
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
   await page.goto(href);
   const localized = page.getByRole('region', { name: '原生静态隧道', exact: true });
@@ -151,7 +151,7 @@ test('native static tunnel review separates configuration, permission, dynamic o
   await expect(localized.getByRole('button', { name: '暂存隧道变更', exact: true })).toHaveCount(0);
   await screen(page, 'zh-reader');
   await page.goto(fixture.origin + '/admin/settings');
-  await page.getByLabel('语言', { exact: true }).selectOption('en-US');
+  await page.locator('#settings-language').selectOption('en-US');
   await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
   await page.goto(href);
   await page

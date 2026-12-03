@@ -60,7 +60,7 @@ test('owner creates and revises an access VLAN template through the native web s
   expect(after).toMatchObject({ id: before.id, revision: before.revision, intents: [] });
 
   await page.goto(fixture.origin + '/admin/settings');
-  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.locator('#settings-language').selectOption('zh-CN');
   await page.goto(fixture.origin + drift);
   const localized = page.getByRole('region', { name: '接入 VLAN 模板', exact: true });
   await expect(localized.getByRole('row', { name: /synthetic office access.*102.*2/ })).toBeVisible();
@@ -135,7 +135,8 @@ test('access VLAN profile reviews an exact Port and stages only the ordinary Can
     new URL(response.url()).pathname === draftPath && response.request().method() === 'PATCH');
   await draft.getByRole('button', { name: 'Stage profile draft', exact: true }).click();
   const stage = await staged;
-  expect(stage.status()).toBe(200);
+  const problem = stage.ok() ? undefined : await stage.json() as { code?: string };
+  expect(stage.status(), problem?.code).toBe(200);
   const prepared: Candidate = await stage.json();
   expect(prepared.state).toBe('dirty');
   expect(prepared.intents).toHaveLength(1);

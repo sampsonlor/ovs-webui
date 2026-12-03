@@ -133,7 +133,7 @@ test('Support Bundle saves only explicitly selected redacted sections after veri
   await expect(reviewBundle).toHaveAttribute('href', `${route}?job_id=${approval.job_id}`);
 
   await page.goto(fixture.origin + '/admin/settings');
-  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.locator('#settings-language').selectOption('zh-CN');
   await page.goto(`${fixture.origin}${legacy}?job_id=${approval.job_id}`);
   const localizedManifest = page.getByRole('region', { name: '支持包清单', exact: true });
   await expect(localizedManifest.getByText('到期时间', { exact: true })).toBeVisible();

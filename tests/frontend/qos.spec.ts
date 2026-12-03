@@ -159,7 +159,7 @@ test('Native QoS reads shared Port bindings, explicit Queue zero and a restricte
     });
 
     await page.goto(fixture.origin + '/admin/settings');
-    await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+    await page.locator('#settings-language').selectOption('zh-CN');
     await page.goto(href);
     await expect(page.getByRole('heading', { name: 'QoS 与队列', exact: true })).toBeVisible();
     const localizedShared = page.getByRole('table', { name: '已观测的 QoS 配置' })

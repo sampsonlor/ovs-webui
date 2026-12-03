@@ -204,7 +204,7 @@ test('Packet Capture starts only a reviewed native Interface Job and verifies it
   expect(pcap.readUInt32LE(20)).toBe(1);
 
   await page.goto(fixture.origin + '/admin/settings');
-  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.locator('#settings-language').selectOption('zh-CN');
   await page.goto(fixture.origin + `/operations/packet-capture?job_id=${jobID}`);
   const localized = page.getByRole('region', { name: '抓包结果', exact: true });
   await expect(localized.getByText('未观测到匹配的数据包。', { exact: true })).toBeVisible();

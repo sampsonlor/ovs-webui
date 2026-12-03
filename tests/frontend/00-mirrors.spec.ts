@@ -156,7 +156,7 @@ test('native Mirror review separates direction, permission, native counters and 
   await screen(page,'empty');
   await page.goto(href);
   await page.goto(fixture.origin + '/admin/settings');
-  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.locator('#settings-language').selectOption('zh-CN');
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
   await page.goto(base + '?filter=mi-ui-data&limit=1');
   const inventory = page.getByRole('region', { name: '镜像清单', exact: true });
@@ -171,7 +171,7 @@ test('native Mirror review separates direction, permission, native counters and 
   await expect(localized.locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}T/u);
   await screen(page, 'reader-zh');
   await page.goto(fixture.origin + '/admin/settings');
-  await page.getByLabel('语言', { exact: true }).selectOption('en-US');
+  await page.locator('#settings-language').selectOption('en-US');
   await expect(page.locator('html')).toHaveAttribute('lang', 'en-US');
   await page.goto(href);
   await expect(page.getByRole('heading',{name:'mi-ui-data',exact:true})).toBeVisible();

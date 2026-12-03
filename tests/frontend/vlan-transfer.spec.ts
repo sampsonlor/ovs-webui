@@ -92,7 +92,7 @@ test('native Port VLAN export and cross-generation mappings stage through Candid
   ).toBeVisible();
 
   await page.getByRole('link', { name: 'System Settings', exact: true }).click();
-  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.locator('#settings-language').selectOption('zh-CN');
   await page.getByRole('link', { name: '配置导入导出', exact: true }).click();
   await expect(page.getByRole('heading', { name: '配置导入导出', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '下载 VLAN JSON', exact: true })).toBeDisabled();
@@ -106,7 +106,7 @@ test('native Port VLAN export and cross-generation mappings stage through Candid
   await expect(page.getByLabel('端口 VLAN JSON 文件（最多 24 KiB）', { exact: true })).toHaveCount(0);
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.getByRole('link', { name: '系统设置', exact: true }).click();
-  await page.getByLabel('语言', { exact: true }).selectOption('en-US');
+  await page.locator('#settings-language').selectOption('en-US');
   await page.getByRole('link', { name: 'Configuration Transfer', exact: true }).click();
 
   const initial = (await apiRead<Workspace>(page, '/workspace')).candidate!;
@@ -904,7 +904,7 @@ test('native rolling VLAN checkpoint stages a reviewed destination Candidate wit
   expect(receipt.resource_ref).toMatchObject({ kind: 'candidate', id: candidate.id });
 
   await page.goto(fixture.origin + '/admin/settings');
-  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.locator('#settings-language').selectOption('zh-CN');
   await page.goto(`${fixture.origin}${route}/${id}`);
   await expect(page.getByRole('heading', { name: '检查点详情', exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: '最近确认的检查点', exact: true })

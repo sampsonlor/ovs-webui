@@ -134,7 +134,16 @@ func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in
 		if json.Unmarshal(body, &profileReview) != nil {
 			return out, apitypes.Fail(422, "INVALID_ACCESS_VLAN_PROFILE")
 		}
-		snapshot, err = r.candidateSnapshot(ctx, []plan.Binding{{Table: "Port", ManagementID: path["port_id"]}})
+		var bindings []plan.Binding
+		err = r.store.Read(ctx, func(ctx context.Context, db *sql.Conn) error {
+			var err error
+			bindings, err = vlanTransferBindings(ctx, db, c, []string{path["port_id"]})
+			return err
+		})
+		if err != nil {
+			return out, err
+		}
+		snapshot, err = r.candidateSnapshot(ctx, bindings)
 		if err != nil {
 			return out, err
 		}

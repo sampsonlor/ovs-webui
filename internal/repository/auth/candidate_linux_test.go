@@ -28,6 +28,26 @@ func (p *planProvider) Read(context.Context, string, map[string]string, url.Valu
 func (p *planProvider) CandidateSnapshot(context.Context, []plan.Binding) (plan.Snapshot, error) {
 	return p.snapshot, p.failure
 }
+
+type exactProfilePlanProvider struct {
+	*planProvider
+}
+
+func (p exactProfilePlanProvider) CandidateSnapshot(ctx context.Context, bindings []plan.Binding) (plan.Snapshot, error) {
+	snapshot, err := p.planProvider.CandidateSnapshot(ctx, bindings)
+	if err != nil {
+		return snapshot, err
+	}
+	ports := make(map[string]plan.Port, len(bindings))
+	for _, binding := range bindings {
+		if port, ok := snapshot.Ports[binding.ManagementID]; ok && port.Binding == binding {
+			ports[binding.ManagementID] = port
+		}
+	}
+	snapshot.Ports = ports
+	return snapshot, nil
+}
+
 func planPointer[T any](v T) *T { return &v }
 func planRequestID() string     { id, _ := uuid.NewV7(); return id.String() }
 func planSetup(t *testing.T, r *Repository, login authn.LoginResult) (plan.Envelope, *planProvider, plan.Intent) {
@@ -71,10 +91,11 @@ func readPlanValidation(t *testing.T, r *Repository, g string, e plan.Envelope, 
 	return v
 }
 
-func TestProfileDraftManagerUsesReviewedNativeTargetAndOrdinaryValidation(t *testing.T) {
+func TestFormalValidationFromReviewedAccessVLANProfile(t *testing.T) {
 	r, _ := fixture(t)
 	admin := login(t, r, "admin", true)
 	e, provider, intent := planSetup(t, r, admin)
+	r.WithInventory(exactProfilePlanProvider{provider})
 	p := provider.snapshot.Ports[intent.Object.ManagementID]
 	p.Members, p.MemberKindsSupported = []string{repository.NewID()}, true
 	provider.snapshot.Ports[intent.Object.ManagementID] = p
@@ -123,6 +144,11 @@ func TestProfileDraftManagerUsesReviewedNativeTargetAndOrdinaryValidation(t *tes
 	changed := p
 	changed.VLAN.Tag = planPointer(30)
 	provider.snapshot.Ports[p.Binding.ManagementID] = changed
+	_, err = r.PrepareCandidate(testContext, admin.Grant, request(e, 20, target.Revision))
+	wantCode(t, err, "PROFILE_TARGET_CHANGED")
+	replacement := p
+	replacement.Binding.OVSUUID = repository.NewID()
+	provider.snapshot.Ports[p.Binding.ManagementID] = replacement
 	_, err = r.PrepareCandidate(testContext, admin.Grant, request(e, 20, target.Revision))
 	wantCode(t, err, "PROFILE_TARGET_CHANGED")
 	provider.snapshot.Ports[p.Binding.ManagementID] = p
