@@ -4257,6 +4257,17 @@ test('existing Safe Apply supports tablet review and mobile rollback without new
   await screen(page, 'safe-apply-mobile');
   await chooseDecision(page, 'Request rollback', 'rolled-back');
   expect(vsctl('get', 'Port', 'inv-p1', 'tag')).toBe('41');
+
+  await page.goto(fixture.origin + '/admin/settings');
+  await page.locator('#settings-language').selectOption('zh-CN');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  expect((await page.goto(applyURL))?.status()).toBe(200);
+  const changeStrip = page.locator('.change-strip');
+  await expect(changeStrip.getByRole('link', { name: '安全应用 · 已回滚', exact: true })).toHaveAttribute(
+    'href', '/changes/transactions/' + receipt.resource_ref.id,
+  );
+  await expect(changeStrip.getByText('已暂存', { exact: true })).toBeVisible();
+  await screen(page, 'safe-apply-mobile-zh');
 });
 
 test('closing the browser leaves the actual 120-second server deadline and rollback authoritative', async ({

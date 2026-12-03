@@ -88,7 +88,7 @@
     aaaCapability, aaaRoute, aboutRoute, accountRoute, canReadSecurity, securityKind, securityURL, settingsRoute, tlsRoute, tokensRoute, userAccessRoute,
   } from './administration';
   import {
-    browserPreferenceStorage, formatTime, intentCount, label, preferenceKeyChanged, readPreferences, savePreferences, type Preferences,
+    browserPreferenceStorage, changeStateLabel, formatTime, intentCount, label, preferenceKeyChanged, readPreferences, savePreferences, type Preferences,
   } from './preferences';
   import { canOpenSearch, canOpenTopology, localTopologyRoute, searchRoute, topologyAnchor, topologyURL } from './navigation-query';
 
@@ -492,9 +492,9 @@
             ? intentCount(locale, candidate.intents.length)
             : t('unavailable', '不可用')}</Link
         >
-        {#if candidate}<Status value={candidate.state} />{/if}
+        {#if candidate}<Status value={candidate.state} text={changeStateLabel(locale, candidate.state)} />{/if}
         {#if transaction}<Link href={`/changes/transactions/${transaction.id}`}
-            >{t('Safe Apply', '安全应用')} · {transaction.safe_apply}</Link
+            >{t('Safe Apply', '安全应用')} · {changeStateLabel(locale, transaction.safe_apply)}</Link
           >{/if}
         <span class="muted"
           >{expert
@@ -882,8 +882,7 @@
                 </table>
               </div>
               {#if resource.truncated || resource.next_cursor}<p class="notice warning">
-                  This result is truncated. Additional records are available through the
-                  public API; this page does not claim complete history.
+                  {t('Results are truncated. Use the public API for additional records.', '结果已截断。可通过公共 API 获取更多记录。')}
                 </p>{/if}
             {:else}
               <section class="panel">
