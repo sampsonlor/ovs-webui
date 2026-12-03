@@ -25,6 +25,26 @@ ANCHORS = {
     "bridge_uuid", "bridge_runtime_instance_id", "bridge_binding_epoch",
     "configuration_epoch", "root_next_cfg", "runtime_input_digest",
 }
+SAMPLING_EPOCHS = {"configuration_epoch", "idl_seqno"}
+TRANSIENT_PORT_REASONS = {"CONFIGURATION_IN_PROGRESS", "PORT_BINDING_UNPROVEN", "PORT_NOT_PARTICIPATING"}
+REPORTABLE_CHECKS = {
+    "the existing Bridge witness did not settle",
+    "disposable Port table did not contain the exact fixture configuration",
+    "native lab oracle unavailable",
+    "native lab oracle had unexpected participants",
+    "local installed RSTP costs differed",
+    "eligible Port was withheld",
+    "source fence differs from the settled Bridge witness",
+    "source identity, authority or inputs changed during Port samples",
+    "source epochs moved backwards or were invalid",
+    "Port reply was outside the verified Bridge epochs",
+    "no stable Bridge epoch covered the complete Port observation",
+    "candidate returned trusted evidence for an unqualified Port",
+    "wrong captured Port configuration",
+    "installed cost differs from native lab oracle",
+    "sibling runtime identity changed",
+    "unchanged Port acquired a different runtime identity",
+}
 PORT_FIELDS = {
     "ovs_uuid", "interface_uuid", "ofport", "ifindex", "runtime_instance_id",
     "protocol", "configured_path_cost", "installed_path_cost",
@@ -32,6 +52,10 @@ PORT_FIELDS = {
 GONE = {"PORT_NOT_CONFIGURED", "PORT_BINDING_UNPROVEN"}
 NONPARTICIPATING = {"PORT_NOT_PARTICIPATING", "PORT_BINDING_UNPROVEN"}
 UNAPPLIED = {"PORT_COST_UNPROVEN", "PORT_COST_UNQUALIFIED", "SETTER_REPORTED_ERROR"}
+PUBLIC_WITHHELD_REASONS = TRANSIENT_PORT_REASONS | UNAPPLIED | GONE | {
+    "BRIDGE_NOT_CONFIGURED", "EPOCH_EXHAUSTED", "IDL_NOT_CONNECTED", "IDL_LOCK_CONTENDED",
+    "IDL_LOCK_UNOWNED", "BINDING_UNPROVEN", "PORT_PROTOCOL_UNSUPPORTED",
+}
 MODES = {
     "baseline": ("v1-gap", True, False),
     "default": ("default-denial", False, False),
@@ -47,6 +71,10 @@ BINARIES = {
 
 class QualificationError(Exception):
     """A proof was missing, ambiguous, or contradicted by native evidence."""
+
+    def __init__(self, message, withheld_reason=None):
+        super().__init__(message)
+        self.withheld_reason = withheld_reason
 
 
 def require(ok, message):
@@ -102,8 +130,11 @@ def load_port_reply(raw, nonce):
 
 
 def port_observation(data, expected_fence, expected_port, expected_cost):
-    require(data["state"] == "known", "eligible Port was withheld")
-    require(data["fence"] == expected_fence, "source fence differs from the settled Bridge witness")
+    if data["state"] != "known":
+        raise QualificationError("eligible Port was withheld", data.get("reason"))
+    require(all(type(data["fence"][key]) is type(expected_fence[key])
+                and data["fence"][key] == expected_fence[key] for key in ANCHORS),
+            "source fence differs from the settled Bridge witness")
     port = data["port"]
     for key in ("ovs_uuid", "interface_uuid", "runtime_instance_id"):
         require(valid_uuid(port[key]), "invalid " + key)
@@ -255,6 +286,58 @@ def port_reply(fixture, module, port_uuid, bridge_uuid=None):
     return load_port_reply(outer.get("result"), nonce)
 
 
+def check_fence_scope(expected, actual):
+    require(all(type(actual[key]) is type(expected[key]) and actual[key] == expected[key]
+                for key in ANCHORS - SAMPLING_EPOCHS),
+            "source identity, authority or inputs changed during Port samples")
+
+
+def check_sample_window(before, after, replies, targets, costs, expected_denial):
+    check_fence_scope(before, after)
+    require(all(type(before[key]) is int and type(after[key]) is int and 0 <= before[key] <= after[key]
+                for key in SAMPLING_EPOCHS), "source epochs moved backwards or were invalid")
+    changed = before != after
+    observed = {}
+    for name, reply in replies.items():
+        denial = expected_denial if name == "owp-a" else None
+        if (changed and reply["state"] == "withheld"
+                and reply["reason"] in TRANSIENT_PORT_REASONS):
+            continue
+        if denial:
+            require(reply["state"] == "withheld" and reply["reason"] in denial,
+                    "candidate returned trusted evidence for an unqualified Port")
+            continue
+        if reply["state"] == "known":
+            sampled = reply["fence"]
+            check_fence_scope(before, sampled)
+            require(all(type(sampled[key]) is int and before[key] <= sampled[key] <= after[key]
+                        for key in SAMPLING_EPOCHS), "Port reply was outside the verified Bridge epochs")
+            # Even a crossed window cannot excuse a contradictory native value.
+            expected = {**before, **{key: sampled[key] for key in SAMPLING_EPOCHS}}
+        else:
+            expected = before
+        observed[name] = port_observation(reply, expected, targets[name][0], costs[name])
+    return None if changed else observed
+
+
+def sample_ports(fixture, module, before, targets, costs, expected_denial):
+    # Interface notifications can advance the Bridge configuration epoch even
+    # when OVSDB inputs are unchanged. Only read again after proving overlap
+    # was lost within the same authority, binding and configuration input.
+    deadline = time.monotonic() + 8
+    retries = 0
+    while True:
+        replies = {name: port_reply(fixture, module, target[0]["ovs_uuid"])
+                   for name, target in targets.items()}
+        after = fence(settled_bridge(fixture))
+        observed = check_sample_window(before, after, replies, targets, costs, expected_denial)
+        if observed is not None:
+            return observed, retries
+        require(time.monotonic() < deadline, "no stable Bridge epoch covered the complete Port observation")
+        before = after
+        retries += 1
+
+
 def expect_unregistered(fixture, module, command, args):
     fixture.attest()
     outer = module.control(fixture.root / "vsd.ctl", command, args)
@@ -287,30 +370,32 @@ def run_fixture(args, module, cases):
 
         def capture(label, configured, installed, expected_denial=None):
             args.phase = label
+            args.checkpoint = "bridge-witness"
             witness = settled_bridge(fixture)
             require(set(witness["native"]) == {"stp", "rstp"} and "port" not in witness,
                     "legacy Bridge ABI changed unexpectedly")
+            args.checkpoint = "independent-ovsdb-and-link"
             targets = {name: tuple_for(fixture, module, name) for name in PORTS}
             require(targets["owp-a"][1] == str(configured) and targets["owp-b"][1] == str(COST_SIBLING),
                     "disposable Port table did not contain the exact fixture configuration")
+            args.checkpoint = "independent-installed-cost"
             costs = installed_costs(fixture, module)
             require(costs == {"owp-a": installed, "owp-b": COST_SIBLING}, "local installed RSTP costs differed")
             initial = dict(incarnations)
+            retries = 0
             if args.mode == "port-witness":
-                for name, target in targets.items():
-                    reply = port_reply(fixture, module, target[0]["ovs_uuid"])
-                    if name == "owp-a" and expected_denial:
-                        require(reply["state"] == "withheld" and reply["reason"] in expected_denial,
-                                "candidate returned trusted evidence for an unqualified Port")
-                        continue
-                    incarnations[name] = port_observation(reply, fence(witness), target[0], costs[name])
-                require(fence(settled_bridge(fixture)) == fence(witness), "source changed during Port samples")
+                args.checkpoint = "port-witness-overlap"
+                observed, retries = sample_ports(fixture, module, fence(witness), targets, costs, expected_denial)
+                args.checkpoint = "port-runtime-incarnations"
+                incarnations.update(observed)
                 if initial:
                     require(incarnations["owp-b"] == initial["owp-b"], "sibling runtime identity changed")
                     if not expected_denial and label != "same_name_replacement" and "owp-a" in initial:
                         require(incarnations["owp-a"] == initial["owp-a"], "unchanged Port acquired a different runtime identity")
             cases.append({"name": label, "legacy_bridge_witness": "known", "configured_path_cost": configured,
-                          "installed_path_cost": installed, "sibling_installed_path_cost": costs["owp-b"]})
+                          "installed_path_cost": installed, "sibling_installed_path_cost": costs["owp-b"],
+                          "read_window_retries": retries})
+            args.checkpoint = "fixture-contract"
             return targets
 
         baseline = capture("explicit_installed_cost_baseline", COST_BEFORE, COST_BEFORE)
@@ -403,6 +488,7 @@ def main():
     require(not args.report.exists(), "report path already exists")
     cases = []
     args.phase = "build-provenance"
+    args.checkpoint = "fixture-contract"
     try:
         approved_build(args)
         args.phase = "reviewed-isolation-fixture"
@@ -412,7 +498,12 @@ def main():
     except Exception as error:
         # The full fixture trace contains private socket paths and UUIDs. Keep
         # it in the ephemeral runner and publish only fixed identifiers.
-        write_report(args, "failed", cases, type(error).__name__)
+        failure = {"phase": args.phase, "checkpoint": args.checkpoint, "type": type(error).__name__}
+        if isinstance(error, QualificationError) and str(error) in REPORTABLE_CHECKS:
+            failure["assertion"] = str(error)
+            if error.withheld_reason in PUBLIC_WITHHELD_REASONS:
+                failure["withheld_reason"] = error.withheld_reason
+        write_report(args, "failed", cases, failure)
         raise
     result = {
         "v1-gap": "blocked-port-runtime-evidence",
@@ -429,7 +520,7 @@ def write_report(args, result, cases, failure=None):
         "build_commit": args.build_commit, "cases": cases, "manager_write_admission": False,
     }
     if failure:
-        data["failure"] = {"phase": args.phase, "type": failure}
+        data["failure"] = failure
     with args.report.open("x", encoding="utf-8") as report:
         json.dump(data, report, indent=2)
         report.write("\n")

@@ -25,6 +25,59 @@ def parse(report):
     return qualification.load_port_reply(json.dumps(report), NONCE)
 
 
+class PortWitnessSampleWindow(unittest.TestCase):
+    def setUp(self):
+        self.before = {**ANCHORS, "configuration_epoch": 9, "idl_seqno": 12}
+        self.reply = observed()
+        self.reply["fence"] = dict(self.before)
+        self.targets = {"owp-a": (TARGET, "1234")}
+        self.costs = {"owp-a": 1234}
+
+    def check(self, end, expected_denial=None):
+        return qualification.check_sample_window(
+            self.before, end, {"owp-a": parse(self.reply)}, self.targets, self.costs, expected_denial,
+        )
+
+    def test_accepts_stable_bracketing_around_exact_port_proof(self):
+        self.assertEqual(self.check(self.before), {"owp-a": RUNTIME_UUID})
+
+    def test_recollects_after_a_proven_same_source_epoch_advance(self):
+        after = {**self.before, "configuration_epoch": 10, "idl_seqno": 13}
+        self.assertIsNone(self.check(after))
+        self.reply["fence"] = after
+        self.assertIsNone(self.check(after))
+
+    def test_rejects_changed_immutable_source_during_epoch_advance(self):
+        for key in qualification.ANCHORS - qualification.SAMPLING_EPOCHS:
+            with self.subTest(key=key):
+                after = {**self.before, "configuration_epoch": 10, key: "other"}
+                with self.assertRaisesRegex(qualification.QualificationError, "source identity"):
+                    self.check(after)
+
+    def test_rejects_out_of_window_reply_or_reversed_epoch(self):
+        self.reply["fence"]["configuration_epoch"] = 11
+        with self.assertRaisesRegex(qualification.QualificationError, "outside"):
+            self.check({**self.before, "configuration_epoch": 10})
+        with self.assertRaisesRegex(qualification.QualificationError, "backwards"):
+            self.check({**self.before, "idl_seqno": 11})
+
+    def test_known_wrong_native_value_or_denial_cannot_be_retried(self):
+        after = {**self.before, "configuration_epoch": 10}
+        with self.assertRaisesRegex(qualification.QualificationError, "unqualified Port"):
+            self.check(after, qualification.UNAPPLIED)
+        self.reply["port"]["installed_path_cost"] = 4321
+        with self.assertRaisesRegex(qualification.QualificationError, "installed cost"):
+            self.check(after)
+
+    def test_transient_denial_requires_a_proven_crossed_epoch(self):
+        self.reply = {"schema_version": qualification.SCHEMA, "nonce": NONCE,
+                      "state": "withheld", "reason": "PORT_BINDING_UNPROVEN"}
+        with self.assertRaises(qualification.QualificationError) as raised:
+            self.check(self.before)
+        self.assertEqual(raised.exception.withheld_reason, "PORT_BINDING_UNPROVEN")
+        self.assertIsNone(self.check({**self.before, "configuration_epoch": 10}))
+
+
 class PortWitnessContract(unittest.TestCase):
     def test_accepts_only_matching_port_and_runtime_install(self):
         value = parse(observed())
