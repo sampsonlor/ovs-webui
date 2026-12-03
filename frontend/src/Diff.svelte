@@ -125,6 +125,14 @@
     trunks: ['Trunk VLANs', '中继 VLAN'],
     cvlans: ['Customer VLANs', '客户 VLAN'],
     qinq_context: ['QinQ context', 'QinQ 配置依据'],
+    lacp: ['LACP mode', 'LACP 模式'],
+    bond_mode: ['Bond mode', 'Bond 模式'],
+    'other_config.lacp-fallback-ab': ['LACP active-backup fallback', 'LACP 主备回退'],
+    protected: ['Protected Port', '受保护端口'],
+    mcast_snooping_enable: ['Multicast snooping enabled', '启用组播侦听'],
+    'other_config.mcast-snooping-aging-time': ['Multicast aging time (seconds)', '组播老化时间（秒）'],
+    'other_config.mcast-snooping-table-size': ['Multicast table size', '组播表大小'],
+    'other_config.mcast-snooping-disable-flood-unregistered': ['Restrict unregistered multicast flooding', '限制未注册组播泛洪'],
     mtu_request: ['MTU request (bytes)', '请求 MTU（字节）'],
     mtu_default_dependency: ['Automatic MTU dependency (bytes)', '自动 MTU 依赖（字节）'],
     ingress_policing_rate: ['Ingress bandwidth (kbit/s)', '入口带宽（kbit/s）'],
@@ -148,6 +156,16 @@
       return Object.hasOwn(labels, field.field) ? labels[field.field] : field.field;
     }
     return Object.hasOwn(reviewLabels, field.field) ? t(...reviewLabels[field.field]) : field.field;
+  }
+  function nativeField(field: DiffField): string {
+    const key = field.field;
+    if (field.authority !== 'ovsdb-configuration' || key === 'qinq_context') return '';
+    if (isTelemetryOperation(field.operation)) {
+      if (key === 'Collector targets') return 'targets';
+      if (!key.endsWith(' exporter') && Object.hasOwn(telemetryLabelsZh, key)) return key;
+      return '';
+    }
+    return Object.hasOwn(treeFields, key) || Object.hasOwn(reviewLabels, key) ? key : '';
   }
 </script>
 
@@ -221,6 +239,7 @@
       {#each fields.filter(field => field.field !== 'native_topology') as field}
         {@const id = field.object.management_id}
         {@const reference = objectLabel(field.object.table) + ' · ' + id.slice(0, 8)}
+        {@const native = expert ? nativeField(field) : ''}
         <tr class:conflict={field.conflict}>
           <th scope="row">
             {#if field.operation !== 'qos.create'}
@@ -234,7 +253,8 @@
                 {:else}{reference}{/if}
               </span>
             {/if}
-            {fieldLabel(field)}
+            <span>{fieldLabel(field)}</span>
+            {#if native}<code class="diff-native-field">{native}</code>{/if}
             {#if field.conflict}<span class="badge">{t('Conflict', '冲突')}</span>{/if}
           </th>
           <td>{display(field.before, field, 'before')}</td>
@@ -251,9 +271,9 @@
 
 <style>
   .diff-scroll { min-inline-size: 0; overflow-x: auto; }
-  .diff-scroll table { min-width: 42rem; table-layout: fixed; }
-  .diff-scroll .object-column { width: 28%; }
-  .diff-scroll thead th, .diff-object { white-space: nowrap; }
+  .diff-scroll table { min-inline-size: 42rem; table-layout: fixed; }
+  .diff-scroll .object-column { inline-size: max(10rem, 28%); }
   .diff-object { display: block; margin-block-end: 0.25rem; }
-  .diff-object :global(a) { overflow-wrap: normal; }
+  .diff-object :global(a) { white-space: nowrap; overflow-wrap: normal; }
+  .diff-native-field { display: block; margin-block-start: 0.25rem; }
 </style>

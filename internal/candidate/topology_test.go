@@ -3,6 +3,7 @@ package candidate
 import (
 	"encoding/json"
 	"github.com/sampsonlor/ovs-webui/internal/repository"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -67,6 +68,82 @@ func stageGraph(t *testing.T, s Snapshot, b Binding, op string, r TopologyReques
 		t.Fatal(err)
 	}
 	return c.Intents[0]
+}
+
+func TestTopologyMemberNamesFollowTheCapturedSideAndExactBinding(t *testing.T) {
+	s, bridge, _, member := topologyFixture()
+	cmd := Command{Operation: "stage", Intents: []Intent{{
+		ID: repository.NewID(), Object: bridge, Operation: "port.create",
+		Topology: &TopologyRequest{Name: "new1", NativeType: "internal"},
+	}}}
+	envelope, err := Prepare(Envelope{}, cmd, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := envelope.Candidate
+	if slices.Contains(Bindings(draft), member) {
+		t.Fatal("display-only member became a transaction target")
+	}
+	original := TopologyMemberName{Binding: member, Name: "p2"}
+	if !slices.Contains(draft.Intents[0].Topology.MemberNames, original) {
+		t.Fatal("the omitted member name was not captured at staging")
+	}
+	native := s.Topology.Nodes[member.ManagementID]
+	native.Name = "later-p2"
+	s.Topology.Nodes[member.ManagementID] = native
+	names := Compare(draft, s).Diff[0].TopologyMemberNames
+	if !slices.Contains(names.Draft, original) || !slices.Contains(names.Current, TopologyMemberName{Binding: member, Name: native.Name}) {
+		t.Fatal("original and current names were mixed across snapshots", names)
+	}
+	legacy := draft
+	if !omitTopologyDraftMemberNames(&legacy) {
+		t.Fatal("test draft lacks captured names")
+	}
+	names = Compare(legacy, s).Diff[0].TopologyMemberNames
+	if len(names.Draft) != 0 || !slices.Contains(names.Current, TopologyMemberName{Binding: member, Name: native.Name}) {
+		t.Fatal("an older draft must never acquire names from its comparison", names)
+	}
+	native.Binding.OVSUUID = repository.NewID()
+	native.Name = original.Name
+	s.Topology.Nodes[member.ManagementID] = native
+	names = Compare(draft, s).Diff[0].TopologyMemberNames
+	if !slices.Contains(names.Draft, original) || slices.ContainsFunc(names.Current, func(resolved TopologyMemberName) bool {
+		return resolved.Binding.ManagementID == member.ManagementID || resolved.Name == original.Name
+	}) {
+		t.Fatal("a reused name or mismatched native binding was attributed to the old link", names)
+	}
+}
+
+func TestTopologyReviewBudgetPrefersNativeDiffOverMemberNames(t *testing.T) {
+	s, bridge, _, _ := topologyFixture()
+	envelope, err := Prepare(Envelope{}, Command{Operation: "stage", Intents: []Intent{{
+		ID: repository.NewID(), Object: bridge, Operation: "port.create",
+		Topology: &TopologyRequest{Name: "new1", NativeType: "internal"},
+	}}}, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := envelope.Candidate
+	current := s.Topology.Nodes[bridge.ManagementID]
+	current.Digest = "synthetic-drift"
+	s.Topology.Nodes[bridge.ManagementID] = current
+	view := Compare(draft, s)
+	if view.Diff[0].TopologyMemberNames == nil {
+		t.Fatal("test comparison lacks optional labels")
+	}
+	raw, err := json.Marshal(view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current.Digest += strings.Repeat("x", (47<<10)-len(raw)+1)
+	s.Topology.Nodes[bridge.ManagementID] = current
+	view = Review(draft, s)
+	if view.DiffTruncated || len(view.Diff) != 1 || !view.Diff[0].Conflict || view.Diff[0].TopologyMemberNames != nil {
+		t.Fatal("optional labels changed availability or meaning of the native comparison")
+	}
+	if len(draft.Intents[0].Topology.MemberNames) == 0 {
+		t.Fatal("review truncation mutated the original candidate")
+	}
 }
 
 func TestTopologySplitClearsBondOnlySettingsAndPreservesUnknownMap(t *testing.T) {

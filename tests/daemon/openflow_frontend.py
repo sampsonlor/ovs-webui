@@ -103,6 +103,31 @@ def verify_controller_observation(call, vsctl, eventually, ovs, bridge, bridge_i
         finally:
             vsctl('del-controller', bridge)
 
+    capture_route = f'/openflow/bridges/{bridge_id}/snapshots?table=7'
+
+    def snapshot():
+        code, response, _ = call(capture_route)
+        if code in (409, 503):
+            return None
+        assert code == 200
+        retained = response['snapshot']
+        assert retained['instance_generation'] == generation and retained['bridge_id'] == bridge_id
+        assert response['evidence']['ownership'] == 'unknown'
+        return retained['id']
+
+    original = eventually(snapshot)
+    retained_route = '/openflow/snapshots/' + original
+
+    def check_retained(status, reason=None):
+        for options in ('?offset=0', '?export=true'):
+            code, response, _ = call(retained_route + options)
+            assert code == status, (status, code, response.get('code'))
+            if reason:
+                assert response['code'] == reason and 'evidence' not in response
+            else:
+                assert response['snapshot']['id'] == original
+
+    check_retained(200)
     local = ovs / (bridge + '.controller-state.mgmt')
     vsctl('set-controller', bridge, 'punix:' + str(local))
     try:
@@ -111,10 +136,15 @@ def verify_controller_observation(call, vsctl, eventually, ovs, bridge, bridge_i
         assert passive['ownership'] == 'unknown' and passive['allowed_actions'] == []
         assert passive['runtime_association'] == 'endpoint-unverified'
         assert passive['id'] != active['id'] and 'controller_target' not in passive
+        check_retained(409, 'OPENFLOW_SCOPE_CHANGED')
     finally:
         vsctl('del-controller', bridge)
+    replacement = eventually(snapshot)
+    assert replacement != original
+    check_retained(409, 'OPENFLOW_SCOPE_CHANGED')
     return {'active_reported_role': 'equal', 'passive_connection': 'unknown',
-            'flow_ownership': 'unknown', 'same_instance_generation': True}
+            'flow_ownership': 'unknown', 'same_instance_generation': True,
+            'retained_paging_and_export_fenced_through_controller_change': True}
 
 
 def verify_openflow_frontend(repo, fixture, node, origin, accounts, call, vsctl, units, ovs, eventually):

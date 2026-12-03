@@ -40,9 +40,10 @@ type Reference struct {
 }
 
 type record struct {
-	scope Scope
-	ref   Reference
-	data  []byte
+	scope             Scope
+	ref               Reference
+	data              []byte
+	sourceFingerprint string
 }
 
 type Snapshots struct {
@@ -88,12 +89,12 @@ func (s *Snapshots) Put(now time.Time, scope Scope, snapshot ovsdb.OpenFlowSnaps
 	}
 	ref := Reference{ID: repository.NewID(), BridgeID: snapshot.BridgeID, Generation: snapshot.InstanceGeneration,
 		ObservedAt: snapshot.ObservedAt, ExpiresAt: snapshot.ObservedAt.Add(TTL), Rows: len(snapshot.Rows), Truncated: snapshot.Truncated}
-	s.entries[ref.ID] = record{scope: scope, ref: ref, data: data}
+	s.entries[ref.ID] = record{scope: scope, ref: ref, data: data, sourceFingerprint: snapshot.SourceFingerprint}
 	return ref, nil
 }
 
 // Read uses the original caller scope and snapshot lifetime. The caller also
-// reauthorizes current Bridge access and checks its current generation before
+// reauthorizes current Bridge access and rechecks the original source before
 // it returns evidence over the public API.
 func (s *Snapshots) Read(now time.Time, scope Scope, id string) (Reference, ovsdb.OpenFlowSnapshot, error) {
 	if !scope.valid() || !apitypes.ManagementID(id) {
@@ -113,5 +114,6 @@ func (s *Snapshots) Read(now time.Time, scope Scope, id string) (Reference, ovsd
 	if json.Unmarshal(item.data, &snapshot) != nil || snapshot.BridgeID != item.ref.BridgeID || snapshot.InstanceGeneration != item.ref.Generation {
 		return Reference{}, ovsdb.OpenFlowSnapshot{}, apitypes.Fail(503, "OPENFLOW_SNAPSHOT_UNPROVEN")
 	}
+	snapshot.SourceFingerprint = item.sourceFingerprint
 	return item.ref, snapshot, nil
 }

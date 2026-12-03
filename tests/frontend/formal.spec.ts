@@ -1532,6 +1532,12 @@ test('native topology stages immutable creation, compares native images and reco
   ).toBeVisible();
   expect(vsctl('--if-exists', 'get', 'Port', 'ti-ui-new', '_uuid')).toBe('');
   const c = await get(context, '/candidate');
+  const untouchedPort: TopologyNode = topology.nodes.find(
+    (n: TopologyNode) => n.binding.table === 'Port' && n.name === 'ti-ui-b',
+  );
+  const change = c.intents[0].topology_change;
+  expect(change.before.map((n: TopologyNode) => n.binding)).not.toContainEqual(untouchedPort.binding);
+  expect(change.member_names).toContainEqual({ binding: untouchedPort.binding, name: untouchedPort.name });
   const created: TopologyNode = c.intents[0].topology_change.after.find(
     (n: TopologyNode) =>
       n.binding.table === 'Interface' && n.name === 'ti-ui-new',
@@ -1543,6 +1549,14 @@ test('native topology stages immutable creation, compares native images and reco
   await expect(diff).toContainText('ti-ui-new');
   await expect(diff).toContainText('Not present');
   await expect(diff).toContainText('High-risk Safe Apply');
+  const bridgeDiff = diff.getByRole('row', {
+    name: new RegExp(`^${parent.name} Bridge`),
+  });
+  const bridgeCells = bridgeDiff.getByRole('cell');
+  await expect(bridgeCells).toHaveCount(3);
+  for (const cell of await bridgeCells.all()) {
+    await expect(cell).toContainText(untouchedPort.name);
+  }
   await screen(page, 'topology-diff-standard');
   await nativeTypeDepth(page, 'Expert');
   await expect(diff).toContainText(created.binding.management_id);
@@ -1587,6 +1601,7 @@ test('native topology stages immutable creation, compares native images and reco
   expect((await page.goto(fixture.origin + canonical))?.status()).toBe(200);
   expect((await current).status()).toBe(200);
   await expect(page.getByRole('heading', { name: 'Diff & Validation', exact: true })).toBeVisible();
+  await expect(bridgeCells.first()).toContainText(untouchedPort.name);
   await expect(validationJob).toHaveAttribute('href', expectedJob ?? '');
   await expect(page.getByText('Usable for this revision', { exact: true })).toBeVisible();
   await prepareApply(page, account);
@@ -1855,17 +1870,31 @@ test('controlled ingress policing uses Candidate, native units, kernel proof and
     const diff = page.getByRole('region', { name: 'Configuration Diff' });
     await expect(diff).toContainText('1000 kbit/s');
     await expect(diff).toContainText('OVS-selected default preserved');
-    const standard = await diff.innerText();
+    await expect(diff.getByText('Ingress bandwidth (kbit/s)', { exact: true })).toBeVisible();
+    await expect(diff.getByText('ingress_policing_rate', { exact: true })).toHaveCount(0);
+    const standard = await diff.getByRole('cell').allTextContents();
     await screen(page, 'interface-policing-edit-standard');
     await nativeTypeDepth(page, 'Expert');
-    expect(await diff.innerText()).toBe(standard);
+    await expect(diff.getByText('ingress_policing_rate', { exact: true })).toBeVisible();
+    expect(await diff.getByRole('cell').allTextContents()).toEqual(standard);
     await screen(page, 'interface-policing-edit-expert');
     await nativeTypeDepth(page, 'Standard');
-    for (const [width, height, device] of [
-      [900, 1000, 'tablet'],
-      [390, 844, 'mobile'],
+    const objectColumn = diff.getByRole('columnheader', { name: 'Object / field', exact: true });
+    const objectLink = diff.getByRole('link', { name: /^Interface · / }).first();
+    await expect(objectLink).toHaveAttribute('href', '/interfaces/' + item.management_id);
+    await expect(objectLink).toHaveCSS('white-space', 'nowrap');
+    const field = diff.getByText('Ingress bandwidth (kbit/s)', { exact: true });
+    await expect(field).toHaveCSS('white-space', 'normal');
+    await expect(field).toHaveCSS('overflow-wrap', 'anywhere');
+    for (const [width, height, device, enlargedText] of [
+      [900, 1000, 'tablet', false],
+      [390, 844, 'mobile', false],
+      [640, 900, 'enlarged-text', true],
     ] as const) {
       await page.setViewportSize({ width, height });
+      await page.evaluate((enlarged) => {
+        document.documentElement.style.fontSize = enlarged ? '200%' : '';
+      }, enlargedText);
       await expect(
         page.getByRole('button', { name: 'Validate Candidate', exact: true }),
       ).toBeDisabled();
@@ -1874,8 +1903,27 @@ test('controlled ingress policing uses Candidate, native units, kernel proof and
           () => document.documentElement.scrollWidth <= innerWidth + 1,
         ),
       ).toBe(true);
+      await expect(objectColumn).toBeVisible();
+      const rootFontSize = await page.evaluate(() =>
+        Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+      );
+      expect((await objectColumn.boundingBox())?.width).toBeGreaterThanOrEqual(10 * rootFontSize - 1);
+      const objectReference = await objectLink.boundingBox();
+      const objectCell = await objectLink.locator('xpath=..').boundingBox();
+      expect(objectReference?.width).toBeLessThanOrEqual(objectCell?.width ?? 0);
+      if (device !== 'tablet') {
+        expect(await diff.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+        await diff.focus();
+        await expect(diff).toBeFocused();
+        await page.keyboard.press('ArrowRight');
+        await expect.poll(() => diff.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+        await page.keyboard.press('Tab');
+        await expect(objectLink).toBeFocused();
+        await diff.evaluate((el) => { el.scrollLeft = 0; });
+      }
       await screen(page, `interface-policing-edit-${device}-review`);
     }
+    await page.evaluate(() => { document.documentElement.style.removeProperty('font-size'); });
     await page.setViewportSize({ width: 1280, height: 1000 });
     await validate(page);
     await prepareApply(page, account);
@@ -4283,10 +4331,11 @@ test('explicit internal Interface MTU follows responsive Candidate review, actua
     await expect(
       diff.getByRole('cell', { name: '2000', exact: true }),
     ).toHaveCount(1);
-    const standard = await diff.innerText();
+    const standard = await diff.getByRole('cell').allTextContents();
     await screen(page, 'interface-mtu-standard');
     await page.getByRole('button', { name: 'Standard', exact: true }).click();
-    expect(await diff.innerText()).toBe(standard);
+    await expect(diff.getByText('mtu_request', { exact: true })).toBeVisible();
+    expect(await diff.getByRole('cell').allTextContents()).toEqual(standard);
     await screen(page, 'interface-mtu-expert');
     await page.getByRole('button', { name: 'Expert', exact: true }).click();
     for (const [width, height, device] of [
@@ -4584,10 +4633,12 @@ test('automatic MTU original survives responsive review and exact native-empty r
     await expect(
       diff.getByRole('cell', { name: '1800', exact: true }),
     ).toHaveCount(3);
-    const standard = await diff.innerText();
+    const standard = await diff.getByRole('cell').allTextContents();
     await screen(page, 'interface-mtu-default-standard');
     await page.getByRole('button', { name: 'Standard', exact: true }).click();
-    expect(await diff.innerText()).toBe(standard);
+    await expect(diff.getByText('mtu_request', { exact: true })).toBeVisible();
+    await expect(diff.getByText('mtu_default_dependency', { exact: true })).toHaveCount(0);
+    expect(await diff.getByRole('cell').allTextContents()).toEqual(standard);
     await screen(page, 'interface-mtu-default-expert');
     await page.getByRole('button', { name: 'Expert', exact: true }).click();
     for (const [width, height, device] of [

@@ -15,6 +15,8 @@ import (
 func patchFixture(t *testing.T) (*Service, Observation, Decision, authn.Claims, Binding, Binding) {
 	t.Helper()
 	s, o, d, c := fixture(t)
+	observedAt := o.Evidence.ObservedAt
+	s.now = func() time.Time { return observedAt }
 	var a, b Binding
 	for _, binding := range d.Bindings {
 		if binding.Table == "Interface" {
@@ -119,7 +121,7 @@ func TestInterfacePatchPeerExceptionsNeverInventLinks(t *testing.T) {
 		}},
 		{"missing-binding", "PATCH_PEER_IDENTITY_UNAVAILABLE", func(_ *Observation, d *Decision, _, b Binding) { delete(d.Bindings, Key("Interface", b.UUID)) }},
 		{"stale", "PATCH_OBSERVATION_STALE", func(o *Observation, _ *Decision, _, _ Binding) {
-			o.Evidence.ObservedAt = time.Now().Add(-10 * time.Second)
+			o.Evidence.ObservedAt = o.Evidence.ObservedAt.Add(-10 * time.Second)
 		}},
 		{"partial", "PATCH_OBSERVATION_STALE", func(_ *Observation, d *Decision, _, _ Binding) { d.State = "unknown" }},
 		{"schema", "PATCH_SCHEMA_UNSUPPORTED", func(o *Observation, _ *Decision, _, _ Binding) {
@@ -143,7 +145,7 @@ func TestInterfacePatchPeerExceptionsNeverInventLinks(t *testing.T) {
 				break
 			}
 			fresh := "fresh"
-			if time.Since(o.Evidence.ObservedAt) > FreshFor {
+			if s.now().Sub(o.Evidence.ObservedAt) > FreshFor {
 				fresh = "stale"
 			}
 			p := interfacePatchPeer(s.current, o.Rows["Interface"][a.UUID], bridge, fresh, true)

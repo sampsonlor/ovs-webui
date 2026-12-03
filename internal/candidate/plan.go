@@ -259,6 +259,13 @@ func Review(c Candidate, s Snapshot) View {
 	v := Compare(c, s)
 	b, _ := json.Marshal(v)
 	if len(b) > 47<<10 {
+		omittedDiffNames := OmitTopologyDiffMemberNames(v.Diff)
+		omittedDraftNames := omitTopologyDraftMemberNames(&v.Candidate)
+		if omittedDiffNames || omittedDraftNames {
+			b, _ = json.Marshal(v)
+		}
+	}
+	if len(b) > 47<<10 {
 		v.Diff = []Diff{}
 		v.DiffTruncated = true
 		v.ConflictSnapshot = nil
@@ -604,6 +611,18 @@ func Prepare(e Envelope, cmd Command, s Snapshot) (Envelope, error) {
 	e.Seal = ""
 	if e.Sequence <= 0 {
 		return e, apitypes.Fail(429, "CANDIDATE_REVISION_LIMIT")
+	}
+	if cmd.Operation == "stage" && len(c.Intents) == 1 {
+		if graph := c.Intents[0].Topology; graph != nil {
+			graph.MemberNames = topologyMemberNames(s.Topology, graph.Before, graph.After)
+			// Leave space for the 64-character envelope seal added by Manager.
+			if len(graph.MemberNames) != 0 {
+				document, _ := json.Marshal(e)
+				if len(document) > MaxDocument-64 {
+					graph.MemberNames = nil
+				}
+			}
+		}
 	}
 	return e, Budget(e)
 }

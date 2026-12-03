@@ -99,7 +99,8 @@ func openFlowInstalledBinding(ctx context.Context, database Options, service *in
 		BridgeID: id, NativeBridgeUUID: before.Bridge.UUID, InstanceGeneration: before.Generation,
 		DatapathID: before.DatapathID, Socket: path, SocketDevice: device, SocketInode: inode,
 		PeerUID: o.PeerUID, Daemon: daemon,
-		installedProof: inventory.Digest([]any{openFlowInventoryAuthority(after), w.Witness.Bridge, w.buildIdentity, w.buildSchema}),
+		installedProof: inventory.Digest([]any{openFlowInventoryAuthority(after), w.Witness.Daemon, w.Witness.Bridge,
+			w.Witness.Database.Authority, w.Witness.Configuration.Epoch, w.buildIdentity, w.buildSchema}),
 	}
 	if !openFlowSocketRecorded(binding) || ctx.Err() != nil {
 		return empty, errOpenFlowIdentity

@@ -246,6 +246,8 @@ func TestNativeLinuxManagementPathRead(t *testing.T) {
 	ctx := t.Context()
 	nativeProbeIP(t, ctx, "link", "add", source, "type", "veth", "peer", "name", peer)
 	// Both devices and all addresses disappear with the disposable namespace.
+	nativeProbeIP(t, ctx, "link", "set", "dev", source, "addrgenmode", "none")
+	nativeProbeIP(t, ctx, "link", "set", "dev", peer, "addrgenmode", "none")
 	nativeProbeIP(t, ctx, "link", "set", source, "up")
 	nativeProbeIP(t, ctx, "link", "set", peer, "up")
 	prefix := netip.MustParsePrefix("192.0.2.18/24")
@@ -286,13 +288,32 @@ func TestNativeLinuxManagementPathRead(t *testing.T) {
 	sourceScope := ManagementPathDevice{Name: source, IfIndex: int32(device.Index)}
 	peerScope := ManagementPathDevice{Name: peer, IfIndex: int32(peerDevice.Index)}
 	preview := ReadManagementPathPreview(ctx, sourceScope, peerScope)
-	if preview.Status != "preview" || preview.LinkContinuity != "verified-for-snapshot" {
+	if preview.Status != "preview" || preview.LinkContinuity != "verified-for-snapshot" ||
+		preview.AddressRouteContinuity != "verified-for-snapshot" {
 		t.Fatalf("quiet exact link pair did not have a continuity fence: %+v", preview)
 	}
 	for _, snapshot := range []lifecycle.ManagementPathSnapshot{preview.Source.Snapshot, preview.Destination.Snapshot} {
 		if snapshot.State != lifecycle.ProofUnknown || snapshot.Link.LinkEpoch != 0 ||
 			snapshot.Dependencies != lifecycle.DependenciesUnselected {
 			t.Fatal("observed continuity promoted the preview to a migration authority")
+		}
+	}
+
+	// Observe real kernel notifications between reads in the same private
+	// namespace. A source rule change can invalidate both endpoint routes.
+	for _, change := range [][]string{
+		{"-4", "address", "add", "198.51.100.18/32", "dev", peer},
+		{"-4", "route", "add", "203.0.113.0/24", "dev", peer, "table", "100"},
+		{"-6", "rule", "add", "priority", "124", "from", "2001:db8:1::/64", "lookup", "100"},
+	} {
+		watch, err := openInterfaceEventSocket(managementPathAddressRouteGroups)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = unix.Close(watch) })
+		nativeProbeIP(t, ctx, change...)
+		if got := readManagementAddressRouteContinuity(ctx, watch); got != "changed" {
+			t.Fatalf("kernel address, route or rule notification failed continuity: %s", got)
 		}
 	}
 
@@ -333,6 +354,17 @@ func TestManagementPathLinkContinuityFailsClosed(t *testing.T) {
 		if _, complete := decodeRouteEventIndices(bad, nil, managementLinkEventIndex); complete {
 			t.Fatal("unexpected or incomplete notification did not break the fence")
 		}
+	}
+}
+
+func TestManagementPathAddressRouteContinuityFailsClosed(t *testing.T) {
+	if got := readManagementAddressRouteContinuity(t.Context(), -1); got != "unknown" {
+		t.Fatalf("invalid event socket granted continuity: %s", got)
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := readManagementAddressRouteContinuity(cancelled, -1); got != "unknown" {
+		t.Fatalf("cancelled event read granted continuity: %s", got)
 	}
 }
 

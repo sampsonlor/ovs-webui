@@ -36,13 +36,17 @@ void test('operator guide API and subscription examples match the public contrac
     if (method === 'POST' && route === '/tokens') {
       assert.deepEqual(example.scopes, ['state.read', 'inventory.read']);
     }
+    if (method === 'POST' && route === '/transactions/{transaction_id}/decisions') {
+      assert.equal(openAPI.paths[route].post['x-request-domain'], 'management');
+      assert.equal(example.decision, 'rollback');
+    }
     const name = method + ' ' + route;
     assert.ok(!examples.has(name), 'Each operation has one schema example');
     examples.add(name);
   }
   assert.deepEqual(examples, new Set([
     'PATCH /candidate', 'POST /sessions', 'POST /tokens', 'POST /tokens/{token_id}/revocations',
-    'POST /transactions', 'POST /validations', 'WS /stream',
+    'POST /transactions', 'POST /transactions/{transaction_id}/decisions', 'POST /validations', 'WS /stream',
   ]));
 });
 
@@ -60,6 +64,7 @@ void test('operator guide recovery example preserves the original scope and loca
     else assert.ok(!parameter.required, 'Required receipt parameter ' + parameter.name);
   }
   assert.ok(guide.includes('`ETAG_MISMATCH`'), 'The guide names the released Candidate conflict code');
+  assert.ok(guide.includes('`TRANSACTION_VERSION_CHANGED`'), 'The guide names the released decision sequence conflict code');
   for (const [, relative] of guide.matchAll(/\]\(([^:#)]+?)(?:#[^)]*)?\)/gu)) {
     assert.ok(existsSync(new URL(relative, guideURL)), 'Missing guide reference ' + relative);
   }

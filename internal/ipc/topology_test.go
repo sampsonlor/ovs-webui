@@ -17,6 +17,9 @@ func TestStrictTopologyOriginalsRoundTripNativeSummariesAndSeal(t *testing.T) {
 	iface.Summary = candidate.TopologySummary("Interface", map[string]any{"ofport_request": []any{}, "mtu_request": []any{"1500"}, "ingress_policing_rate": "0", "ingress_policing_burst": "0", "ingress_policing_kpkts_rate": "0", "ingress_policing_kpkts_burst": "0"})
 	port.Links = []candidate.Binding{iface.Binding}
 	e := candidate.Envelope{Owner: "synthetic-owner", Epoch: repository.NewID(), Sequence: 1, Candidate: candidate.Candidate{ID: repository.NewID(), Revision: repository.NewID(), Intents: []candidate.StoredIntent{{ID: repository.NewID(), Operation: "port.move", Object: port.Binding, Topology: &candidate.TopologyChange{Before: []candidate.TopologyNode{port, iface}, After: []candidate.TopologyNode{port, iface}, Restored: []candidate.TopologyNode{}, Replacements: map[string]candidate.Binding{}}}}}}
+	omitted := iface.Binding
+	omitted.ManagementID, omitted.OVSUUID = repository.NewID(), repository.NewID()
+	e.Candidate.Intents[0].Topology.MemberNames = []candidate.TopologyMemberName{{Binding: omitted, Name: "captured-member"}}
 	key := bytes.Repeat([]byte{7}, 32)
 	e.Sign(key)
 	for _, tc := range []struct {
@@ -59,5 +62,9 @@ func TestStrictTopologyOriginalsRoundTripNativeSummariesAndSeal(t *testing.T) {
 	forged := strings.Replace(string(body), `"tag":["23"]`, `"tag":["24"]`, 1)
 	if err := DecodeStrict([]byte(forged), &out); err != nil || out.Envelope.Verify(key, e.Owner) == nil {
 		t.Fatal("modified summary retained a valid seal", err)
+	}
+	forged = strings.Replace(string(body), "captured-member", "forged-member", 1)
+	if err := DecodeStrict([]byte(forged), &out); err != nil || out.Envelope.Verify(key, e.Owner) == nil {
+		t.Fatal("modified captured name retained a valid seal", err)
 	}
 }

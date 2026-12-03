@@ -27,5 +27,5 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", "frontend", "internal/web/assets/spa"]
+  "exclude": ["node_modules", "frontend", "internal/web/assets/spa", "outputs"]
 }

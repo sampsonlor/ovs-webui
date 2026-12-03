@@ -82,6 +82,8 @@ Manager 启动后在请求处理之外校验两个 SQLite 镜像、角色清单�
 Manager 只读固定的 `/var/lib/dpkg/status`，最多读取 8 MiB，核对读取前后的文件身份，以及
 `openvswitch-common`、`openvswitch-switch` 和 `python3-openvswitch` 的精确架构和软件包版本。
 三个包均须处于 `install ok installed` 状态。状态文件读取与同一 OVSDB 监听实例的前后核对绑定。
+读取状态前后均要求 dpkg 的 `/var/lib/dpkg/updates` 目录为空且身份及时间戳一致。
+存在未合并的更新或无法确认目录时，当前安装状态显示未知。
 签名归档提供 `target-artifacts`。系统状态文件提供当时的安装元数据。系统状态不可用时，该项显示未知。
 包管理器事务准入、互斥和回退权限仍需单独核验。
 

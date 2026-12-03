@@ -183,6 +183,14 @@ api.info.description += ' Native static VXLAN/Geneve/GRE Port lifecycle uses ind
 // core ObjectBinding enum is preserved; new graph bindings are additive.
 s.MirrorObjectBinding=closed({...structuredClone(s.ObjectBinding.properties),table:{type:'string',const:'Mirror'}});
 s.NativeGraphBinding={anyOf:[object,ref('MirrorObjectBinding')]};
+s.TopologyMemberName=closed({ binding:ref('NativeGraphBinding'),name:{...string(64),minLength:1} });
+s.TopologyMemberName.description='Display-only name of a directly linked immutable member omitted from the compared topology rows. The full binding must match the link. Missing evidence leaves the name unknown.';
+s.TopologyDiffMemberNames={
+ type:'object', additionalProperties:false, properties:{draft:array(ref('TopologyMemberName'),8),current:array(ref('TopologyMemberName'),8)},
+ description:'Draft names come from the Manager snapshot captured at staging and apply only to Original and Yours. Current names come from the exact comparison snapshot. Missing and older captured names are never backfilled. Names add no transaction scope or ownership.',
+};
+s.TopologyChange.properties.member_names=array(ref('TopologyMemberName'),8);
+s.DiffField.properties.topology_member_names=ref('TopologyDiffMemberNames');
 s.TopologyNode.properties.binding=ref('NativeGraphBinding');
 s.TopologyChange.properties.replacements.additionalProperties=ref('NativeGraphBinding');
 s.MirrorConfiguration=closed({select_all:bool,source_port_ids:{...array(id,32),uniqueItems:true},destination_port_ids:{...array(id,32),uniqueItems:true},select_vlans:{...array({type:'string',maxLength:4,pattern:'^(0|[1-9][0-9]{0,3})$'},256),uniqueItems:true},output_port_id:nullable(id),output_vlan:nullable({type:'string',maxLength:4,pattern:'^[1-9][0-9]{0,3}$'}),snaplen:nullable({type:'string',maxLength:5,pattern:'^[1-9][0-9]{0,4}$'})});

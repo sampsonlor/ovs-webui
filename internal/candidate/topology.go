@@ -80,6 +80,8 @@ type TopologyChange struct {
 	Restored     []TopologyNode     `json:"restored"`
 	Observed     bool               `json:"observed,omitempty"`
 	Compensating bool               `json:"compensating,omitempty"`
+
+	MemberNames []TopologyMemberName `json:"member_names,omitempty"`
 }
 type TopologySnapshot struct {
 	MirrorRuntimeFailure           string
@@ -325,7 +327,12 @@ func topologyDiff(i StoredIntent, s Snapshot) Diff {
 			current = append(current, p)
 		}
 	}
-	return Diff{Object: i.Object, Field: "native_topology", Before: g.Before, After: g.After, Current: current, Authority: "ovsdb-configuration", Operation: i.Operation, IntentID: i.ID, Conflict: topologyProblem(i, s) != ""}
+	diff := Diff{Object: i.Object, Field: "native_topology", Before: g.Before, After: g.After, Current: current, Authority: "ovsdb-configuration", Operation: i.Operation, IntentID: i.ID, Conflict: topologyProblem(i, s) != ""}
+	currentNames := topologyMemberNames(s.Topology, current)
+	if len(g.MemberNames) != 0 || len(currentNames) != 0 {
+		diff.TopologyMemberNames = &TopologyDiffMemberNames{Draft: g.MemberNames, Current: currentNames}
+	}
+	return diff
 }
 func stageTopology(c Candidate, cmd Command, s Snapshot) (Candidate, error) {
 	if len(cmd.Intents) == 1 && IsMirrorOperation(cmd.Intents[0].Operation) {

@@ -33,6 +33,13 @@ interface changed. An unavailable subscription leaves continuity `unknown`.
 Any reported notification loss or incomplete queue read invalidates both
 snapshots. A reusable link epoch requires an independently maintained identity witness.
 
+The `address_route_continuity` field checks for address, route and policy-rule
+notifications during both endpoint reads. A change anywhere in the namespace
+can affect either endpoint, so a detected change withholds the pair. An
+unavailable subscription reports `unknown`. A dropped or incomplete
+notification also invalidates the pair. `verified-for-snapshot` covers this
+observation interval only.
+
 The preview leaves dependencies marked `unselected-dependencies`. The
 interface incarnation, OVS binding, competing paths and configuration owner
 need independent proof before an address can be moved. Continue to use the

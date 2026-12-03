@@ -34,3 +34,50 @@ status and stable reason. A verified report establishes the static certificate
 identity, signed revocation coverage and validity at review time. The service
 continues to accept Local sign-in. Peer key possession, live connectivity,
 managed client key custody and continuous revocation remain separate checks.
+
+## Manager client certificate request
+
+Use a root console and an approved stable client DNS name or canonical IP
+address. Stop Manager first and use an existing Manager database and
+initialized privileged SecretStore. Follow the site's change window for the
+temporary management-plane interruption.
+
+```sh
+sudo /usr/libexec/ovs-mgrd --prepare-tacacs-client-csr switch.example.test > tacacs-client.csr
+```
+
+The command emits a public PEM certificate request after committing the
+encrypted private key to Manager's SecretStore. Retry with the same reviewed
+identity after an interruption to get the identical public request. Any
+different identity is refused, and an unreadable record is withheld for
+recovery. Use the reviewed client-certificate CA policy to request TLS client
+authentication for the exact SAN. The command accepts no private key, sets no
+remote endpoint and does not activate external authentication. Keep the
+paired backup and its Manager key versions available for recovery. A later
+admission step verifies the issued certificate against this key, the client
+trust chain and revocation policy.
+[TLS certificate identity requirements](https://www.rfc-editor.org/rfc/rfc9887.html#section-3.4.2)
+
+## Offline issued client certificate admission
+
+Use a separate, independently approved client certificate manifest and
+digest. The manifest format is `ovs-webui.tacacs-client-certificate.v1`.
+Set `client_name` to the DNS name or IP in the original CSR and include
+`anchor`, the ordered `client_chain` starting with the issued leaf, and
+`issuer_crls` starting with its issuer. Each reference has an exact root-owned
+local `path` and independently reviewed `sha256` for a public DER file.
+The issued leaf must contain the exact DNS or IP SAN from the CSR, Client
+Authentication as its only extended key usage and Digital Signature as its
+only key usage.
+
+```sh
+sudo /usr/libexec/ovs-mgrd --admit-tacacs-client-certificate /etc/ovs-webui/tacacs-client.json \
+  --tacacs-client-certificate-sha256 "$reviewed_client_manifest_sha256"
+```
+
+Stop Manager within the approved maintenance window before using the command.
+A successful report records admission of the exact certificate chain alongside
+the staged key. An identical retry rechecks both the certificate path and each
+full signed CRL while it is current. The command withholds changed approvals
+or replacement certificates. Live mutual TLS and later AAA trial activation
+require separately verified current trust and Local emergency access.

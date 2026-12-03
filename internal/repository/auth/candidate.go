@@ -527,6 +527,9 @@ func (r *Repository) ValidateCandidate(ctx context.Context, credential string, i
 		}
 		record := validationRecord{Validation: v, Credential: c.CredentialID, AuthEpoch: c.Epoch, RequestEpoch: c.RequestEpoch, Capabilities: plan.Digest(c.Capabilities), ProviderPolicy: snapshot.Policy, Validator: plan.ValidatorVersion}
 		doc, _ := json.Marshal(record)
+		if len(doc) > 48<<10 && plan.OmitTopologyDiffMemberNames(record.Validation.Diff) {
+			doc, _ = json.Marshal(record)
+		}
 		blob, _ := json.Marshal(in.Envelope)
 		if len(doc) > 48<<10 || len(blob) > plan.MaxDocument {
 			return result, apitypes.Fail(429, "CANDIDATE_BUDGET_EXCEEDED")

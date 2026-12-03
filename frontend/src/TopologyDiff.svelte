@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { DiffField, TopologyNode } from '../../clients/typescript/public-v1.generated';
+  import type { DiffField, TopologyMemberName, TopologyNode } from '../../clients/typescript/public-v1.generated';
   import { label, type Locale } from './preferences';
   import { capturedTopologyName, topologyBindingKey } from './topology-diff';
 
@@ -40,11 +40,16 @@
   const original = $derived(nodes(field.before));
   const current = $derived(nodes(field.current));
   const yours = $derived(nodes(field.after));
+  const sides = $derived([
+    { nodes: original, names: field.topology_member_names?.draft },
+    { nodes: current, names: field.topology_member_names?.current },
+    { nodes: yours, names: field.topology_member_names?.draft },
+  ]);
   const objects = $derived([...new Map([...original, ...current, ...yours].map(
     (node) => [topologyBindingKey(node.binding), node],
   )).values()]);
-  function membership(node: TopologyNode, side: TopologyNode[]) {
-    return node.links.map((binding) => capturedTopologyName(binding, side) ??
+  function membership(node: TopologyNode, side: TopologyNode[], names?: TopologyMemberName[]) {
+    return node.links.map((binding) => capturedTopologyName(binding, side, names) ??
       `${t('Name unavailable', '名称不可用')} (${objectName(binding.table)} ${binding.management_id.slice(0, 8)})`).join(', ');
   }
   function displayValue(value: unknown): string {
@@ -114,17 +119,17 @@
               <span class="object-type">{objectName(object.binding.table)}</span>
               {#if expert}<small class="mono">{object.binding.management_id}<br />{object.binding.ovs_uuid}</small>{/if}
             </th>
-            {#each [original, current, yours] as side}
-              {@const entry = side.find(node => topologyBindingKey(node.binding) === topologyBindingKey(object.binding))}
+            {#each sides as side}
+              {@const entry = side.nodes.find(node => topologyBindingKey(node.binding) === topologyBindingKey(object.binding))}
               <td>
                 {#if entry}
                   <p>{entry.binding.table === 'Port' && entry.links.length > 1 ? t('Bond Port', 'Bond 端口') : objectName(entry.binding.table)}{entry.native_type ? ` · ${entry.native_type}` : ''}</p>
-                  {#if entry.links.length}<p>{t('Members', '成员')}: {membership(entry, side)}</p>{/if}
+                  {#if entry.links.length}<p>{t('Members', '成员')}: {membership(entry, side.nodes, side.names)}</p>{/if}
                   {#if entry.configuration_summary}
                     <dl>
                       {#each Object.entries(entry.configuration_summary) as [key, value]}
                         <dt>{fieldName(key)}</dt>
-                        <dd>{key === 'mirror' ? mirrorSummary(value, side) : displayValue(value)}</dd>
+                        <dd>{key === 'mirror' ? mirrorSummary(value, side.nodes) : displayValue(value)}</dd>
                       {/each}
                     </dl>
                   {/if}

@@ -140,7 +140,16 @@ func run() int {
 	managementNetworkObservation := flag.String("observe-management-network-interface", "", "Read-only scope for one Interface management ID,OVS UUID,instance generation")
 	inspectTACACSServerTrust := flag.String(inspectTACACSTrustFlag, "", "Root-only review of staged TACACS+ public server trust material")
 	tacacsServerTrustPin := flag.String(tacacsTrustPinFlag, "", "Independently approved SHA-256 for the TACACS+ server trust manifest")
+	tacacsClientCSR := flag.String(prepareTACACSClientCSRFlag, "", "Offline root action to prepare the public TACACS+ client CSR for one exact DNS name or IP")
+	tacacsClientAdmission := flag.String(admitTACACSClientCertificateFlag, "", "Offline root action to admit a pinned issued certificate for the staged TACACS+ client key")
+	tacacsClientAdmissionPin := flag.String(tacacsClientCertificatePinFlag, "", "Independently approved SHA-256 for the TACACS+ client certificate manifest")
 	flag.Parse()
+	if requestedTACACSClientAdmission(flag.CommandLine) {
+		return runTACACSClientAdmission(flag.CommandLine, *tacacsClientAdmission, *tacacsClientAdmissionPin, *database, *secretDir, os.Stdout, os.Stderr)
+	}
+	if requestedTACACSClientCSR(flag.CommandLine) {
+		return runTACACSClientCSR(flag.CommandLine, *tacacsClientCSR, *database, *secretDir, os.Stdout, os.Stderr)
+	}
 	if requestedTACACSTrust(flag.CommandLine) {
 		return runTACACSTrust(flag.CommandLine, *inspectTACACSServerTrust, *tacacsServerTrustPin, os.Stdout, os.Stderr)
 	}

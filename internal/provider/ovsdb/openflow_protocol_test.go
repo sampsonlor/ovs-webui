@@ -147,6 +147,41 @@ func TestOpenFlowDistinguishesExplicitCapsFromCompleteEmptyResult(t *testing.T) 
 	}
 }
 
+func TestRetainedOpenFlowSnapshotRequiresOriginalSourceWithinSameGeneration(t *testing.T) {
+	before := OpenFlowBinding{
+		BridgeID: "87663516-b69d-496b-aa1e-c78ca7de4cd5", NativeBridgeUUID: "c3b619c6-8951-4d74-89c6-65de589dce62",
+		InstanceGeneration: "a2c47ebf-6d6a-4bff-b798-1965a00aeb15", DatapathID: 1,
+		Socket: "/run/openvswitch/synthetic.mgmt", SocketDevice: 3, SocketInode: 5, Daemon: "synthetic-daemon",
+		installedProof: "original-installed-witness",
+	}
+	captured := OpenFlowSnapshot{
+		BridgeID: before.BridgeID, InstanceGeneration: before.InstanceGeneration,
+		SourceFingerprint: openFlowSourceFingerprint(before),
+	}
+	current := before
+	observer := NewOpenFlowObserver(func(_ context.Context, _ string) (OpenFlowBinding, error) {
+		return current, nil
+	})
+	if err := observer.CheckSnapshotSource(t.Context(), captured); err != nil {
+		t.Fatalf("current source rejected: %v", err)
+	}
+	for name, changed := range map[string]func(*OpenFlowBinding){
+		"witness":  func(binding *OpenFlowBinding) { binding.installedProof = "new-installed-witness" },
+		"listener": func(binding *OpenFlowBinding) { binding.SocketInode++ },
+		"daemon":   func(binding *OpenFlowBinding) { binding.Daemon = "replacement-daemon" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			current = before
+			changed(&current)
+			var problem *apitypes.Problem
+			if err := observer.CheckSnapshotSource(t.Context(), captured); !errors.As(err, &problem) ||
+				problem.Status != 409 || problem.Code != "OPENFLOW_SCOPE_CHANGED" {
+				t.Fatalf("same-generation source change not withheld: %v", err)
+			}
+		})
+	}
+}
+
 func TestOpenFlowObserverValidatesBeforeResolutionAndPreservesCancellation(t *testing.T) {
 	entered := make(chan struct{})
 	o := NewOpenFlowObserver(func(ctx context.Context, _ string) (OpenFlowBinding, error) {

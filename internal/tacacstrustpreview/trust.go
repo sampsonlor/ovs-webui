@@ -60,15 +60,19 @@ func (t trustSnapshot) verifyServer(peerDER [][]byte, now time.Time) error {
 	if now.IsZero() || !t.anchor.matches(maxCertDER) {
 		return errTrustMaterial
 	}
-	addr, ipErr := netip.ParseAddr(t.endpoint)
-	if ipErr == nil {
-		if addr.Zone() != "" || addr.Is4In6() || addr.String() != t.endpoint {
-			return errTrustProfile
-		}
-	} else if !validDNS(t.endpoint) {
+	addr, valid := certificateIdentity(t.endpoint)
+	if !valid {
 		return errTrustProfile
 	}
+	return t.verifyPath(peerDER, now, x509.ExtKeyUsageServerAuth, t.endpoint, func(leaf *x509.Certificate) error {
+		return exactIdentity(leaf, t.endpoint, addr)
+	})
+}
 
+func (t trustSnapshot) verifyPath(peerDER [][]byte, now time.Time, usage x509.ExtKeyUsage, dnsName string, verifyLeaf func(*x509.Certificate) error) error {
+	if now.IsZero() || !t.anchor.matches(maxCertDER) {
+		return errTrustMaterial
+	}
 	anchor, err := x509.ParseCertificate(t.anchor.der)
 	if err != nil || !bytes.Equal(anchor.Raw, t.anchor.der) || !directIssuer(anchor) || !validNumber(anchor.SerialNumber, true) ||
 		!bytes.Equal(anchor.RawSubject, anchor.RawIssuer) || anchor.CheckSignatureFrom(anchor) != nil {
@@ -113,15 +117,15 @@ func (t trustSnapshot) verifyServer(peerDER [][]byte, now time.Time) error {
 	path = append(path, anchor)
 	leaf := path[0]
 	if leaf.IsCA || leaf.KeyUsage&x509.KeyUsageDigitalSignature == 0 ||
-		!slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) {
+		!slices.Contains(leaf.ExtKeyUsage, usage) {
 		return errPeerPath
 	}
-	if err := exactIdentity(leaf, t.endpoint, addr); err != nil {
+	if err := verifyLeaf(leaf); err != nil {
 		return err
 	}
 	chains, err := leaf.Verify(x509.VerifyOptions{
-		Roots: roots, Intermediates: intermediates, CurrentTime: now, DNSName: t.endpoint,
-		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		Roots: roots, Intermediates: intermediates, CurrentTime: now, DNSName: dnsName,
+		KeyUsages: []x509.ExtKeyUsage{usage},
 	})
 	if err != nil || len(chains) != 1 || !slices.EqualFunc(chains[0], path, sameCert) {
 		return errPeerPath
@@ -155,6 +159,14 @@ func unscopedCertificate(cert *x509.Certificate) bool {
 		}
 	}
 	return true
+}
+
+func certificateIdentity(name string) (netip.Addr, bool) {
+	addr, err := netip.ParseAddr(name)
+	if err != nil {
+		return netip.Addr{}, validDNS(name)
+	}
+	return addr, addr.Zone() == "" && !addr.Is4In6() && addr.String() == name
 }
 
 func validDNS(host string) bool {

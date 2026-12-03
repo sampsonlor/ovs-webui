@@ -456,12 +456,11 @@ func (s *Service) read(ctx context.Context, op string, path map[string]string, q
 			return nil, apitypes.Fail(404, "NOT_FOUND")
 		}
 		if kind == "spanning_tree" {
-			item, err := spanningTreeResource(v, b, fresh, allowedConfig, op == "readSpanningTreeObservation")
-			if err == nil && op == "readSpanningTreeObservation" {
-				item["preparation"] = spanningTreePreparation(v, b, fresh, allowedConfig, localSpanningTree, c)
-				item["execution"] = spanningTreeExecution(v, b, fresh, allowedConfig, localSpanningTree, localSpanningTreeExecution, c)
+			var detail *spanningTreeDetail
+			if op == "readSpanningTreeObservation" {
+				detail = &spanningTreeDetail{prepare: localSpanningTree, execute: localSpanningTreeExecution, claims: c}
 			}
-			return item, err
+			return spanningTreeResource(v, b, fresh, allowedConfig, detail)
 		}
 		item, err := resource(v, b, fresh, allowedConfig, kind)
 		if err == nil && op == "readPort" {

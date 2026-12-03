@@ -1,0 +1,137 @@
+package secrets
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/sampsonlor/ovs-webui/internal/repository"
+	"github.com/sampsonlor/ovs-webui/internal/secret"
+	"github.com/sampsonlor/ovs-webui/internal/tacacstrustpreview"
+)
+
+const tacacsClientID = "tacacs-client-csr-v1"
+const tacacsClientPurpose = "tacacs-client-certificate-request"
+
+type tacacsClientIdentityConflict struct{}
+
+func (tacacsClientIdentityConflict) Error() string        { return "TACACS_CLIENT_CSR_IDENTITY_CONFLICT" }
+func (tacacsClientIdentityConflict) RepositoryRejection() {}
+
+var ErrTACACSClientIdentityConflict error = tacacsClientIdentityConflict{}
+
+type tacacsClientRequestMissing struct{}
+
+func (tacacsClientRequestMissing) Error() string        { return "TACACS_CLIENT_CSR_NOT_PREPARED" }
+func (tacacsClientRequestMissing) RepositoryRejection() {}
+
+var ErrTACACSClientRequestMissing error = tacacsClientRequestMissing{}
+
+func (s *Store) tacacsClientStore(identity string) bool {
+	return s != nil && s.DB != nil && s.DB.Kind() == repository.Manager &&
+		s.Partition == secret.Privileged && tacacstrustpreview.ValidClientIdentity(identity)
+}
+
+// PrepareTACACSClientCSR returns a public CSR after encrypting its private key
+// in the Manager store. An already prepared identity cannot be replaced by
+// this operation. A corrupt slot is withheld and cannot be overwritten.
+func (s *Store) PrepareTACACSClientCSR(ctx context.Context, identity string) ([]byte, error) {
+	if !s.tacacsClientStore(identity) {
+		return nil, secret.ErrUnavailable
+	}
+	var request []byte
+	err := s.DB.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		value, err := s.readTACACSClientRequest(ctx, tx)
+		if errors.Is(err, sql.ErrNoRows) {
+			request, err = s.createTACACSClientCSR(ctx, tx, identity)
+			return err
+		}
+		if err != nil {
+			return err
+		}
+		request, err = tacacstrustpreview.StoredClientRequest(identity, value)
+		if errors.Is(err, tacacstrustpreview.ErrClientRequestIdentity) {
+			return ErrTACACSClientIdentityConflict
+		}
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return request, nil
+}
+
+// AdmitTACACSClientCertificate seals first admission in the existing CSR slot.
+// SQLite serializes it with CSR creation and any retries.
+func (s *Store) AdmitTACACSClientCertificate(ctx context.Context, approved tacacstrustpreview.ClientTrust) error {
+	if !s.tacacsClientStore(approved.Identity) {
+		return secret.ErrUnavailable
+	}
+	return s.DB.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		value, err := s.readTACACSClientRequest(ctx, tx)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrTACACSClientRequestMissing
+		}
+		if err != nil {
+			return err
+		}
+		admitted, changed, err := tacacstrustpreview.AdmitClientCertificate(value, approved, time.Now())
+		if err != nil || !changed {
+			return err
+		}
+		blob, err := s.Ring.Seal(s.DatabaseID, s.Partition, tacacsClientID, tacacsClientPurpose, admitted)
+		if err != nil {
+			return err
+		}
+		result, err := tx.ExecContext(ctx, "UPDATE secret_records SET key_version=?, envelope=? WHERE partition=? AND id=? AND purpose=?",
+			s.Ring.Active, blob, s.Partition, tacacsClientID, tacacsClientPurpose)
+		if err != nil {
+			return err
+		}
+		if rows, err := result.RowsAffected(); err != nil || rows != 1 {
+			return secret.ErrUnavailable
+		}
+		return nil
+	})
+}
+
+func (s *Store) readTACACSClientRequest(ctx context.Context, tx *sql.Tx) (secret.Value, error) {
+	var purpose, provider string
+	var version int
+	var envelope []byte
+	err := tx.QueryRowContext(ctx, `
+		SELECT purpose,provider,key_version,envelope FROM secret_records WHERE partition=? AND id=?
+	`, s.Partition, tacacsClientID).Scan(&purpose, &provider, &version, &envelope)
+	if err != nil {
+		return secret.Value{}, err
+	}
+	var meta secret.Envelope
+	if purpose != tacacsClientPurpose || provider != secret.Provider ||
+		len(envelope) > 2*secret.MaximumBytes || json.Unmarshal(envelope, &meta) != nil || meta.KeyVersion != version {
+		return secret.Value{}, secret.ErrUnavailable
+	}
+	return s.Ring.Open(s.DatabaseID, s.Partition, tacacsClientID, tacacsClientPurpose, envelope)
+}
+
+func (s *Store) createTACACSClientCSR(ctx context.Context, tx *sql.Tx, identity string) ([]byte, error) {
+	var count int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM secret_records WHERE partition=?", s.Partition).Scan(&count); err != nil {
+		return nil, err
+	}
+	if count >= maxRecords {
+		return nil, secret.ErrUnavailable
+	}
+	request, value, err := tacacstrustpreview.NewClientRequest(identity)
+	if err != nil {
+		return nil, err
+	}
+	blob, err := s.Ring.Seal(s.DatabaseID, s.Partition, tacacsClientID, tacacsClientPurpose, value)
+	if err != nil {
+		return nil, err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO secret_records VALUES(?,?,?,?,?,?)",
+		s.Partition, tacacsClientID, tacacsClientPurpose, secret.Provider, s.Ring.Active, blob)
+	return request, err
+}

@@ -16,6 +16,8 @@ type Store struct {
 	Ring                  secret.Ring
 }
 
+const maxRecords = 4096
+
 func New(ctx context.Context, db *sqlite.Store, partition string, ring secret.Ring) (*Store, error) {
 	if (db.Kind() == repository.Web && partition != secret.TLS && partition != secret.Session) || (db.Kind() == repository.Manager && partition != secret.Privileged) {
 		return nil, secret.ErrUnavailable
@@ -39,7 +41,7 @@ func (s *Store) Put(ctx context.Context, tx *sql.Tx, id, purpose string, value s
 	if err = tx.QueryRowContext(ctx, "SELECT count(*) FROM secret_records WHERE partition=? AND id<>?", s.Partition, id).Scan(&count); err != nil {
 		return err
 	}
-	if count >= 4096 {
+	if count >= maxRecords {
 		return secret.ErrUnavailable
 	}
 	_, err = tx.ExecContext(ctx, "INSERT INTO secret_records VALUES(?,?,?,?,?,?) ON CONFLICT(partition,id) DO UPDATE SET purpose=excluded.purpose,provider=excluded.provider,key_version=excluded.key_version,envelope=excluded.envelope", s.Partition, id, purpose, secret.Provider, s.Ring.Active, blob)
