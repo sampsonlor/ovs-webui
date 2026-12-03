@@ -146,6 +146,12 @@ func TestProfileOverrideGatewayAuditReceiptAndConcurrentReapply(t *testing.T) {
 		!bytes.Contains(out.Body.Bytes(), []byte("PROFILE_OVERRIDE_REAPPLY_IN_PROGRESS")) {
 		t.Fatal("override bypassed a staged reapply", out.Code, out.Body.String())
 	}
+	manager.bindingReadError = apitypes.Fail(503, "OBJECT_AUTHORITY_UNAVAILABLE")
+	if paused := do("GET", receiptPath, "", "", nil); paused.Code != 503 ||
+		!bytes.Contains(paused.Body.Bytes(), []byte("OBJECT_AUTHORITY_UNAVAILABLE")) {
+		t.Fatal("unavailable binding authority was treated as detachment", paused.Code, paused.Body.String())
+	}
+	manager.bindingReadError = nil
 	manager.binding = nil
 	receipt = do("GET", receiptPath, "", "", nil)
 	if receipt.Code != 200 || json.Unmarshal(receipt.Body.Bytes(), &original) != nil ||

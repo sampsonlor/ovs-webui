@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import type { AccessVLANProfileApplication, AccessVLANProfileBinding, AccessVLANProfileBindingStatus, Accepted, Port, PortsPage } from '../../clients/typescript/public-v1.generated';
+import type { AccessVLANProfileApplication, AccessVLANProfileBinding, AccessVLANProfileBindingStatus, Accepted, Port, PortsPage, RequestReceipt } from '../../clients/typescript/public-v1.generated';
 
 type NativeFixture = {
   origin: string;
@@ -212,6 +212,27 @@ test('confirmed native access VLAN profile preserves the original recipe and det
       const acceptedOverride = await accepting;
       expect(acceptedOverride.status()).toBe(200);
       const acceptedOverrideBody = await acceptedOverride.json();
+      const overrideHeaders = acceptedOverride.request().headers();
+      const overrideRequest = overrideHeaders['idempotency-key'];
+      const overrideEpoch = overrideHeaders['x-ovs-request-epoch'];
+      expect(overrideRequest).toMatch(/^[a-f0-9-]{36}$/u);
+      expect(overrideEpoch).toMatch(/^[a-f0-9-]{36}$/u);
+      const overrideReceiptPath = origin + '/api/v1/requests/' + overrideRequest + '?' +
+        new URLSearchParams({ domain: 'workspace', epoch: overrideEpoch });
+      const readOverrideReceipt = async (): Promise<RequestReceipt> => {
+        const reply = await bindingReviewPage.request.get(overrideReceiptPath);
+        try {
+          expect(reply.status()).toBe(200);
+          return await reply.json();
+        } finally {
+          await reply.dispose();
+        }
+      };
+      const initialOverrideReceipt = await readOverrideReceipt();
+      expect(initialOverrideReceipt).toMatchObject({
+        request_id: overrideRequest, state: 'completed', command_effect: 'linked-resource',
+        resource_ref: { kind: 'access-vlan-profile-override-event', id: acceptedOverrideBody.event_id },
+      });
       await expect(bindingReview.getByText('In Sync', { exact: true })).toBeVisible();
       await expect(bindingReview.getByText('Outdated Revision', { exact: true })).toBeVisible();
       expect(acceptedOverrideBody).toMatchObject({ binding_revision: bound.revision, pinned_vlan_tag: 120, override_vlan_tag: 121 });
@@ -301,6 +322,11 @@ test('confirmed native access VLAN profile preserves the original recipe and det
       await expect(bindingReview.getByRole('status')).toHaveText('The profile was detached.');
       expect(native('get', 'Port', target.port, 'tag')).toBe('121');
       expect((await bindingReviewPage.request.get(origin + '/api/v1' + bindingPath)).status()).toBe(404);
+      expect(await readOverrideReceipt()).toMatchObject({
+        request_id: overrideRequest, request_epoch: overrideEpoch, state: 'completed',
+        correlation_id: initialOverrideReceipt.correlation_id, command_effect: 'historical-resource',
+        resource_ref: null,
+      });
       expect((await bindingReviewPage.request.get(endpoint)).status()).toBe(200);
     } finally {
       await bindingReviewPage.close();

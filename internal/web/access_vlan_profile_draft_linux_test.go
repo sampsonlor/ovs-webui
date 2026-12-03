@@ -22,11 +22,12 @@ import (
 // path are covered separately by its repository test.
 type profileDraftFixture struct {
 	*auth.Repository
-	snapshot candidate.Snapshot
-	target   candidate.AccessVLANProfileTarget
-	binding  *workspaceProfileBinding
-	before   func()
-	prepares int
+	snapshot         candidate.Snapshot
+	target           candidate.AccessVLANProfileTarget
+	binding          *workspaceProfileBinding
+	bindingReadError error
+	before           func()
+	prepares         int
 }
 
 func (m *profileDraftFixture) CheckAuth(ctx context.Context, g string, check authn.Check) (authn.Claims, error) {
@@ -38,9 +39,15 @@ func (m *profileDraftFixture) CheckAuth(ctx context.Context, g string, check aut
 
 func (m *profileDraftFixture) ReadAuth(ctx context.Context, g string, q authn.Query) (authn.Response, error) {
 	b := m.target.Object
-	if q.Method == "GET" && q.URI == "/api/v1/ports/"+b.ManagementID+"/access-vlan-profile-binding" && m.binding != nil {
+	if q.Method == "GET" && q.URI == "/api/v1/ports/"+b.ManagementID+"/access-vlan-profile-binding" {
 		if _, err := m.Repository.CheckAuth(ctx, g, authn.Check{Capability: "workspace.read"}); err != nil {
 			return authn.Response{}, err
+		}
+		if m.bindingReadError != nil {
+			return authn.Response{}, m.bindingReadError
+		}
+		if m.binding == nil {
+			return authn.Response{}, apitypes.Fail(404, "PROFILE_BINDING_NOT_FOUND")
 		}
 		body, err := json.Marshal(m.binding)
 		return authn.Response{Status: 200, Body: body}, err
