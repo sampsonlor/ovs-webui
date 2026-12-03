@@ -230,6 +230,14 @@ jobs:
           go test -c -o outputs/runtime/execution.test ./tests/daemon/field_execution
       - name: Real filesystem exhaustion and durable recovery
         run: sudo -- python3 tests/daemon/storage_full.py outputs/runtime/storage.test
+      - name: Root-console TACACS+ certificate preparation and admission
+        if: runner.environment == 'github-hosted'
+        run: |
+          set -o pipefail
+          go test -c -o "$RUNNER_TEMP/ovs-tacacs-cli.test" ./cmd/ovs-mgrd
+          sudo -- env OVS_MGRD_OFFLINE_CLI_TEST_BINARY="$PWD/outputs/runtime/ovs-mgrd" \
+            "$RUNNER_TEMP/ovs-tacacs-cli.test" -test.run '^TestHostedOfflineTACACSExecutable$' -test.v=test2json -test.timeout=45s \
+            | go tool test2json -t -p native-tacacs-offline-cli | tee test-results/go-tacacs-offline-cli.json
       - name: Install ephemeral OVS test prerequisites
         run: |
           sudo apt-get update
@@ -637,6 +645,7 @@ jobs:
           path: |
             test-results/mirror-build/
             test-results/go-tests.json
+            test-results/go-tacacs-offline-cli.json
             test-results/go-safe-admission.json
             test-results/go-policing-*.json
             test-results/go-qos-rates-*.json

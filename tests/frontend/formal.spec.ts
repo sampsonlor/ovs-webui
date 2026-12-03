@@ -1882,8 +1882,10 @@ test('controlled ingress policing uses Candidate, native units, kernel proof and
     const objectColumn = diff.getByRole('columnheader', { name: 'Object / field', exact: true });
     const objectLink = diff.getByRole('link', { name: /^Interface · / }).first();
     await expect(objectLink).toHaveAttribute('href', '/interfaces/' + item.management_id);
-    await expect(objectLink).toHaveCSS('white-space', 'normal');
-    await expect(objectLink).toHaveCSS('overflow-wrap', 'anywhere');
+    await expect(objectLink).toHaveCSS('white-space', 'nowrap');
+    const field = diff.getByText('Ingress bandwidth (kbit/s)', { exact: true });
+    await expect(field).toHaveCSS('white-space', 'normal');
+    await expect(field).toHaveCSS('overflow-wrap', 'anywhere');
     for (const [width, height, device, enlargedText] of [
       [900, 1000, 'tablet', false],
       [390, 844, 'mobile', false],
@@ -1906,6 +1908,9 @@ test('controlled ingress policing uses Candidate, native units, kernel proof and
         Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
       );
       expect((await objectColumn.boundingBox())?.width).toBeGreaterThanOrEqual(10 * rootFontSize - 1);
+      const objectReference = await objectLink.boundingBox();
+      const objectCell = await objectLink.locator('xpath=..').boundingBox();
+      expect(objectReference?.width).toBeLessThanOrEqual(objectCell?.width ?? 0);
       if (device !== 'tablet') {
         expect(await diff.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
         await diff.focus();

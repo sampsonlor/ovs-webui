@@ -274,5 +274,6 @@
   .diff-scroll table { min-inline-size: 42rem; table-layout: fixed; }
   .diff-scroll .object-column { inline-size: max(10rem, 28%); }
   .diff-object { display: block; margin-block-end: 0.25rem; }
+  .diff-object :global(a) { white-space: nowrap; overflow-wrap: normal; }
   .diff-native-field { display: block; margin-block-start: 0.25rem; }
 </style>
