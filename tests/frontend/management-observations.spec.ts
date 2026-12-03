@@ -4,6 +4,7 @@ import type {
   ManagementNetworkObservation,
   Resource,
   ResourcePage,
+  Session,
 } from '../../clients/typescript/public-v1.generated';
 
 const fixturePath = process.env.OVS_FRONTEND_FIXTURE;
@@ -12,6 +13,7 @@ const fixture: { origin: string; accounts: Record<string, string> } =
   JSON.parse(readFileSync(fixturePath, 'utf8'));
 const health = '/operations/health';
 const capabilities = '/admin/capabilities';
+const managementPlane = '/admin/management-plane';
 
 async function login(page: Page, account: string, path: string) {
   expect((await page.goto(fixture.origin + path))?.status()).toBe(200);
@@ -204,6 +206,87 @@ test('Management pages render live readiness and read-only capability evidence',
     await page.unroute(healthEndpoint);
   }
   expect(writes).toEqual([]);
+});
+
+test('Management Plane reads live service evidence and limits controls by role and device', async ({
+  page,
+  browser,
+}) => {
+  const healthURL = fixture.origin + '/api/v1/health';
+  const healthReply = (view: Page) => view.waitForResponse(
+    (response) => response.url() === healthURL &&
+      response.request().method() === 'GET' && response.status() === 200,
+  );
+  const observe = healthReply(page);
+  await login(page, 'browser-deadline', managementPlane);
+  await expect(page).toHaveURL(fixture.origin + managementPlane);
+  await expect(page.getByRole('heading', { name: 'Management Plane', exact: true })).toBeVisible();
+  const healthEvidence: Resource = await (await observe).json();
+  expect(healthEvidence.allowed_actions).toEqual([]);
+  expect(healthEvidence.source.authority).toBe('management-plane-health');
+  expect(healthEvidence.components?.map((component) => component.key)).toEqual(
+    expect.arrayContaining([
+      'webd', 'manager', 'web-db', 'manager-db',
+      'ipc-auth', 'ipc-control', 'ipc-read', 'ipc-heavy', 'ipc-observation',
+    ]),
+  );
+  expect(healthEvidence.components).toEqual(expect.arrayContaining([
+    expect.objectContaining({
+      key: 'management-restart',
+      state: 'disabled',
+      reason: 'MANAGEMENT_RESTART_POLICY_DISABLED',
+    }),
+  ]));
+
+  const components = page.getByRole('region', { name: 'Management components', exact: true });
+  const controls = page.getByRole('region', { name: 'Management service controls', exact: true });
+  await expect(controls.getByRole('button', { name: 'Enable Debug', exact: true })).toBeDisabled();
+  await expect(controls.getByText('Service restart is disabled by the manager policy.', { exact: true })).toBeVisible();
+  await expect(controls.getByRole('button', { name: 'Request restart', exact: true })).toHaveCount(0);
+  await expect(components.getByRole('columnheader', { name: 'Source', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'Standard', exact: true }).click();
+  await expect(components.getByRole('columnheader', { name: 'Source', exact: true })).toBeVisible();
+  const restartPolicy = components.getByRole('row', { name: /Service restart policy/ });
+  await expect(restartPolicy.getByText('manager-runtime-policy', { exact: true })).toBeVisible();
+  await expect(page.getByRole('navigation', { name: 'Related operational evidence', exact: true })
+    .getByRole('link', { name: 'Jobs', exact: true })).toHaveAttribute('href', '/operations/jobs');
+  await screenshot(page, 'plane-expert');
+
+  await page.getByRole('button', { name: 'Expert', exact: true }).click();
+  expect((await page.goto(fixture.origin + '/admin/settings'))?.status()).toBe(200);
+  await page.locator('#settings-language').selectOption('zh-CN');
+  await page.getByRole('link', { name: '管理平面', exact: true }).click();
+  await expect(page).toHaveURL(fixture.origin + managementPlane);
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await expect(page.getByRole('heading', { name: '管理平面', exact: true })).toBeVisible();
+  const localizedControls = page.getByRole('region', { name: '管理服务控制', exact: true });
+  await expect(localizedControls.getByText('管理策略已禁用服务重启。', { exact: true })).toBeVisible();
+  for (const width of [900, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(localizedControls).toHaveCount(0);
+    await expect(page.getByRole('region', { name: '管理组件', exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+  }
+  await screenshot(page, 'plane-mobile-zh');
+
+  const reader = await browser.newContext({ ignoreHTTPSErrors: true });
+  try {
+    const readerPage = await reader.newPage();
+    const readerHealth = healthReply(readerPage);
+    await login(readerPage, 'browser-interfaces', managementPlane);
+    await expect(readerPage.getByRole('heading', { name: 'Management Plane', exact: true })).toBeVisible();
+    const readerEvidence: Resource = await (await readerHealth).json();
+    expect(readerEvidence.allowed_actions).toEqual([]);
+    const sessionReply = await reader.request.get(fixture.origin + '/api/v1/session');
+    expect(sessionReply.status()).toBe(200);
+    const session: Session = await sessionReply.json();
+    expect(session.effective_capabilities).toContain('state.read');
+    expect(session.effective_capabilities).not.toContain('management.debug.write');
+    expect(session.effective_capabilities).not.toContain('management.services.control');
+    await expect(readerPage.getByRole('region', { name: 'Management service controls', exact: true })).toHaveCount(0);
+  } finally {
+    await reader.close();
+  }
 });
 
 test('Health access does not grant Capabilities access in Standard or Expert', async ({

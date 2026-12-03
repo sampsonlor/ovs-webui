@@ -2685,6 +2685,9 @@ test('native Interfaces support snapshot filters, pagination, depth and responsi
     await expect(
       page.getByRole('heading', { name: 'Interfaces', exact: true }),
     ).toBeVisible();
+    expect((await page.goto(fixture.origin + '/switching/interfaces'))?.status()).toBe(200);
+    await expect(page).toHaveURL(fixture.origin + '/switching/interfaces');
+    await expect(page.getByRole('heading', { name: 'Interfaces', exact: true })).toBeVisible();
     await page.getByLabel('Page size', { exact: true }).selectOption('10');
     await page
       .getByRole('button', { name: 'Apply filter', exact: true })
@@ -3115,6 +3118,20 @@ test('VLAN membership rejects stale targets and rolls back both native Ports thr
       rollback_evidence: {commit_outcome: 'committed', applied_outcome: 'applied'}});
     expect(names.map((name) => nativeConfig(name, true))).toEqual(beforeApply);
     expect(untouched.map((name) => nativeConfig(name, true))).toEqual(untouchedBefore);
+    for (const target of [first, second]) {
+      const scope = '?object_id=' + target.management_id + '&correlation_id=' + accepted.correlation_id;
+      const audit = await get(context, '/audit' + scope);
+      expect(audit.items).toEqual(expect.arrayContaining([expect.objectContaining({
+        operation: 'safe-apply-state', result: 'rolled-back', transaction_id: accepted.resource_ref.id,
+        related_object_refs: expect.arrayContaining([
+          {kind: 'port', id: first.management_id}, {kind: 'port', id: second.management_id},
+        ]),
+      })]));
+      const events = await get(context, '/events' + scope);
+      expect(events.items).toEqual(expect.arrayContaining([expect.objectContaining({
+        operation: 'job-created', transaction_id: accepted.resource_ref.id,
+      })]));
+    }
     const job = page.getByRole('link', {name: 'Execution Job', exact: true});
     await expect(job).toHaveAttribute('href', '/operations/jobs/' + accepted.job_id);
     await job.click();
@@ -4168,11 +4185,20 @@ test('existing Safe Apply supports tablet review and mobile rollback without new
   await stage(page, '60');
   await validate(page);
   await prepareApply(page);
+  const admitted = page.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname === '/api/v1/transactions');
   await page
     .getByRole('button', { name: 'Start Safe Apply', exact: true })
     .click();
+  const accepted = await admitted;
+  expect(accepted.status()).toBe(202);
+  const receipt: Accepted = await accepted.json();
   await awaiting(page);
   await page.setViewportSize({ width: 900, height: 1000 });
+  const applyURL = fixture.origin + '/changes/apply/' + receipt.resource_ref.id;
+  expect((await page.goto(applyURL))?.status()).toBe(200);
+  await expect(page).toHaveURL(applyURL);
+  await awaiting(page);
   await screen(page, 'safe-apply-tablet');
   await expect(
     page.getByRole('button', { name: 'Confirm configuration', exact: true }),

@@ -101,8 +101,24 @@ func (s *Store) AdmitTACACSClientCertificate(ctx context.Context, approved tacac
 // ProbeTACACSClientTLS reads the sealed credential, then releases the SQLite
 // read connection before performing the bounded transport observations.
 func (s *Store) ProbeTACACSClientTLS(ctx context.Context, address netip.AddrPort, server tacacstrustpreview.LiveServerTrust, client tacacstrustpreview.ClientTrust) error {
-	if !s.tacacsClientStore(client.Identity) {
-		return secret.ErrUnavailable
+	value, err := s.stagedTACACSClient(ctx, client.Identity)
+	if err != nil {
+		return err
+	}
+	return tacacstrustpreview.ProbeMutualTLS(ctx, address, server, client, value)
+}
+
+func (s *Store) TestTACACSClientLogin(ctx context.Context, address netip.AddrPort, server tacacstrustpreview.LiveServerTrust, client tacacstrustpreview.ClientTrust, principal string, password []byte) (tacacstrustpreview.PAPTrialOutcome, error) {
+	value, err := s.stagedTACACSClient(ctx, client.Identity)
+	if err != nil {
+		return "", err
+	}
+	return tacacstrustpreview.TrialPAP(ctx, address, server, client, value, principal, password)
+}
+
+func (s *Store) stagedTACACSClient(ctx context.Context, identity string) (secret.Value, error) {
+	if !s.tacacsClientStore(identity) {
+		return secret.Value{}, secret.ErrUnavailable
 	}
 	var value secret.Value
 	if err := s.DB.Read(ctx, func(ctx context.Context, conn *sql.Conn) error {
@@ -113,9 +129,9 @@ func (s *Store) ProbeTACACSClientTLS(ctx context.Context, address netip.AddrPort
 		}
 		return err
 	}); err != nil {
-		return err
+		return secret.Value{}, err
 	}
-	return tacacstrustpreview.ProbeMutualTLS(ctx, address, server, client, value)
+	return value, nil
 }
 
 func (s *Store) readTACACSClientRequest(ctx context.Context, q interface {

@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"math/big"
 	"os"
 	"os/exec"
@@ -46,17 +47,22 @@ func TestHostedOfflineTACACSExecutable(t *testing.T) {
 	ctx := t.Context()
 	database := filepath.Join(dir, "manager.db")
 	opts := sqlite.Options{Path: database, Kind: repository.Manager, SoftwareVersion: buildinfo.SoftwareVersion()}
-	run := func(exit int, args ...string) []byte {
+	runInput := func(exit int, input io.Reader, args ...string) []byte {
 		t.Helper()
 		options := append([]string{"--database", database}, args...)
 		cmd := exec.CommandContext(ctx, binary, options...)
 		cmd.Dir = dir
+		cmd.Stdin = input
 		out, err := cmd.Output()
 		var exited *exec.ExitError
 		if exit == 0 && err != nil || exit != 0 && (!errors.As(err, &exited) || exited.ExitCode() != exit) {
 			t.Fatalf("%s returned an unexpected status, expected %d: %v", args[0], exit, err)
 		}
 		return out
+	}
+	run := func(exit int, args ...string) []byte {
+		t.Helper()
+		return runInput(exit, nil, args...)
 	}
 	withManagerGuard := func(fn func(*sqlite.Store)) {
 		t.Helper()
@@ -130,6 +136,22 @@ func TestHostedOfflineTACACSExecutable(t *testing.T) {
 	if !bytes.Equal(admitted, envelope()) || !bytes.Equal(public, run(0, prepare...)) {
 		t.Fatal("admission replay changed the encrypted record or retained CSR")
 	}
+	verifyTACACSLoginTrialFixture(t, dir, manifest, runInput)
+	if !bytes.Equal(admitted, envelope()) {
+		t.Fatal("provider trial changed the client secret")
+	}
+	withManagerGuard(func(db *sqlite.Store) {
+		if err := db.Read(ctx, func(ctx context.Context, q *sql.Conn) error {
+			var grants int
+			err := q.QueryRowContext(ctx, "SELECT count(*) FROM grants").Scan(&grants)
+			if err == nil && grants != 0 {
+				return errors.New("provider trial issued a Manager grant")
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Log("isolated Manager CLI verified lock refusal, first CSR, certificate admission and exact replay")
 }
 

@@ -1,4 +1,4 @@
-package tacacspreview
+package tacacstrustpreview
 
 import (
 	"encoding/binary"

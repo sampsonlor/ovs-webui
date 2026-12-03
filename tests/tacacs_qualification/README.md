@@ -109,3 +109,23 @@ not enable AAA or impose a session resumption setting on future sign-in.
 The observations apply individually to the reviewed connections, including
 when one endpoint and certificate front several server processes.
 [TLS 1.3 post-handshake messages](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.6)
+
+## One-time provider login trial
+
+An approved root operator can test a dedicated provider account before any
+change to the authentication chain. Stop Manager first. Start with the same
+pinned live review and use the manifest format `ovs-webui.tacacs-pap-trial.v1`
+with an exact `trial_principal` for the approved test account. The password is
+supplied as one newline-terminated line through an approved anonymous pipe to
+standard input. The command reports only the trial
+scope, outcome and reason code.
+
+Pass `--qualify-tacacs-login <approved manifest>` and
+`--tacacs-live-tls-sha256 <independently reviewed digest>` to the installed
+Manager executable. The command requires the mutual TLS controls above,
+then performs one bounded PAP exchange on a fresh verified connection.
+The connection used for PAP must itself receive a post-handshake ticket for
+the admitted client certificate. Session resumption remains disabled.
+It reports accepted, rejected, provider error or withheld observation. A
+trial creates no Manager grant and leaves the active chain unchanged. Record
+the result and keep the separately verified Local sign-in available.
