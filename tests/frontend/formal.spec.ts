@@ -5199,13 +5199,25 @@ test('Linux device detail separates real kernel carrier and MTU, hardware absenc
           { exact: true },
         ),
       ).toBeVisible();
-      await expect(
-        row.getByText(
-          field.source.observed_at
-            ? /^Sampled \d{4}-\d{2}-\d{2}T/
-            : 'Not sampled',
-        ),
-      ).toBeVisible();
+      const time = row.locator('time');
+      if (field.source.observed_at) {
+        await expect(time).toHaveAttribute(
+          'datetime',
+          /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/,
+        );
+        const rendered = await time.evaluate((element) => {
+          const timestamp = element.getAttribute('datetime') ?? '';
+          const expected = new Intl.DateTimeFormat(document.documentElement.lang, {
+            year: 'numeric', month: 'short', day: 'numeric',
+            hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
+          }).format(new Date(timestamp));
+          return { text: element.textContent?.trim(), expected };
+        });
+        expect(rendered.text).toBe(rendered.expected);
+      } else {
+        await expect(time).toHaveCount(0);
+        await expect(row.getByText('Not sampled', { exact: true })).toBeVisible();
+      }
     }
     await screen(page, 'interface-linux-expert');
     await page
