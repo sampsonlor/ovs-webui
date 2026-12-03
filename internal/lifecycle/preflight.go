@@ -140,7 +140,7 @@ type ManagementBackupObservation struct {
 
 type Observations struct {
 	Installed                                               PackageObservation
-	InstalledPackageState                                   BoundObservation
+	InstalledPackageState, TransitionArchives               BoundObservation
 	Database, Switch                                        DaemonObservation
 	Schema, Generation, TargetArtifacts, LiveManagementPath BoundObservation
 	ManagementBackup                                        ManagementBackupObservation
@@ -255,6 +255,11 @@ func (p *Policy) Evaluate(now time.Time, intent Intent, observations Observation
 		result.State, result.Reason = Missing, "explicit-major-review-required"
 	default:
 		result.State, result.Reason = preflightEvidence(result.Checks)
+	}
+	// Report the optional archive-set check alongside the existing evidence.
+	// Retaining the archives does not qualify package execution or recovery.
+	if archives := observations.TransitionArchives; archives.State != "" {
+		result.Checks = append(result.Checks, Check{"transition-package-archives", matchDigest(now, archives, review.To.ManifestSHA256)})
 	}
 	return result
 }

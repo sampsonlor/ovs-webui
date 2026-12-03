@@ -1,0 +1,183 @@
+import { execFileSync } from 'node:child_process';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { expect, test, type Page } from '@playwright/test';
+import type { AccessVLANProfileApplication, Accepted, Port, PortsPage } from '../../clients/typescript/public-v1.generated';
+
+type NativeFixture = {
+  origin: string;
+  dbSocket: string;
+  ovsDirectory: string;
+  accounts: Record<string, string>;
+  profileConfirmation: { id: string; port: string };
+};
+
+function readNativeFixture(path: string | undefined): NativeFixture {
+  if (!path || process.platform !== 'linux' || process.getuid?.() !== 0)
+    throw new Error('Requires the private native CI fixture.');
+  const root = dirname(path);
+  if (dirname(root) !== realpathSync('/var/lib') ||
+      !/^ovs-inventory-fixture-[0-9a-f]{10}$/u.test(basename(root)) ||
+      path !== join(root, 'browser-private.json') || realpathSync(root) !== root)
+    throw new Error('Native CI fixture path differs.');
+  const ovs = join(root, 'ovs');
+  for (const directory of [root, ovs]) {
+    const info = lstatSync(directory);
+    if (!info.isDirectory() || info.uid !== 0 || (info.mode & 0o777) !== 0o700)
+      throw new Error('Native CI fixture directory is outside private custody.');
+  }
+
+  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  let fixture: NativeFixture;
+  try {
+    const info = fstatSync(descriptor);
+    if (!info.isFile() || info.nlink !== 1 || info.uid !== 0 || (info.mode & 0o777) !== 0o600 ||
+        info.size < 1 || info.size > 256 * 1024)
+      throw new Error('Native CI fixture metadata is outside private custody.');
+    fixture = JSON.parse(readFileSync(descriptor, 'utf8')) as NativeFixture;
+  } finally {
+    closeSync(descriptor);
+  }
+
+  const socket = join(ovs, 'db.sock');
+  const wired = lstatSync(socket);
+  if (fixture.ovsDirectory !== ovs || fixture.dbSocket !== socket || !wired.isSocket() || wired.uid !== 0)
+    throw new Error('Native CI fixture socket differs from the private OVS instance.');
+  return fixture;
+}
+
+const drift = '/changes/drift';
+
+const responseFor = (method: string, path: string) => (reply: { request(): { method(): string }; url(): string }) =>
+  reply.request().method() === method && new URL(reply.url()).pathname === '/api/v1' + path;
+
+async function signIn(page: Page, fixture: NativeFixture, username: string) {
+  const { origin } = fixture;
+  await page.goto(origin + drift);
+  await page.getByLabel('Username', { exact: true }).fill(username);
+  await page.getByLabel('Password', { exact: true }).fill(fixture.accounts[username]);
+  const reply = page.waitForResponse(responseFor('POST', '/sessions'));
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  expect((await reply).status()).toBe(201);
+  await page.goto(origin + drift);
+}
+
+test('confirmed native access VLAN profile preserves the original recipe and detects a later tag change', async ({ page, browser }) => {
+  const fixture = readNativeFixture(process.env.OVS_FRONTEND_FIXTURE);
+  const { origin, profileConfirmation: target } = fixture;
+  const originURL = new URL(origin);
+  expect(originURL.protocol).toBe('https:');
+  expect(originURL.hostname).toBe('127.0.0.1');
+  expect(target.port).toBe('vl-proof');
+  const native = (...args: string[]) =>
+    execFileSync('ovs-vsctl', ['--timeout=5', '--db=unix:' + fixture.dbSocket, ...args], { encoding: 'utf8' }).trim();
+  expect(native('get', 'Port', target.port, 'tag')).toBe('10');
+  const user = 'browser-profile-confirmation';
+  await signIn(page, fixture, user);
+  const recipes = page.getByRole('region', { name: 'Access VLAN profiles', exact: true });
+  await recipes.getByRole('button', { name: 'Create profile', exact: true }).click();
+  await recipes.getByLabel('Name', { exact: true }).fill('synthetic confirmation recipe');
+  await recipes.getByLabel('VLAN tag', { exact: true }).fill('120');
+  const creating = page.waitForResponse(responseFor('POST', '/access-vlan-profiles'));
+  await recipes.getByRole('button', { name: 'Save profile', exact: true }).click();
+  const created = await creating;
+  expect(created.status()).toBe(201);
+  const { id: profile, revision } = await created.json();
+
+  const portPath = '/ports/' + target.id;
+  await page.goto(origin + portPath);
+  const port = await (await page.request.get(origin + '/api/v1' + portPath)).json() as Port;
+  const draft = page.getByRole('region', { name: 'Access VLAN profile draft', exact: true });
+  await draft.getByLabel('Profile', { exact: true }).selectOption(profile);
+  await draft.getByRole('button', { name: 'Review profile', exact: true }).click();
+  await draft.getByRole('button', { name: 'Stage profile draft', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Candidate Workspace', exact: true })).toBeVisible();
+  expect(native('get', 'Port', target.port, 'tag')).toBe('10');
+
+  await page.getByRole('button', { name: 'Validate Candidate', exact: true }).click();
+  await expect(page.getByText('Usable for this revision', { exact: true })).toBeVisible();
+  await page.getByLabel('Verify your password', { exact: true }).fill(fixture.accounts[user]);
+  await page.getByRole('button', { name: 'Verify identity', exact: true }).click();
+  await expect(page.getByText('Identity verified.', { exact: false })).toBeVisible();
+  await page.getByLabel('Change reason', { exact: true }).fill('Synthetic profile confirmation test');
+  await page.getByRole('checkbox', { name: /^I reviewed this Diff/ }).check();
+  const starting = page.waitForResponse(responseFor('POST', '/transactions'));
+  await page.getByRole('button', { name: 'Start Safe Apply', exact: true }).click();
+  const accepted = await starting;
+  expect(accepted.status()).toBe(202);
+  const { resource_ref } = await accepted.json() as Accepted;
+  expect(resource_ref.kind).toBe('transaction');
+  const transactionPath = '/transactions/' + resource_ref.id;
+  const endpoint = origin + '/api/v1' + transactionPath + '/access-vlan-profile-evidence';
+  await expect(page.getByTestId('safe-state')).toHaveText('awaiting-confirmation');
+  expect((await page.request.get(endpoint)).status()).toBe(404);
+  const confirm = page.getByRole('button', { name: 'Confirm configuration', exact: true });
+  const refresh = page.getByRole('button', { name: 'Refresh evidence', exact: true });
+  for (let retry = 0; retry < 4; retry++) {
+    const confirming = page.waitForResponse(responseFor('POST', transactionPath + '/decisions'));
+    await confirm.click();
+    const reply = await confirming;
+    if (reply.status() === 202) break;
+    expect(reply.status()).toBe(409);
+    expect(await reply.json()).toMatchObject({ code: 'TRANSACTION_VERSION_CHANGED', command_effect: 'not-started' });
+    await refresh.click();
+  }
+  await expect(page.getByTestId('safe-state')).toHaveText('confirmed');
+
+  try {
+    expect(native('get', 'Port', target.port, 'tag')).toBe('120');
+    const panel = page.getByRole('region', { name: 'Applied access VLAN profile', exact: true });
+    const check = panel.getByRole('button', { name: 'Check profile evidence', exact: true });
+    const reading = page.waitForResponse(responseFor('GET', transactionPath + '/access-vlan-profile-evidence'));
+    await check.click();
+    const proofReply = await reading;
+    expect(proofReply.status()).toBe(200);
+    const acceptedProof = await proofReply.json() as AccessVLANProfileApplication;
+    expect(acceptedProof).toMatchObject({
+      proof: { transaction_id: resource_ref.id, origin: { profile_id: profile, profile_revision: revision },
+        port: { management_id: target.id, ovs_uuid: port.ovs_uuid, instance_generation: port.instance_generation },
+        applied_vlan_tag: 120 },
+      comparison: { state: 'matches', observed_vlan_tag: 120 },
+    });
+    await expect(panel.getByRole('status')).toHaveText('The live tag matched the tag recorded at confirmation.');
+    await expect(panel.locator('time')).toHaveAttribute('datetime', acceptedProof.proof.confirmed_at);
+
+    native('set', 'Port', target.port, 'tag=121');
+    await expect.poll(async () => {
+      const reply = await page.request.get(endpoint);
+      try {
+        return reply.status() === 200 ? (await reply.json() as AccessVLANProfileApplication).comparison : null;
+      } finally {
+        await reply.dispose();
+      }
+    }).toMatchObject({ state: 'drifted', observed_vlan_tag: 121 });
+    await check.click();
+    await expect(panel.getByRole('status')).toHaveText('The live tag differed from the tag recorded at confirmation.');
+
+    const listParams = new URLSearchParams({ confirmed_profile_id: profile, confirmed_profile_revision: revision, limit: '1' });
+    const matching = page.waitForResponse(reply => {
+      const url = new URL(reply.url());
+      return reply.ok() && url.pathname === '/api/v1/ports' &&
+        url.searchParams.get('confirmed_profile_id') === profile &&
+        url.searchParams.get('confirmed_profile_revision') === revision;
+    });
+    await panel.getByRole('button', { name: 'Find Ports confirmed with this revision', exact: true }).click();
+    const portList = await (await matching).json() as PortsPage;
+    expect(portList.items.map(item => item.management_id)).toEqual([target.id]);
+    expect(portList.next_cursor).toBeNull();
+    await expect(page.getByRole('link', { name: target.port, exact: true })).toHaveAttribute('href', '/ports/' + target.id);
+
+    const outsider = await browser.newContext({ ignoreHTTPSErrors: true });
+    try {
+      await signIn(await outsider.newPage(), fixture, 'browser-profile-recipes');
+      expect((await outsider.request.get(endpoint)).status()).toBe(404);
+      const foreign = await outsider.request.get(origin + '/api/v1/ports?' + listParams);
+      expect(foreign.status()).toBe(200);
+      expect((await foreign.json() as PortsPage).items).toEqual([]);
+    } finally {
+      await outsider.close();
+    }
+  } finally {
+    native('set', 'Port', target.port, 'tag=10');
+  }
+});

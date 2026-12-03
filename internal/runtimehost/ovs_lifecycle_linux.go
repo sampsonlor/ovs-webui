@@ -384,6 +384,19 @@ func ReadApprovedOVSLifecycleReview(ctx context.Context, path, pin string) ([]by
 	return raw, true
 }
 
+// ReadApprovedHostFile reads an independently pinned, bounded root-owned file
+// from its exact local path. It rejects symbolic and hard linked input.
+func ReadApprovedHostFile(ctx context.Context, path, pin string, limit int64) ([]byte, bool) {
+	if !validOVSLinuxPath(path, 4095) || !ovsDigest(pin) || limit <= 0 || limit > 1<<20 {
+		return nil, false
+	}
+	raw, observed, ok := readBoundedOVSFile(ctx, path, limit, true)
+	if !ok || observed != pin {
+		return nil, false
+	}
+	return raw, true
+}
+
 // ReadNobleDpkgStatus samples the fixed package database path without running
 // the package manager. Successful reads are stable snapshots, not write fences.
 func ReadNobleDpkgStatus(ctx context.Context) ([]byte, string, bool) {

@@ -166,10 +166,10 @@ type cursor struct {
 }
 
 func (s *Service) Read(ctx context.Context, op string, path map[string]string, q url.Values, c authn.Claims) (any, error) {
-	return s.read(ctx, op, path, q, c, nil)
+	return s.read(ctx, op, path, q, c, nil, nil)
 }
 
-func (s *Service) read(ctx context.Context, op string, path map[string]string, q url.Values, c authn.Claims, portLabels *authn.PortLabelSelection) (any, error) {
+func (s *Service) read(ctx context.Context, op string, path map[string]string, q url.Values, c authn.Claims, portLabels *authn.PortLabelSelection, profile *ConfirmedProfilePortSelection) (any, error) {
 	if !Operation(op) {
 		return nil, apitypes.Fail(403, "OPERATION_DENIED")
 	}
@@ -227,6 +227,12 @@ func (s *Service) read(ctx context.Context, op string, path map[string]string, q
 	}
 	if op == "readInventory" {
 		return s.status(v, fresh, availability, reason), nil
+	}
+	if profile != nil && (v == nil || fresh != "fresh" || availability != "complete" || profile.Generation != v.decision.Generation) {
+		if q.Get("cursor") != "" {
+			return nil, apitypes.Fail(410, "CURSOR_EXPIRED")
+		}
+		return nil, apitypes.Fail(503, "PROFILE_PORT_SCOPE_UNAVAILABLE")
 	}
 	if v == nil {
 		return nil, apitypes.Fail(503, "OVSDB_RESYNCING")
@@ -643,7 +649,12 @@ func (s *Service) read(ctx context.Context, op string, path map[string]string, q
 		}
 		cur.Selection, cur.Order = Digest(selection), "name-natural-v1"
 	}
-	if portLabels != nil {
+	if profile != nil {
+		cur.Selection, cur.Order = Digest(struct {
+			Profile *ConfirmedProfilePortSelection
+			Labels  *authn.PortLabelSelection
+		}{profile, portLabels}), "name-natural-v1"
+	} else if portLabels != nil {
 		cur.Selection, cur.Order = Digest(portLabels), "name-natural-v1"
 	}
 	if token := q.Get("cursor"); token != "" {
@@ -677,6 +688,9 @@ func (s *Service) read(ctx context.Context, op string, path map[string]string, q
 	} else {
 		for _, b := range bindingIndex {
 			if kindFor(b.Table) != tableKind(kind) {
+				continue
+			}
+			if profile != nil && (b.State != "active" || profile.Ports[b.ManagementID] != b.UUID) {
 				continue
 			}
 			if portLabels != nil && (b.State != "active" || !slices.Contains(portLabels.PortIDs, b.ManagementID)) {
@@ -713,7 +727,7 @@ func (s *Service) read(ctx context.Context, op string, path map[string]string, q
 		}
 	}
 	sort.Strings(ids)
-	if op == "listInterfaces" || portLabels != nil {
+	if op == "listInterfaces" || portLabels != nil || profile != nil {
 		slices.SortFunc(ids, func(a, b string) int {
 			nameA := textValue(v.observation.Rows[bindings[a].Table][bindings[a].UUID].Values["name"])
 			nameB := textValue(v.observation.Rows[bindings[b].Table][bindings[b].UUID].Values["name"])

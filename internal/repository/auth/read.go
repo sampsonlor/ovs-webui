@@ -55,6 +55,9 @@ func (r *Repository) ReadAuth(ctx context.Context, credential string, input auth
 	if op.ID == "readOVSLifecycleEvidence" {
 		return r.readLifecycleStatus(ctx, credential, op)
 	}
+	if op.ID == "readAccessVLANProfileApplication" {
+		return r.readAccessVLANProfileApplication(ctx, credential, op, path)
+	}
 	if op.ID == "searchResources" || op.ID == "readTopology" {
 		return r.readNavigation(ctx, credential, op, query)
 	}
@@ -125,7 +128,9 @@ func (r *Repository) ReadAuth(ctx context.Context, credential string, input auth
 		case "listTransactions", "readTransaction":
 			value, err = executions.Read(ctx, tx, c, op.ID, path, query, r.key, r.now(), r.SafetyAvailable())
 		default:
-			if input.PortLabelSelection != nil {
+			if op.ID == "listPorts" && (query.Has("confirmed_profile_id") || query.Has("confirmed_profile_revision")) {
+				value, err = r.readConfirmedProfilePorts(ctx, tx, c, query, input.PortLabelSelection)
+			} else if input.PortLabelSelection != nil {
 				reader, ok := r.inventory.(interface {
 					ReadUserLabelPorts(context.Context, url.Values, authn.Claims, authn.PortLabelSelection) (any, error)
 				})

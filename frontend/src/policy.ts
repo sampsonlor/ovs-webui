@@ -291,16 +291,16 @@ export function remaining(
     1000;
   return Number.isFinite(seconds) ? Math.max(0, Math.ceil(seconds)) : null;
 }
-export function vlanNumbers(text: string): number[] {
+export function vlanNumbers(text: string, locale: Locale = 'en-US'): number[] {
   if (!text.trim()) return [];
   const tokens = text.split(',').map((s) => s.trim());
   if (tokens.some((s) => !/^[0-9]{1,4}$/.test(s)))
-    throw new Error('Use comma-separated VLAN IDs from 1 to 4094.');
+    throw new Error(label(locale, 'Use comma-separated VLAN IDs from 1 to 4094.', '请输入以逗号分隔的 VLAN ID，范围为 1–4094。'));
   const values = tokens.map(Number);
   if (
     values.some((n) => n < 1 || n > 4094) ||
     new Set(values).size !== values.length
   )
-    throw new Error('VLAN IDs must be unique and between 1 and 4094.');
+    throw new Error(label(locale, 'VLAN IDs must be unique and between 1 and 4094.', 'VLAN ID 不可重复，范围为 1–4094。'));
   return values.sort((a, b) => a - b);
 }

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -277,6 +278,61 @@ func TestNativeLinuxManagementPathRead(t *testing.T) {
 	if custom := ReadManagementPath(ctx, source, int32(device.Index), nil); custom.Availability != "available" ||
 		custom.RoutingPolicy != "additional-or-altered-rules" || custom.Snapshot.Dependencies != lifecycle.DependenciesUnselected {
 		t.Fatalf("a source-selected policy rule was not recognized: %+v", custom)
+	}
+	peerDevice, err := net.InterfaceByName(peer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceScope := ManagementPathDevice{Name: source, IfIndex: int32(device.Index)}
+	peerScope := ManagementPathDevice{Name: peer, IfIndex: int32(peerDevice.Index)}
+	preview := ReadManagementPathPreview(ctx, sourceScope, peerScope)
+	if preview.Status != "preview" || preview.LinkContinuity != "verified-for-snapshot" {
+		t.Fatalf("quiet exact link pair did not have a continuity fence: %+v", preview)
+	}
+	for _, snapshot := range []lifecycle.ManagementPathSnapshot{preview.Source.Snapshot, preview.Destination.Snapshot} {
+		if snapshot.State != lifecycle.ProofUnknown || snapshot.Link.LinkEpoch != 0 ||
+			snapshot.Dependencies != lifecycle.DependenciesUnselected {
+			t.Fatal("observed continuity promoted the preview to a migration authority")
+		}
+	}
+
+	// Open the same fence used by the console before replaying a same-name,
+	// same-ifindex replacement in this disposable namespace.
+	watch, err := openInterfaceEventSocket(unix.RTMGRP_LINK)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(watch)
+	nativeProbeIP(t, ctx, "link", "del", source)
+	nativeProbeIP(t, ctx, "link", "add", source, "index", strconv.Itoa(device.Index), "type", "veth", "peer", "name", peer)
+	replaced, err := net.InterfaceByName(source)
+	if err != nil || replaced.Index != device.Index {
+		t.Fatal("fixture did not reproduce the original name and ifindex")
+	}
+	if got := readManagementLinkContinuity(ctx, watch, sourceScope.IfIndex, peerScope.IfIndex); got != "changed" {
+		t.Fatalf("same-name and same-index replacement retained continuity: %s", got)
+	}
+}
+
+func TestManagementPathLinkContinuityFailsClosed(t *testing.T) {
+	if got := readManagementLinkContinuity(t.Context(), -1, 7, 8); got != "unknown" {
+		t.Fatalf("invalid event socket granted continuity: %s", got)
+	}
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := readManagementLinkContinuity(cancelled, -1, 7, 8); got != "unknown" {
+		t.Fatalf("cancelled event read granted continuity: %s", got)
+	}
+
+	for _, bad := range [][]byte{
+		deviceLinkNotification(unix.RTM_NEWLINK, 0, nil),
+		deviceLinkNotification(unix.RTM_DELLINK, 7, []byte{0, 0, 0, 0}),
+		tcMessage(unix.NLMSG_OVERRUN, 0, 0, nil),
+		tcMessage(unix.RTM_NEWROUTE, 0, 0, nil),
+	} {
+		if _, complete := decodeRouteEventIndices(bad, nil, managementLinkEventIndex); complete {
+			t.Fatal("unexpected or incomplete notification did not break the fence")
+		}
 	}
 }
 

@@ -964,6 +964,24 @@
             }
           },
           {
+            "name": "confirmed_profile_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            },
+            "description": "Match active Ports the requesting principal confirmed with this access VLAN Profile. Requires confirmed_profile_revision and workspace, configuration, state and inventory read permissions."
+          },
+          {
+            "name": "confirmed_profile_revision",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            },
+            "description": "Match the immutable Profile revision in the original confirmed Safe Apply. Requires confirmed_profile_id. Later VLAN edits preserve the historical match for the same native Port."
+          },
+          {
             "name": "filter",
             "in": "query",
             "required": false,
@@ -23029,6 +23047,189 @@
         "description": "Stage only the reviewed access VLAN tag in the exact empty Candidate. Requires current Profile revision, target evidence, strong Candidate ETag and workspace receipt identity. No live configuration or binding is written by staging."
       }
     },
+    "/transactions/{transaction_id}/access-vlan-profile-evidence": {
+      "get": {
+        "operationId": "readAccessVLANProfileApplication",
+        "summary": "readAccessVLANProfileApplication",
+        "x-capability": "config.read",
+        "x-service-issue": 43,
+        "x-service-state": "implemented",
+        "x-resource-kind": "transaction",
+        "parameters": [
+          {
+            "name": "transaction_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Authoritative representation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessVLANProfileApplication"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Structured error; command_effect does not prove Not Applied.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Read the original owner’s confirmed Profile-origin VLAN result from this exact Safe Apply and Validation. Compares that historical applied tag with a fresh authorized observation of the same native Port when available. Gives no active Profile binding, current recipe revision, or backfill of ordinary VLAN history."
+      }
+    },
     "/access-vlan-profiles": {
       "get": {
         "operationId": "listAccessVLANProfiles",
@@ -34764,6 +34965,9 @@
           },
           "policing_change": {
             "$ref": "#/components/schemas/PolicingChange"
+          },
+          "access_vlan_profile_origin": {
+            "$ref": "#/components/schemas/AccessVLANProfileOrigin"
           }
         },
         "required": [
@@ -43212,6 +43416,126 @@
         ],
         "additionalProperties": false
       },
+      "AccessVLANProfileOrigin": {
+        "type": "object",
+        "properties": {
+          "profile_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "profile_revision": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "target_revision": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "profile_id",
+          "profile_revision",
+          "target_revision"
+        ],
+        "additionalProperties": false
+      },
+      "AccessVLANProfileApplication": {
+        "type": "object",
+        "properties": {
+          "proof": {
+            "type": "object",
+            "properties": {
+              "transaction_id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "validation_id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "candidate_id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "candidate_revision": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "intent_id": {
+                "$ref": "#/components/schemas/Id"
+              },
+              "origin": {
+                "$ref": "#/components/schemas/AccessVLANProfileOrigin"
+              },
+              "port": {
+                "$ref": "#/components/schemas/ObjectBinding"
+              },
+              "applied_vlan_tag": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4094
+              },
+              "confirmed_at": {
+                "$ref": "#/components/schemas/DateTime"
+              }
+            },
+            "required": [
+              "transaction_id",
+              "validation_id",
+              "candidate_id",
+              "candidate_revision",
+              "intent_id",
+              "origin",
+              "port",
+              "applied_vlan_tag",
+              "confirmed_at"
+            ],
+            "additionalProperties": false
+          },
+          "comparison": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "unknown",
+                  "unsupported",
+                  "drifted",
+                  "matches"
+                ]
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "PROFILE_GENERATION_CHANGED",
+                  "PROFILE_BINDING_CHANGED",
+                  "PROFILE_CURRENT_UNAVAILABLE",
+                  "PROFILE_CURRENT_UNSUPPORTED",
+                  "PROFILE_TAG_DIFFERS",
+                  "PROFILE_TAG_MATCHES"
+                ]
+              },
+              "observed_vlan_tag": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4094
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "state",
+              "reason",
+              "observed_vlan_tag"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "proof",
+          "comparison"
+        ],
+        "additionalProperties": false
+      },
       "LabelCommand": {
         "type": "object",
         "properties": {
@@ -46504,7 +46828,8 @@
               "package-recovery",
               "native-configuration-recovery",
               "management-path-recovery",
-              "installed-package-state"
+              "installed-package-state",
+              "transition-package-archives"
             ]
           },
           "state": {
@@ -46567,7 +46892,7 @@
               "$ref": "#/components/schemas/OVSLifecyclePreflightCheck"
             },
             "minItems": 0,
-            "maxItems": 11
+            "maxItems": 12
           },
           "rollback": {
             "$ref": "#/components/schemas/OVSLifecycleRollbackEvidence"

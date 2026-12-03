@@ -116,6 +116,27 @@ func TestEvidenceRemainsIndependentAndPreservesUnknown(t *testing.T) {
 	}
 }
 
+func TestReviewedTransitionArchivesAreAdvisoryAndTargetBound(t *testing.T) {
+	row, intent, observed := reviewedFixture()
+	policy := mustReview(t, row)
+	observed.TransitionArchives = observed.TargetArtifacts
+	observed.PreviousPackages = BoundObservation{}
+	check := func(want ProofState) {
+		t.Helper()
+		report := policy.Evaluate(reviewedAt, intent, observed)
+		if report.State != Unknown || report.Rollback != RollbackUnknown ||
+			checkState(report, "transition-package-archives") != want ||
+			checkState(report, "target-artifacts") != ProofVerified {
+			t.Fatalf("archive evidence changed target or recovery semantics: %+v", report)
+		}
+	}
+	check(ProofVerified)
+	observed.TransitionArchives.Value = episodeDigest(17)
+	check(ProofContradicted)
+	observed.TransitionArchives = BoundObservation{Proof: Proof{State: ProofUnknown}}
+	check(ProofUnknown)
+}
+
 func TestProviderRollbackIsDistinctFromCurrentRecoveryEvidence(t *testing.T) {
 	row, intent, observed := reviewedFixture()
 	row.Rollback.ManagementPath = RollbackUnsupported

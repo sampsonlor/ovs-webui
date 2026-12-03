@@ -14,6 +14,7 @@
   import UserPortLabel from './UserPortLabel.svelte';
   import PortProfileDraft from './PortProfileDraft.svelte';
   import PortLabelFilter from './PortLabelFilter.svelte';
+  import PortProfileFilter from './PortProfileFilter.svelte';
   import Changes from './Changes.svelte';
   import Checkpoints from './Checkpoints.svelte';
   import WorkspaceDrift from './WorkspaceDrift.svelte';
@@ -556,6 +557,7 @@
           </header>
           {#key $model.session?.principal_id}
             <PortLabelFilter model={$model} {locale} />
+            <PortProfileFilter model={$model} {locale} />
           {/key}
           <LoadNotice load={$model.ports} {locale} />
           <PortFavorites model={$model} {tick} {locale} filter={search}>
@@ -668,6 +670,7 @@
                   {port}
                   model={$model}
                   {desktop}
+                  {locale}
                 />{/key}
             {:else}
               <div class="breadcrumbs">

@@ -60,17 +60,18 @@ type Intent struct {
 	MTURequest        int                  `json:"mtu_request,omitempty"`
 }
 type StoredIntent struct {
-	VLANMigration *VLANMigrationTarget `json:"vlan_migration,omitempty"`
-	Telemetry     *TelemetryChange     `json:"telemetry_change,omitempty"`
-	QoSCreation   *QoSCreation         `json:"qos_creation,omitempty"`
-	QoS           *QoSChange           `json:"qos_change,omitempty"`
-	Multicast     *MulticastChange     `json:"multicast_change,omitempty"`
-	Isolation     *IsolationChange     `json:"isolation_change,omitempty"`
-	SpanningTree  *SpanningTreeChange  `json:"spanning_tree_change,omitempty"`
-	Topology      *TopologyChange      `json:"topology_change,omitempty"`
-	Policing      *PolicingChange      `json:"policing_change,omitempty"`
-	QinQ          *QinQContext         `json:"qinq_context,omitempty"`
-	MTU           *MTUChange           `json:"mtu_change,omitempty"`
+	AccessVLANProfile *AccessVLANProfileOrigin `json:"access_vlan_profile_origin,omitempty"`
+	VLANMigration     *VLANMigrationTarget     `json:"vlan_migration,omitempty"`
+	Telemetry         *TelemetryChange         `json:"telemetry_change,omitempty"`
+	QoSCreation       *QoSCreation             `json:"qos_creation,omitempty"`
+	QoS               *QoSChange               `json:"qos_change,omitempty"`
+	Multicast         *MulticastChange         `json:"multicast_change,omitempty"`
+	Isolation         *IsolationChange         `json:"isolation_change,omitempty"`
+	SpanningTree      *SpanningTreeChange      `json:"spanning_tree_change,omitempty"`
+	Topology          *TopologyChange          `json:"topology_change,omitempty"`
+	Policing          *PolicingChange          `json:"policing_change,omitempty"`
+	QinQ              *QinQContext             `json:"qinq_context,omitempty"`
+	MTU               *MTUChange               `json:"mtu_change,omitempty"`
 	// IPC fields are explicit: strict request decoding deliberately does not
 	// infer encoding/json's anonymous-field promotion rules.
 	ID           string                `json:"intent_id"`

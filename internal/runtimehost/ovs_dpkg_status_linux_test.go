@@ -22,9 +22,16 @@ func TestExactPackageStatusSnapshotRejectsAliasesAndDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := sha256.Sum256(raw)
-	if got, pin, ok := readBoundedOVSFile(t.Context(), status, 256, true); !ok || string(got) != string(raw) ||
-		pin != hex.EncodeToString(digest[:]) {
+	approved := hex.EncodeToString(digest[:])
+	if got, pin, ok := readBoundedOVSFile(t.Context(), status, 256, true); !ok || string(got) != string(raw) || pin != approved {
 		t.Fatalf("exact regular file did not qualify: %v", ok)
+	}
+	if got, ok := ReadApprovedHostFile(t.Context(), status, approved, 256); !ok || string(got) != string(raw) {
+		t.Fatal("an independently approved file was withheld")
+	}
+	incorrect := hex.EncodeToString(make([]byte, sha256.Size))
+	if got, ok := ReadApprovedHostFile(t.Context(), status, incorrect, 256); ok || got != nil {
+		t.Fatal("an incorrect approval provided file contents")
 	}
 
 	hard, symlink := filepath.Join(dir, "linked"), filepath.Join(dir, "alias")

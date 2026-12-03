@@ -274,6 +274,12 @@ func Review(c Candidate, s Snapshot) View {
 func Prepare(e Envelope, cmd Command, s Snapshot) (Envelope, error) {
 	c := e.Candidate
 	c.Intents = append([]StoredIntent{}, c.Intents...)
+	// Any ordinary Candidate change invalidates Profile attribution. The
+	// dedicated stage path may attach new provenance after checking the recipe
+	// and target. Retain the old envelope's proof for already admitted records.
+	for i := range c.Intents {
+		c.Intents[i].AccessVLANProfile = nil
+	}
 	if c.Consumed != nil {
 		return e, apitypes.Fail(409, "CANDIDATE_CONSUMED")
 	}

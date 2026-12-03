@@ -37,6 +37,7 @@ func Open(ctx context.Context, root string, review *lifecycle.ReviewedTransition
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var stamps []runtimehost.ApprovedOVSArtifact
+	var python [2]runtimehost.ApprovedOVSArtifact
 	for index, slot := range []struct {
 		name   string
 		schema pinnedFile
@@ -51,6 +52,10 @@ func Open(ctx context.Context, root string, review *lifecycle.ReviewedTransition
 			stamps = append(stamps, stamp)
 		}
 	}
+	for index, name := range []string{"prior", "candidate"} {
+		pin := pins[index].python
+		python[index], _, _ = runtimehost.VerifyOVSArtifact(ctx, filepath.Join(root, name, pin.name), pin.size, pin.hash, false)
+	}
 	return func(ctx context.Context, scope lifecycle.RecoveryEvidenceScope) lifecycle.RecoveryEvidence {
 		if scope.GenerationID != intent.ExpectedGenerationID || scope.SchemaSHA256 != declaration.From.SchemaSHA256 ||
 			scope.TargetManifestSHA256 != declaration.To.ManifestSHA256 {
@@ -62,12 +67,17 @@ func Open(ctx context.Context, root string, review *lifecycle.ReviewedTransition
 			}
 		}
 		proof := lifecycle.Proof{State: lifecycle.ProofVerified, ObservedAt: time.Now().UTC()}
-		// Retaining both signed archives proves the reviewed inputs. Package
-		// recovery also needs the dependency closure and a proven reversal of
-		// the package database and service handoff.
-		return lifecycle.RecoveryEvidence{
-			TargetArtifacts: lifecycle.BoundObservation{Proof: proof, Value: declaration.To.ManifestSHA256},
+		result := lifecycle.RecoveryEvidence{
+			TargetArtifacts:    lifecycle.BoundObservation{Proof: proof, Value: declaration.To.ManifestSHA256},
+			TransitionArchives: lifecycle.BoundObservation{Proof: lifecycle.Proof{State: lifecycle.ProofUnknown}},
 		}
+		if python[0].Current(ctx) && python[1].Current(ctx) {
+			result.TransitionArchives = result.TargetArtifacts
+		}
+		// Archive proofs cover the three reviewed OVS packages at each version.
+		// Package recovery also needs the dependency closure and a proven reversal
+		// of the package database and service handoff.
+		return result
 	}, nil
 }
 
