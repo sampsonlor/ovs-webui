@@ -1504,7 +1504,7 @@ test('native topology stages immutable creation, compares native images and reco
   await login(page, account);
   await clean(context);
   const topology = await get(context, '/inventory/topology');
-  expect(topology.editable).toBe(true);
+  expect(topology).toMatchObject({ state: 'fresh', truncated: false, editable: true });
   const parent: TopologyNode = topology.nodes.find(
     (n: TopologyNode) => n.binding.table === 'Bridge' && n.name === 'br-ui-top',
   );
@@ -1658,6 +1658,7 @@ test('topology drift requires a fresh review and preserves the external change',
   await login(page, 'browser-topology');
   await clean(context);
   const topology = await get(context, '/inventory/topology');
+  expect(topology).toMatchObject({ state: 'fresh', truncated: false, editable: true });
   const port: TopologyNode = topology.nodes.find(
     (n: TopologyNode) => n.binding.table === 'Port' && n.name === 'ti-ui-a',
   );

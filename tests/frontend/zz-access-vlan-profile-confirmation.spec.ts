@@ -9,7 +9,7 @@ type NativeFixture = {
   dbSocket: string;
   ovsDirectory: string;
   accounts: Record<string, string>;
-  profileConfirmation: { id: string; port: string };
+  vlanMigrationSystem: { id: string; port: string };
 };
 
 function readNativeFixture(path: string | undefined): NativeFixture {
@@ -21,9 +21,11 @@ function readNativeFixture(path: string | undefined): NativeFixture {
       path !== join(root, 'browser-private.json') || realpathSync(root) !== root)
     throw new Error('Native CI fixture path differs.');
   const ovs = join(root, 'ovs');
-  for (const directory of [root, ovs]) {
+  // Only the Web service group may traverse the fixture root for HTTPS keys.
+  // The OVS directory and browser metadata stay private to root.
+  for (const [directory, mode] of [[root, 0o750], [ovs, 0o700]] as const) {
     const info = lstatSync(directory);
-    if (!info.isDirectory() || info.uid !== 0 || (info.mode & 0o777) !== 0o700)
+    if (!info.isDirectory() || info.uid !== 0 || (info.mode & 0o7777) !== mode)
       throw new Error('Native CI fixture directory is outside private custody.');
   }
 
@@ -64,11 +66,11 @@ async function signIn(page: Page, fixture: NativeFixture, username: string) {
 
 test('confirmed native access VLAN profile preserves the original recipe and detects a later tag change', async ({ page, browser }) => {
   const fixture = readNativeFixture(process.env.OVS_FRONTEND_FIXTURE);
-  const { origin, profileConfirmation: target } = fixture;
+  const { origin, vlanMigrationSystem: target } = fixture;
   const originURL = new URL(origin);
   expect(originURL.protocol).toBe('https:');
   expect(originURL.hostname).toBe('127.0.0.1');
-  expect(target.port).toBe('vl-proof');
+  expect(target.port).toBe('vl-ui-system');
   const native = (...args: string[]) =>
     execFileSync('ovs-vsctl', ['--timeout=5', '--db=unix:' + fixture.dbSocket, ...args], { encoding: 'utf8' }).trim();
   expect(native('get', 'Port', target.port, 'tag')).toBe('10');

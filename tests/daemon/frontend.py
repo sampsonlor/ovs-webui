@@ -240,16 +240,6 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
     cleanup.callback(vsctl, '--no-wait', '--if-exists', 'del-port', 'br-mcast-ui', migration_port)
     migration_binding = eventually(lambda: next((p for p in get('/ports?filter=' + migration_port)['items']
                                                  if p['name'] == migration_port), None))
-    profile_port, profile_peer = 'vl-proof', 'vl-proof-peer'
-    run('ip', 'link', 'add', profile_port, 'type', 'veth', 'peer', 'name', profile_peer)
-    cleanup.callback(run, 'ip', 'link', 'del', profile_port, check=False)
-    for endpoint in (profile_port, profile_peer):
-        run('sysctl', '-q', '-w', f'net.ipv6.conf.{endpoint}.disable_ipv6=1')
-        run('ip', 'link', 'set', endpoint, 'up')
-    vsctl('add-port', 'br-mcast-ui', profile_port, '--', 'set', 'Port', profile_port, 'vlan_mode=access', 'tag=10')
-    cleanup.callback(vsctl, '--no-wait', '--if-exists', 'del-port', 'br-mcast-ui', profile_port)
-    profile_binding = eventually(lambda: next((p for p in get('/ports?filter=' + profile_port)['items']
-                                                if p['name'] == profile_port), None))
     unit_path = Path('/etc/systemd/system') / units['mgrd']
     unit_original = unit_path.read_text()
     needle = '--database=${MANAGER_DATABASE}'
@@ -304,10 +294,10 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
             ('lifecycle-reviewed-transition', 'LIFECYCLE_REVIEWED_TRANSITION', str(lifecycle_review)),
             ('lifecycle-reviewed-transition-sha256', 'LIFECYCLE_REVIEWED_TRANSITION_SHA256', review_pin)):
         fixture_unit = set_unit_option(fixture_unit, argument, variable, value)
-    # Reuse the existing isolation Port as the checkpoint destination so the
-    # shared topology remains complete for the native tunnel creation review.
+    # Reuse the isolation Port for checkpoint recovery and the migration Port
+    # for profile confirmation. Extra ports can truncate the shared topology.
     vlan_id = vlan_transfer['management_id']
-    vlan_ids = ','.join([vlan_id, isolation['management_id'], migration_binding['management_id'], profile_binding['management_id']])
+    vlan_ids = ','.join([vlan_id, isolation['management_id'], migration_binding['management_id']])
     if '--local-vlan-ports=' in fixture_unit:
         fixture_unit = fixture_unit.replace('--local-vlan-ports=', '--local-vlan-ports=' + vlan_ids + ',', 1)
     else:
@@ -334,7 +324,6 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                 'telemetryWrite': {'id': telemetry_id, 'bridge': telemetry_bridge},
                 'lldp': lldp, 'captureTarget': capture_target, 'vlanTransfer': {'id': vlan_id, 'port': vlan_port},
                 'vlanMigrationSystem': {'id': migration_binding['management_id'], 'port': migration_port},
-                'profileConfirmation': {'id': profile_binding['management_id'], 'port': profile_port},
                 'checkpointDestination': {'id': isolation['management_id'], 'port': isolation['name']},
                 'lifecycleReview': {'generation': generation, 'targetVersion': plan['to']['version']}}
     path = fixture / 'browser-private.json'
