@@ -138,7 +138,12 @@ func run() int {
 	probeInterface := flag.String("safe-apply-probe-interface", "", "Reviewed management interface; probe sockets bind to this device")
 	inspectManagementPath := flag.String(managementPathPreviewFlag, "", "Root-only read of scoped kernel addresses and routes for source:index,destination:index")
 	managementNetworkObservation := flag.String("observe-management-network-interface", "", "Read-only scope for one Interface management ID,OVS UUID,instance generation")
+	inspectTACACSServerTrust := flag.String(inspectTACACSTrustFlag, "", "Root-only review of staged TACACS+ public server trust material")
+	tacacsServerTrustPin := flag.String(tacacsTrustPinFlag, "", "Independently approved SHA-256 for the TACACS+ server trust manifest")
 	flag.Parse()
+	if requestedTACACSTrust(flag.CommandLine) {
+		return runTACACSTrust(flag.CommandLine, *inspectTACACSServerTrust, *tacacsServerTrustPin, os.Stdout, os.Stderr)
+	}
 	if requestedManagementPathPreview(flag.CommandLine) {
 		return runManagementPathPreview(flag.CommandLine, *inspectManagementPath, os.Stdout, os.Stderr)
 	}

@@ -79,6 +79,21 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
   [Safe Apply deadlines and probe configuration](SAFE_APPLY_v0.1.md)
   [Native topology](NATIVE_TOPOLOGY_v0.1.md)
   [Bond and LACP](PORT_BOND_LACP_v0.1.md)
+
+  For a repeatable access VLAN, create a private, revisioned template in
+  **Changes → Drift**. Open the eligible Port, review the exact template
+  revision and the current and proposed tags, then stage the draft. After the
+  shared Safe Apply workflow is confirmed, open the original transaction and
+  choose **Check profile evidence**. The owner can compare the recorded tag
+  with the tag observed at the time of the check. A missing, retired or
+  changed native Port identity can leave the result unknown. The result
+  refers to the original transaction and template revision. Choose
+  **Find Ports confirmed with this revision** to filter the full current
+  Ports inventory by your retained confirmations. This filter uses the
+  exact template revision and the current native Port identity. A later
+  tag change can appear as drift while the original confirmation remains
+  in the history.
+
 - **Identity.** Use Local for first login and console recovery. Retain a usable
   local break-glass administrator. The login contract contains a TACACS+
   provider value. The current authentication service returns
@@ -87,6 +102,9 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
   read the active Local-only chain, Local administrator record status and
   explicit Local sign-in path. Verify emergency access by signing in through
   a separate browser profile or private window, then open AAA in that window.
+  Before reviewing a future TACACS+ provider, use the Manager's offline trust
+  preflight to verify the approved server chain, exact peer name and signed
+  revocation lists. [Offline TACACS+ trust preflight](../../tests/tacacs_qualification/README.md)
   The page shows when the current authorized administrator session signed in
   if Manager retains that session's Local sign-in evidence. Earlier sessions
   and pruned evidence can leave the result unverified. The sign-in uses the

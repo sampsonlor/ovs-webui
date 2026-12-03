@@ -39,6 +39,7 @@ import {
   vlanTransferQuery, vlanTransferRoute, vlanTransferURL,
 } from './vlan-transfer.ts';
 import { accelerationKind, validAccelerationEvidence } from './acceleration.ts';
+import { canReadProfileApplications, confirmedProfileFilterFor, type ConfirmedProfileFilter, type ConfirmedProfileSelection } from './profile-application-evidence.ts';
 import { ovsLifecycleEvidencePath, ovsLifecycleRoute } from './ovs-lifecycle.ts';
 import { isOpenFlowRoute, openFlowBridgePage, openFlowLocation, openFlowSnapshotPath, validOpenFlowPage } from './openflow.ts';
 import { openFlowControllerCursor, openFlowControllerPath, openFlowControllersRoute } from './openflow-controllers.ts';
@@ -193,6 +194,8 @@ export type Model = {
   query: string;
   ports: Load<PortsPage>;
   portLabelFilter: string;
+  confirmedProfileFilter: ConfirmedProfileFilter | null;
+  profileFilterReview: boolean;
   port: Load<Port>;
   portLabel: Load<UserPortLabel>;
   accessVLANProfiles: Load<AccessVLANProfileList>;
@@ -300,6 +303,8 @@ function initial(path: string): Model {
     ...route(path),
     ports: empty(),
     portLabelFilter: '',
+    confirmedProfileFilter: null,
+    profileFilterReview: false,
     port: empty(),
     portLabel: empty(),
     accessVLANProfiles: empty(),
@@ -462,6 +467,7 @@ export class Controller {
     const target = route(path);
     this.update({
       ...target,
+      ...(target.path !== '/ports' ? { profileFilterReview: false } : {}),
       ...(target.path === '/interfaces'
         ? readInterfaceQuery(target.query)
         : {}),
@@ -576,7 +582,8 @@ export class Controller {
       if (parts[1] === 'transactions') transactionID = parts[2];
       const tasks: Promise<void>[] = [];
       const changes: Partial<Model> = { workspace };
-      if (path === workspaceDriftRoute || (profileDetailPortID(path) && canDraftPortProfile(session))) {
+      if (path === workspaceDriftRoute || path === '/ports' && this.state.profileFilterReview ||
+          (profileDetailPortID(path) && canDraftPortProfile(session))) {
         if (canReadAccessVLANProfiles(session)) {
           tasks.push(read<AccessVLANProfileList>(accessVLANProfilePath).then((load) => {
             changes.accessVLANProfiles = checkedRead(load, checkedAccessVLANProfiles);
@@ -665,6 +672,11 @@ export class Controller {
           const portQuery = new URLSearchParams();
           if (this.portCursor) portQuery.set('cursor', this.portCursor);
           if (this.state.portLabelFilter) portQuery.set('user_label', this.state.portLabelFilter);
+          const profile = confirmedProfileFilterFor(session, this.state.confirmedProfileFilter);
+          if (profile) {
+            portQuery.set('confirmed_profile_id', profile.id);
+            portQuery.set('confirmed_profile_revision', profile.revision);
+          }
           const encoded = portQuery.toString();
           tasks.push(read<PortsPage>(encoded ? '/ports?' + encoded : '/ports', 'inventory.read').then((ports) => {
               changes.ports = ports;
@@ -1219,6 +1231,30 @@ export class Controller {
         !canReadUserPortLabel(this.state.session) || !validUserPortLabel(label) ||
         label === this.state.portLabelFilter) return;
     this.update({ portLabelFilter: label });
+    return this.page();
+  }
+  reviewConfirmedProfileFilters() {
+    if (this.state.path !== '/ports' || this.state.profileFilterReview || !this.state.sessionReady ||
+        !canReadProfileApplications(this.state.session)) return;
+    this.update({ profileFilterReview: true });
+    return this.refresh();
+  }
+  setConfirmedProfileFilter(profile: ConfirmedProfileSelection | null, openList = false) {
+    const { session, sessionReady, path } = this.state;
+    if (!session || !sessionReady || !canReadProfileApplications(session) || !openList && path !== '/ports' ||
+        profile && (!isManagementID(profile.id) || !isManagementID(profile.revision))) return;
+    const confirmedProfileFilter = profile ? {
+      id: profile.id, revision: profile.revision, principal: session.principal_id,
+      workspaceEpoch: session.request_epochs.workspace,
+    } : null;
+    this.update({ confirmedProfileFilter, profileFilterReview: true });
+    if (openList) {
+      this.portCursor = '';
+      this.update({ ports: empty() });
+      if (typeof window !== 'undefined') history.pushState(null, '', '/ports');
+      this.go('/ports');
+      return;
+    }
     return this.page();
   }
   async mutate<T extends Candidate | Accepted | UserPortLabel | AccessVLANProfile>(

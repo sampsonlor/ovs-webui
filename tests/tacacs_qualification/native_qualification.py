@@ -154,7 +154,9 @@ def build(work, archive):
         (cdir / name).write_bytes(small_file(HERE / "testdata" / name, 64 << 10))
     (cdir / "go.mod").write_text("module tacacsnativelab\n\ngo 1.27.4\n", encoding="ascii")
     for name in PROTOTYPES:
-        (cdir / name).write_bytes(source_text(small_file(HERE / "testdata" / name, 64 << 10), name))
+        shared = HERE.parent.parent / "internal" / "tacacstrustpreview" / name
+        source_path = shared if name == "trust.go" else HERE / "testdata" / name
+        (cdir / name).write_bytes(source_text(small_file(source_path, 64 << 10), name))
     client = work / "client"
     goenv = {**os.environ, "GOTOOLCHAIN": "local", "GOPROXY": "off", "GOSUMDB": "off", "CGO_ENABLED": "0"}
     version = quiet(["go", "env", "GOVERSION"], cwd=cdir, env=goenv, timeout=10, stage="reviewed Go version unavailable", capture=True)

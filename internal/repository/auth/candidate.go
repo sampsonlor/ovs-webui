@@ -124,9 +124,7 @@ func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in
 		return out, apitypes.Fail(410, "REQUEST_EPOCH_CHANGED")
 	}
 	var snapshot plan.Snapshot
-	var profileReview struct {
-		TargetRevision string `json:"target_revision"`
-	}
+	var profileReview plan.AccessVLANProfileOrigin
 	if profileDraft {
 		if err := require(c, "ovs.port.vlan.write", false, 0); err != nil {
 			return out, err
@@ -243,6 +241,12 @@ func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in
 		out, err = plan.Prepare(in.Envelope, cmd, snapshot)
 		if err != nil {
 			return err
+		}
+		if profileDraft {
+			if len(out.Candidate.Intents) != 1 || out.Candidate.Intents[0].ID != cmd.Intents[0].ID {
+				return apitypes.Fail(503, "PROFILE_DRAFT_INVALID")
+			}
+			out.Candidate.Intents[0].AccessVLANProfile = &profileReview
 		}
 		if cmd.Operation == "stage" && hasTreeCapability(plan.Capabilities(out.Candidate)) && !intentCapabilities(currentClaims.Capabilities, out.Candidate) {
 			return apitypes.Fail(403, "CAPABILITY_DENIED")

@@ -52,10 +52,10 @@ type PairUseObservation struct {
 // Absent proof remains unknown, including for separately recoverable native
 // configuration and the Linux management path.
 type RecoveryEvidence struct {
-	TargetArtifacts, PreviousPackages, LiveManagementPath, RecoverablePath BoundObservation
-	NativeConfiguration                                                    NativeRecoveryObservation
-	PairIntegrity                                                          PairIntegrityObservation
-	PairUse                                                                PairUseObservation
+	TargetArtifacts, TransitionArchives, PreviousPackages, LiveManagementPath, RecoverablePath BoundObservation
+	NativeConfiguration                                                                        NativeRecoveryObservation
+	PairIntegrity                                                                              PairIntegrityObservation
+	PairUse                                                                                    PairUseObservation
 }
 
 type RecoveryEvidenceScope struct {
@@ -164,6 +164,7 @@ func (o *PreflightObserver) check(ctx context.Context, policy *Policy, intent In
 		actual.Generation = BoundObservation{Proof: after.Proof, Value: after.GenerationID}
 		actual.InstalledPackageState = installedState
 		actual.TargetArtifacts = recovery.TargetArtifacts
+		actual.TransitionArchives = recovery.TransitionArchives
 		actual.PreviousPackages = recovery.PreviousPackages
 		actual.LiveManagementPath = recovery.LiveManagementPath
 		actual.RecoverablePath = recovery.RecoverablePath

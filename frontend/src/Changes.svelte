@@ -5,6 +5,7 @@
   import Diff from './Diff.svelte';
   import Status from './Status.svelte';
   import LoadNotice from './LoadNotice.svelte';
+  import ProfileApplicationEvidence from './ProfileApplicationEvidence.svelte';
   import Link from './Link.svelte';
   import { treeGateMessage } from './spanning-tree';
   import { isolationMessage } from './isolation';
@@ -370,6 +371,7 @@
           <dd class="mono">{t.instance_generation}</dd>{/if}
       </dl>
     </section>
+    <ProfileApplicationEvidence {model} {locale} {expert} />
     {#if t.identity_replacements?.length}
       <section class="panel" data-testid="identity-replacements">
         <h2>{copy('Recovery object identities', '恢复对象标识')}</h2>

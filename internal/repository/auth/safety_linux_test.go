@@ -313,6 +313,12 @@ func TestSafeApplyAppliedGateConfirmAndSingleLKG(t *testing.T) {
 	if view["safe_apply"] != "confirmed" {
 		t.Fatal(view)
 	}
+	native := r.inventory.(*planProvider)
+	port := native.snapshot.Ports[newIntent.Object.ManagementID]
+	port.VLAN = newIntent.Value
+	native.snapshot.Ports[newIntent.Object.ManagementID] = port
+	_, err = r.ReadAuth(testContext, g.Grant, authn.Query{Method: "GET", URI: "/api/v1/transactions/" + id + "/access-vlan-profile-evidence"})
+	wantCode(t, err, "PROFILE_APPLICATION_NOT_FOUND")
 }
 
 func TestSafeApplyDecisionWaitsForObservationAndReplaysConcurrentDuplicate(t *testing.T) {

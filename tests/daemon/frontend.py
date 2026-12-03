@@ -84,6 +84,7 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                        ('browser-user-password-admin', 'Administrator'), ('browser-user-password-target', 'Reader'),
                        ('browser-profile-recipes', 'NetworkAdmin'), ('browser-profile-recipes-other', 'Reader'),
                        ('browser-profile-draft', 'NetworkAdmin'),
+                       ('browser-profile-confirmation', 'NetworkAdmin'),
                        ('browser-page-search', 'Reader'),
                        ('browser-operator-guide', 'Reader'),
                        ('browser-port-label-owner', 'NetworkAdmin'), ('browser-port-label-reader', 'Reader'),
@@ -293,8 +294,8 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
             ('lifecycle-reviewed-transition', 'LIFECYCLE_REVIEWED_TRANSITION', str(lifecycle_review)),
             ('lifecycle-reviewed-transition-sha256', 'LIFECYCLE_REVIEWED_TRANSITION_SHA256', review_pin)):
         fixture_unit = set_unit_option(fixture_unit, argument, variable, value)
-    # Reuse the existing isolation Port as the checkpoint destination so the
-    # shared topology remains complete for the native tunnel creation review.
+    # Reuse the isolation Port for checkpoint recovery and the migration Port
+    # for profile confirmation. Extra ports can truncate the shared topology.
     vlan_id = vlan_transfer['management_id']
     vlan_ids = ','.join([vlan_id, isolation['management_id'], migration_binding['management_id']])
     if '--local-vlan-ports=' in fixture_unit:

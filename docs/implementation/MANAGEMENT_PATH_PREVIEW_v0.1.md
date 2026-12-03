@@ -25,6 +25,14 @@ Treat either unavailable endpoint as a sign to repeat the inspection after
 checking live interface identities. Exit status 2 means the input or privilege
 check failed. Exit status 1 means an endpoint or report was unavailable.
 
+The standalone report's `link_continuity` field is scoped to these two
+snapshots. `verified-for-snapshot` means the kernel notification subscription
+was active before both reads and its bounded queue showed no change for either
+link through the final check. `changed` withholds both snapshots when a selected
+interface changed. An unavailable subscription leaves continuity `unknown`.
+Any reported notification loss or incomplete queue read invalidates both
+snapshots. A reusable link epoch requires an independently maintained identity witness.
+
 The preview leaves dependencies marked `unselected-dependencies`. The
 interface incarnation, OVS binding, competing paths and configuration owner
 need independent proof before an address can be moved. Continue to use the

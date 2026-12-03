@@ -91,7 +91,9 @@ func (o lifecycleObservationOptions) connect(ctx context.Context, native *runtim
 			result = (*reader)(ctx, scope)
 		}
 		if reader := packageReader.Load(); reader != nil {
-			result.TargetArtifacts = (*reader)(ctx, scope).TargetArtifacts
+			packages := (*reader)(ctx, scope)
+			result.TargetArtifacts = packages.TargetArtifacts
+			result.TransitionArchives = packages.TransitionArchives
 		}
 		return result
 	}

@@ -15,9 +15,16 @@ import (
 // ReadUserLabelPorts intersects an authenticated private selection with the
 // Manager's exact current Port snapshot before ordering and pagination.
 func (s *Service) ReadUserLabelPorts(ctx context.Context, q url.Values, c authn.Claims, selection authn.PortLabelSelection) (any, error) {
+	if err := validatePortLabelSelection(c, selection); err != nil {
+		return nil, err
+	}
+	return s.read(ctx, "listPorts", nil, q, c, &selection, nil)
+}
+
+func validatePortLabelSelection(c authn.Claims, selection authn.PortLabelSelection) error {
 	if c.PrincipalID != selection.PrincipalID || !slices.Contains(c.Capabilities, "workspace.read") ||
 		!slices.Contains(c.Capabilities, "state.read") || !slices.Contains(c.Capabilities, "inventory.read") {
-		return nil, apitypes.Fail(403, "CAPABILITY_DENIED")
+		return apitypes.Fail(403, "CAPABILITY_DENIED")
 	}
 	key, err := hex.DecodeString(selection.MatchKey)
 	if !apitypes.ManagementID(selection.PrincipalID) || !apitypes.ManagementID(selection.Generation) ||
@@ -25,12 +32,12 @@ func (s *Service) ReadUserLabelPorts(ctx context.Context, q url.Values, c authn.
 		selection.PortIDs == nil || len(selection.PortIDs) > authn.MaxPortLabelSelection ||
 		(selection.LabelRevision == "" && len(selection.PortIDs) != 0) ||
 		(selection.LabelRevision != "" && !apitypes.ManagementID(selection.LabelRevision)) {
-		return nil, apitypes.Fail(422, "INVALID_PORT_LABEL_SELECTION")
+		return apitypes.Fail(422, "INVALID_PORT_LABEL_SELECTION")
 	}
 	for i, id := range selection.PortIDs {
 		if !apitypes.ManagementID(id) || (i > 0 && selection.PortIDs[i-1] >= id) {
-			return nil, apitypes.Fail(422, "INVALID_PORT_LABEL_SELECTION")
+			return apitypes.Fail(422, "INVALID_PORT_LABEL_SELECTION")
 		}
 	}
-	return s.read(ctx, "listPorts", nil, q, c, &selection)
+	return nil
 }

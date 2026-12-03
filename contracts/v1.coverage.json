@@ -242,7 +242,8 @@
         "/access-vlan-profiles",
         "/access-vlan-profiles/{profile_id}",
         "/access-vlan-profiles/{profile_id}/revisions/{revision_id}",
-        "/ports/{port_id}/access-vlan-profile-draft"
+        "/ports/{port_id}/access-vlan-profile-draft",
+        "/transactions/{transaction_id}/access-vlan-profile-evidence"
       ],
       "operations": [
         "listProfiles",
@@ -256,7 +257,8 @@
         "reviseAccessVLANProfile",
         "readAccessVLANProfileRevision",
         "readAccessVLANProfileDraft",
-        "stageAccessVLANProfileDraft"
+        "stageAccessVLANProfileDraft",
+        "readAccessVLANProfileApplication"
       ],
       "status": "transport-contract; service acceptance remains with linked engineering issue"
     },
@@ -1324,13 +1326,15 @@
       "paths": [
         "/transactions",
         "/transactions/{transaction_id}",
-        "/transactions/{transaction_id}/decisions"
+        "/transactions/{transaction_id}/decisions",
+        "/transactions/{transaction_id}/access-vlan-profile-evidence"
       ],
       "operations": [
         "createTransaction",
         "listTransactions",
         "readTransaction",
-        "decideTransaction"
+        "decideTransaction",
+        "readAccessVLANProfileApplication"
       ],
       "status": "transport-contract; service acceptance remains with linked engineering issue"
     },

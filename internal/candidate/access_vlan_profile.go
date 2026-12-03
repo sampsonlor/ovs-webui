@@ -15,6 +15,14 @@ type AccessVLANProfileTarget struct {
 	Revision   string  `json:"target_revision"`
 }
 
+// AccessVLANProfileOrigin ties one Manager-sealed VLAN draft to the Web-owned
+// immutable recipe that was reviewed. It has no command or grant semantics.
+type AccessVLANProfileOrigin struct {
+	ProfileID       string `json:"profile_id"`
+	ProfileRevision string `json:"profile_revision"`
+	TargetRevision  string `json:"target_revision"`
+}
+
 func AccessVLANProfileTargetFor(p Port, schema string) (AccessVLANProfileTarget, bool) {
 	if schema == "" || p.Dependency == "" || !p.Known || !p.SchemaSupported ||
 		p.Authority != "local-managed" || p.LocalPort || !p.MemberKindsSupported || len(p.Members) != 1 ||

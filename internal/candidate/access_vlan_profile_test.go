@@ -59,3 +59,34 @@ func TestAccessVLANProfileDraftKeepsNativeScopeAndBeforeImage(t *testing.T) {
 		})
 	}
 }
+
+func TestGenericVLANEditAndRebaseDoNotInheritProfileOrigin(t *testing.T) {
+	e, s, i := planFixture()
+	i.Value.Mode = ptr("access")
+	e = staged(t, e, s, i)
+	origin := &AccessVLANProfileOrigin{ProfileID: repository.NewID(), ProfileRevision: repository.NewID(), TargetRevision: Digest("review")}
+	e.Candidate.Intents[0].AccessVLANProfile = origin
+	edited := i
+	edited.Value.Tag = ptr(30)
+	editedEnvelope := staged(t, e, s, edited)
+	if editedEnvelope.Candidate.Intents[0].AccessVLANProfile != nil {
+		t.Fatal("ordinary VLAN edit retained Profile attribution")
+	}
+
+	p := s.Ports[i.Object.ManagementID]
+	p.VLAN.Tag = ptr(15)
+	s.Ports[i.Object.ManagementID] = p
+	s.Revision = "new-observation"
+	review := Compare(e.Candidate, s)
+	if review.State != "conflict" || review.ConflictSnapshot == nil {
+		t.Fatal("fixture did not have an ordinary VLAN conflict")
+	}
+	rebased, err := Prepare(e, Command{Operation: "rebase", Generation: s.Generation, ConfigRevision: s.Revision,
+		ConflictSnapshot: review.ConflictSnapshot, Resolutions: []Resolution{{IntentID: i.ID, Choice: "keep-mine"}}}, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rebased.Candidate.Intents[0].AccessVLANProfile != nil || e.Candidate.Intents[0].AccessVLANProfile != origin {
+		t.Fatal("rebase retained Profile attribution or modified archived proof")
+	}
+}

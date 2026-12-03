@@ -406,6 +406,20 @@ s.AccessVLANProfileDraftReview = closed({
 s.AccessVLANProfileDraftCommand = command({
  profile_id:id,profile_revision:id,target_revision:targetReviewRevision,
 });
+s.AccessVLANProfileOrigin = closed({profile_id:id,profile_revision:id,target_revision:targetReviewRevision});
+s.ObservedIntent.properties.access_vlan_profile_origin = ref('AccessVLANProfileOrigin');
+s.AccessVLANProfileApplication = closed({
+ proof:closed({
+  transaction_id:id,validation_id:id,candidate_id:id,candidate_revision:id,intent_id:id,
+  origin:ref('AccessVLANProfileOrigin'),port:ref('ObjectBinding'),applied_vlan_tag:integer(1,4094),confirmed_at:ref('DateTime'),
+ }),
+ comparison:closed({
+  state:choices('unknown','unsupported','drifted','matches'),
+  reason:choices('PROFILE_GENERATION_CHANGED','PROFILE_BINDING_CHANGED','PROFILE_CURRENT_UNAVAILABLE',
+   'PROFILE_CURRENT_UNSUPPORTED','PROFILE_TAG_DIFFERS','PROFILE_TAG_MATCHES'),
+  observed_vlan_tag:nullable(integer(1,4094)),
+ }),
+});
 s.LabelCommand = command({ name: string(), description: { type: 'string', maxLength: 4096 } });
 s.UserPortLabel = closed({
  port_id: id, instance_generation: id, label: {type:'string', maxLength:48},
@@ -713,13 +727,13 @@ s.OVSLifecycleRollbackEvidence = closed({
 s.OVSLifecyclePreflightCheck = closed({
  key:choices('ovsdb-server','ovs-vswitchd','native-schema','instance-generation','target-artifacts','live-management-path',
   'management-backup-pair','package-recovery','native-configuration-recovery','management-path-recovery',
-  'installed-package-state'),
+  'installed-package-state','transition-package-archives'),
  state:lifecycleProof,
 });
 s.OVSLifecyclePreflightEvidence = optionalFields(closed({
  state:choices('unknown','evidence-current','missing-prerequisites','unsupported'),reason:string(96),
  source_version:string(32),target_version:string(32),target_package_release:string(96),expected_generation_id:id,
- observed_at:ref('DateTime'),checks:array(ref('OVSLifecyclePreflightCheck'),11),rollback:ref('OVSLifecycleRollbackEvidence'),
+ observed_at:ref('DateTime'),checks:array(ref('OVSLifecyclePreflightCheck'),12),rollback:ref('OVSLifecycleRollbackEvidence'),
 }),['source_version','target_version','target_package_release','expected_generation_id','observed_at','checks','rollback']);
 s.Resource.properties.lifecycle_preflight=ref('OVSLifecyclePreflightEvidence');
 s.OVSLifecycleEvidence = optionalFields(closed({
@@ -846,7 +860,12 @@ for(const path of ['/statistics','/statistics/{statistic_id}']){
 api.paths['/statistics'].get.description += ' The optional limit defaults to 100 and accepts values from 1 to 500. Each returned page is bounded by 50 Interfaces or 40 KiB, with next_cursor for additional selected identities. Members retain independent observation timestamps.';
 s.Port.properties.spanning_tree = ref('SpanningTreePortObservation');
 s.Bond.properties.spanning_tree = ref('SpanningTreePortObservation');
-api.paths['/ports'].get.parameters.push(param('filter', 'query', string(1024)), param('user_label', 'query', {
+api.paths['/ports'].get.parameters.push(
+ {...param('confirmed_profile_id', 'query', id),
+  description:'Match active Ports the requesting principal confirmed with this access VLAN Profile. Requires confirmed_profile_revision and workspace, configuration, state and inventory read permissions.'},
+ {...param('confirmed_profile_revision', 'query', id),
+  description:'Match the immutable Profile revision in the original confirmed Safe Apply. Requires confirmed_profile_id. Later VLAN edits preserve the historical match for the same native Port.'},
+ param('filter', 'query', string(1024)), param('user_label', 'query', {
  ...string(48),
  description: 'Exact, case-sensitive match of the current principal’s private label. Requires workspace.read and a fresh confirmed OVS generation. Applies to the full authorized selection before native pagination.',
 }));
@@ -868,6 +887,10 @@ Object.assign(api.paths[profileDraftPath].get, {'x-service-state':'implemented',
  description:'Review an exact authorized existing access Port, the current private Profile revision and an empty Candidate. Uses fresh native and Manager field-authority evidence.'});
 Object.assign(api.paths[profileDraftPath].patch, {'x-service-state':'implemented',
  description:'Stage only the reviewed access VLAN tag in the exact empty Candidate. Requires current Profile revision, target evidence, strong Candidate ETag and workspace receipt identity. No live configuration or binding is written by staging.'});
+const profileApplicationPath = '/transactions/{transaction_id}/access-vlan-profile-evidence';
+add(profileApplicationPath,'get','readAccessVLANProfileApplication','AccessVLANProfileApplication','config.read',43);
+Object.assign(api.paths[profileApplicationPath].get, {'x-service-state':'implemented',
+ description:'Read the original owner’s confirmed Profile-origin VLAN result from this exact Safe Apply and Validation. Compares that historical applied tag with a fresh authorized observation of the same native Port when available. Gives no active Profile binding, current recipe revision, or backfill of ordinary VLAN history.'});
 for (const [path, method, operation, response, description] of [
  ['/access-vlan-profiles','get','listAccessVLANProfiles','AccessVLANProfileList','List the latest revisions of the current principal’s private access VLAN Profiles.'],
  ['/access-vlan-profiles','post','createAccessVLANProfile','AccessVLANProfile','Save the first immutable revision of a private access VLAN Profile.'],
@@ -1122,3 +1145,5 @@ scopePaths['P1-SW-04'].push('/inventory/spanning-tree', '/bridges/{bridge_id}/sp
 scopePaths['P1-SW-06'].push('/access-vlan-profiles', '/access-vlan-profiles/{profile_id}', '/access-vlan-profiles/{profile_id}/revisions/{revision_id}');
 pagePaths['SW-05'].push(profileDraftPath);
 scopePaths['P1-SW-06'].push(profileDraftPath);
+pagePaths['CH-03'].push(profileApplicationPath);
+scopePaths['P1-SW-06'].push(profileApplicationPath);

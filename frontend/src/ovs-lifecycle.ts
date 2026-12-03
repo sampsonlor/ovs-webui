@@ -93,6 +93,7 @@ export const lifecycleCheckLabels: Record<OVSLifecyclePreflightCheck['key'], Cop
   'management-backup-pair': ['Management backup pair', '管理双库备份'],
   'package-recovery': ['Previous package recovery', '原软件包恢复'],
   'installed-package-state': ['Installed OVS packages', '已安装的 OVS 软件包'],
+  'transition-package-archives': ['Reviewed upgrade and rollback archives', '已审阅的升级和回退包'],
   'native-configuration-recovery': ['Native configuration recovery', '原生配置恢复'],
   'management-path-recovery': ['Management path recovery', '管理路径恢复'],
 };

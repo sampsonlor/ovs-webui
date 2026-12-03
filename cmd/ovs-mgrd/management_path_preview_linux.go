@@ -63,25 +63,18 @@ func runManagementPathPreview(flags *flag.FlagSet, value string, output, failure
 	ctx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
 	defer cancel()
 
-	source := linuxprovider.ReadManagementPath(ctx, interfaces[0].name, interfaces[0].index, nil)
-	destination := linuxprovider.ReadManagementPath(ctx, interfaces[1].name, interfaces[1].index, nil)
-	status := "preview"
-	before, after := source.Snapshot.Link, destination.Snapshot.Link
-	if source.Availability != "available" || destination.Availability != "available" ||
-		before.BootID != after.BootID || before.NamespaceInode != after.NamespaceInode {
-		status = "unavailable"
-	}
+	preview := linuxprovider.ReadManagementPathPreview(ctx,
+		linuxprovider.ManagementPathDevice{Name: interfaces[0].name, IfIndex: interfaces[0].index},
+		linuxprovider.ManagementPathDevice{Name: interfaces[1].name, IfIndex: interfaces[1].index})
 	report := struct {
-		Scope       string                           `json:"scope"`
-		Status      string                           `json:"status"`
-		Source      linuxprovider.ManagementPathRead `json:"source"`
-		Destination linuxprovider.ManagementPathRead `json:"destination"`
-	}{"linux-management-path-preview", status, source, destination}
+		Scope string `json:"scope"`
+		linuxprovider.ManagementPathPreview
+	}{"linux-management-path-preview", preview}
 	if err := json.NewEncoder(output).Encode(report); err != nil {
 		fmt.Fprintln(failure, "MANAGEMENT_PATH_PREVIEW_REPORT_UNAVAILABLE")
 		return 1
 	}
-	if status == "unavailable" {
+	if preview.Status == "unavailable" {
 		return 1
 	}
 	return 0

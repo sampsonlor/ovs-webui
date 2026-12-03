@@ -59,7 +59,7 @@ func TestNativeReviewedNoblePackagePair(t *testing.T) {
 		}
 		schema := []pinnedFile{priorSchema, targetSchema}[i]
 		pin := pins[i]
-		for _, file := range []pinnedFile{pin.common, pin.network, schema} {
+		for _, file := range []pinnedFile{pin.common, pin.network, pin.python, schema} {
 			raw, err := os.ReadFile(filepath.Join(source, stage, file.name))
 			if err != nil || int64(len(raw)) != file.size {
 				t.Fatalf("fixture missing %s/%s: %v", stage, file.name, err)
@@ -122,14 +122,45 @@ func TestNativeReviewedNoblePackagePair(t *testing.T) {
 	if verified.TargetArtifacts.State != lifecycle.ProofVerified || verified.TargetArtifacts.Value != builds[1].ManifestSHA256 {
 		t.Fatal("approved package input pair was not verified")
 	}
+	if verified.TransitionArchives.State != lifecycle.ProofVerified || verified.TransitionArchives.Value != builds[1].ManifestSHA256 {
+		t.Fatal("the approved three-package upgrade and rollback archives were not verified")
+	}
 	if verified.PreviousPackages.State == lifecycle.ProofVerified {
 		t.Fatal("retained package inputs were misreported as verified package recovery")
 	}
 	moved := scope
 	moved.GenerationID = repository.NewID()
-	if reader(ctx, moved).TargetArtifacts.State == lifecycle.ProofVerified {
+	if other := reader(ctx, moved); other.TargetArtifacts.State == lifecycle.ProofVerified ||
+		other.TransitionArchives.State == lifecycle.ProofVerified {
 		t.Fatal("package evidence was reused across generations")
 	}
+	python := filepath.Join(root, "candidate", pins[1].python.name)
+	if err := os.Rename(python, python+".removed"); err != nil {
+		t.Fatal(err)
+	}
+	if proof := reader(ctx, scope); proof.TargetArtifacts.State != lifecycle.ProofVerified ||
+		proof.TransitionArchives.State != lifecycle.ProofUnknown {
+		t.Fatal("only the full archive-set proof should expire when Python tooling is missing")
+	}
+	olderReader, err := Open(ctx, root, review(builds))
+	if err != nil {
+		t.Fatal("the existing two-package input is still supported:", err)
+	}
+	if proof := olderReader(ctx, scope); proof.TargetArtifacts.State != lifecycle.ProofVerified ||
+		proof.TransitionArchives.State != lifecycle.ProofUnknown {
+		t.Fatal("the two-package input was promoted to full archive evidence")
+	}
+	if err := os.Rename(python+".removed", python); err != nil {
+		t.Fatal(err)
+	}
+	if proof := olderReader(ctx, scope); proof.TransitionArchives.State != lifecycle.ProofUnknown {
+		t.Fatal("restaging a package at runtime must not record a new proof")
+	}
+	reader, err = Open(ctx, root, review(builds))
+	if err != nil || reader(ctx, scope).TransitionArchives.State != lifecycle.ProofVerified {
+		t.Fatal("fresh verification did not recover exact archive evidence:", err)
+	}
+
 	target := filepath.Join(root, "candidate", pins[1].common.name)
 	wire, err := os.ReadFile(target)
 	if err != nil {
@@ -141,7 +172,8 @@ func TestNativeReviewedNoblePackagePair(t *testing.T) {
 	if err := os.WriteFile(target, wire, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if reader(ctx, scope).TargetArtifacts.State == lifecycle.ProofVerified {
+	if proof := reader(ctx, scope); proof.TargetArtifacts.State == lifecycle.ProofVerified ||
+		proof.TransitionArchives.State == lifecycle.ProofVerified {
 		t.Fatal("replaced artifact reused startup proof")
 	}
 }

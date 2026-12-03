@@ -108,29 +108,30 @@ type VlanIntent struct {
 	Value     VlanInput     `json:"value"`
 }
 type ObservedIntent struct {
-	IntentId               Id                         `json:"intent_id"`
-	Operation              string                     `json:"operation"`
-	Object                 ObservedBinding            `json:"object"`
-	Value                  map[string]json.RawMessage `json:"value"`
-	Before                 NativeVlan                 `json:"before,omitempty"`
-	DependencyRevision     Revision                   `json:"dependency_revision,omitempty"`
-	SchemaDigest           string                     `json:"schema_digest,omitempty"`
-	QinqContext            QinQContext                `json:"qinq_context,omitempty"`
-	TopologyChange         TopologyChange             `json:"topology_change,omitempty"`
-	IsolationChange        IsolationChange            `json:"isolation_change,omitempty"`
-	MulticastChange        MulticastChange            `json:"multicast_change,omitempty"`
-	QosChange              QoSRateChange              `json:"qos_change,omitempty"`
-	SpanningTreeChange     SpanningTreeDraft          `json:"spanning_tree_change,omitempty"`
-	InternalPortCreation   InternalPortCreation       `json:"internal_port_creation,omitempty"`
-	InternalPortDeletion   InternalPortDeletion       `json:"internal_port_deletion,omitempty"`
-	Bond                   NativeBond                 `json:"bond,omitempty"`
-	BeforeBond             NativeBond                 `json:"before_bond,omitempty"`
-	BondMemberInterfaceIds []Id                       `json:"bond_member_interface_ids,omitempty"`
-	BridgeCreation         BridgeCreation             `json:"bridge_creation,omitempty"`
-	BridgeDeletion         BridgeDeletion             `json:"bridge_deletion,omitempty"`
-	MtuChange              MTUChange                  `json:"mtu_change,omitempty"`
-	PolicingChange         PolicingChange             `json:"policing_change,omitempty"`
-	ExtraFields            map[string]json.RawMessage `json:"-"`
+	IntentId                Id                         `json:"intent_id"`
+	Operation               string                     `json:"operation"`
+	Object                  ObservedBinding            `json:"object"`
+	Value                   map[string]json.RawMessage `json:"value"`
+	Before                  NativeVlan                 `json:"before,omitempty"`
+	DependencyRevision      Revision                   `json:"dependency_revision,omitempty"`
+	SchemaDigest            string                     `json:"schema_digest,omitempty"`
+	QinqContext             QinQContext                `json:"qinq_context,omitempty"`
+	TopologyChange          TopologyChange             `json:"topology_change,omitempty"`
+	IsolationChange         IsolationChange            `json:"isolation_change,omitempty"`
+	MulticastChange         MulticastChange            `json:"multicast_change,omitempty"`
+	QosChange               QoSRateChange              `json:"qos_change,omitempty"`
+	SpanningTreeChange      SpanningTreeDraft          `json:"spanning_tree_change,omitempty"`
+	InternalPortCreation    InternalPortCreation       `json:"internal_port_creation,omitempty"`
+	InternalPortDeletion    InternalPortDeletion       `json:"internal_port_deletion,omitempty"`
+	Bond                    NativeBond                 `json:"bond,omitempty"`
+	BeforeBond              NativeBond                 `json:"before_bond,omitempty"`
+	BondMemberInterfaceIds  []Id                       `json:"bond_member_interface_ids,omitempty"`
+	BridgeCreation          BridgeCreation             `json:"bridge_creation,omitempty"`
+	BridgeDeletion          BridgeDeletion             `json:"bridge_deletion,omitempty"`
+	MtuChange               MTUChange                  `json:"mtu_change,omitempty"`
+	PolicingChange          PolicingChange             `json:"policing_change,omitempty"`
+	AccessVlanProfileOrigin AccessVLANProfileOrigin    `json:"access_vlan_profile_origin,omitempty"`
+	ExtraFields             map[string]json.RawMessage `json:"-"`
 }
 
 func (v *ObservedIntent) UnmarshalJSON(data []byte) error {
@@ -2062,6 +2063,15 @@ type AccessVLANProfileDraftCommand struct {
 	ProfileId       Id        `json:"profile_id"`
 	ProfileRevision Id        `json:"profile_revision"`
 	TargetRevision  string    `json:"target_revision"`
+}
+type AccessVLANProfileOrigin struct {
+	ProfileId       Id     `json:"profile_id"`
+	ProfileRevision Id     `json:"profile_revision"`
+	TargetRevision  string `json:"target_revision"`
+}
+type AccessVLANProfileApplication struct {
+	Proof      map[string]json.RawMessage `json:"proof"`
+	Comparison map[string]json.RawMessage `json:"comparison"`
 }
 type LabelCommand struct {
 	RequestId   RequestId `json:"request_id"`
