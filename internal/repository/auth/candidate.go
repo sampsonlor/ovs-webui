@@ -265,6 +265,11 @@ func (r *Repository) PrepareCandidate(ctx context.Context, credential string, in
 			if err != nil {
 				return err
 			}
+			if profileReview.BindingRevision != "" {
+				if err = r.requireProfileReapplyBinding(ctx, tx, currentClaims, cmd.Intents[0].Object, in.ProfileVLANTag, profileReview); err != nil {
+					return err
+				}
+			}
 		}
 		if restoring {
 			cmd, snapshot, err = r.buildVLANCheckpointRestore(ctx, tx, currentClaims, in.Envelope, in.Command.RequestID, checkpoint)
@@ -407,6 +412,9 @@ func (r *Repository) ReadCandidate(ctx context.Context, credential string, in pl
 				if len(v.Intents) > 0 {
 					v.State = "stale"
 				}
+			} else if err := r.checkProfileReapply(ctx, tx, c, in.Envelope.Candidate, snapshot); err != nil {
+				v.Checks = append(v.Checks, candidateProblem(err))
+				v.State = "stale"
 			}
 			v.SafeApplyAvailable = r.SafetyAvailable()
 			value = v
@@ -435,6 +443,9 @@ func (r *Repository) ReadCandidate(ctx context.Context, credential string, in pl
 			} else {
 				if current.Policy != record.ProviderPolicy {
 					invalidation(&v, "AUTHORITY_POLICY_CHANGED")
+				}
+				if err := r.checkProfileReapply(ctx, tx, c, original.Candidate, current); err != nil {
+					invalidation(&v, candidateProblem(err).Code)
 				}
 				checks, _ := plan.Checks(original.Candidate, current)
 				for _, g := range checks {
@@ -532,6 +543,9 @@ func (r *Repository) ValidateCandidate(ctx context.Context, credential string, i
 			checks = []plan.Gate{candidateProblem(snapshotErr)}
 			diff = []plan.Diff{}
 			state = "failed"
+		} else if err := r.checkProfileReapply(ctx, tx, c, in.Envelope.Candidate, snapshot); err != nil {
+			checks = append(checks, candidateProblem(err))
+			state = "blocked"
 		}
 		if !intentCapabilities(c.Capabilities, in.Envelope.Candidate) {
 			checks = append(checks, plan.Gate{Code: "CAPABILITY_DENIED", State: "blocked", Reason: "CAPABILITY_DENIED"})

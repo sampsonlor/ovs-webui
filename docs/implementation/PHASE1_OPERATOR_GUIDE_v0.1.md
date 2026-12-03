@@ -102,6 +102,40 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
   profile revision separately. A profile edit leaves the confirmed
   configuration in place until a new change is reviewed and applied.
 
+  Bind a confirmed revision from the original transaction after reviewing the
+  exact Port and its current VLAN configuration. A Port has at most one
+  active association. Review its current binding revision before detaching.
+  The binding command changes metadata and records its own Audit and request
+  receipt. The existing VLAN configuration and the original confirmation
+  remain available for review. API clients read, attach, or detach through
+  `/api/v1/ports/{port_id}/access-vlan-profile-binding`. The detach request
+  uses the current strong ETag. Recover the original management request before
+  submitting a replacement when its response is lost.
+
+  **Check active binding** compares the pinned tag with a fresh Manager
+  observation of the same Port. Review the saved template revision separately.
+  On drift, **Review reapply** loads the bound revision, including when a
+  newer revision exists. Stage it into an empty Candidate, review the Diff,
+  then validate and use Safe Apply. The Manager verifies the binding
+  revision again before validation and execution.
+
+  **Review Accept Current** records the fresh observed tag as a workspace
+  override for this exact binding. Native alignment then uses the override.
+  Review and clear it explicitly to compare the live tag against the pinned
+  revision again and re-enable Reapply. Accepting and clearing retain the OVS
+  configuration and the original profile history. Recover a lost response by
+  its workspace request ID. Owners with audit access can use **View last
+  override event** to inspect the latest correlated workspace event.
+
+  For an association whose owner is disabled or has lost the required scope,
+  stop Manager during an approved maintenance window. On the local root
+  Console, run `ovs-mgrd --review-orphaned-access-vlan-profile-binding=<port-id>`.
+  Review the exact Port identifiers, binding revision and persisted reason.
+  Pass that Port to `--release-orphaned-access-vlan-profile-binding`, and pass
+  the reported digest and request ID as `--profile-binding-review-sha256` and
+  `--profile-binding-recovery-request-id`. Keep the returned Audit correlation.
+  To recover its receipt after a lost response, repeat the exact release command.
+
 - **Identity.** Use Local for first login and console recovery. Retain a usable
   local break-glass administrator. The login contract contains a TACACS+
   provider value. The current authentication service returns

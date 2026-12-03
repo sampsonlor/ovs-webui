@@ -65,6 +65,17 @@ export function label(locale: Locale, english: string, chinese: string): string 
   return locale === 'zh-CN' ? chinese : english;
 }
 
+const changeStateChinese = new Map<string, string>([
+  ['empty', '空'], ['dirty', '已修改'], ['staged', '已暂存'], ['consumed', '已提交'],
+  ['preparing', '正在准备'], ['awaiting-confirmation', '等待确认'],
+  ['confirmed', '已确认'], ['rollback-requested', '已请求回滚'], ['rolling-back', '正在回滚'],
+  ['rolled-back', '已回滚'], ['rollback-conflict', '回滚冲突'], ['recovery-required', '需要恢复'],
+]);
+
+export function changeStateLabel(locale: Locale, value: string): string {
+  return locale === 'zh-CN' ? changeStateChinese.get(value) ?? value : value;
+}
+
 export function formatTime(locale: Locale, value: string | null | undefined): string | null {
   if (!value) return null;
   const date = new Date(value);

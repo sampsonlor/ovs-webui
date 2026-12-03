@@ -97,3 +97,29 @@ await test('unrelated Candidate response and receipt cannot clear a Profile stag
   assert.equal(api.pending(), null);
   assert.equal(writes, 1);
 });
+
+await test('bound reapply acknowledges only Candidate provenance matching the pinned historical recipe', async () => {
+  const pinned = { ...review, binding_revision: generation };
+  const origin = { binding_revision: generation, profile_id: profile.id, profile_revision: profile.revision,
+    target_revision: target.target_revision };
+  const staged = { ...candidate, intents: [{ ...candidate.intents[0], access_vlan_profile_origin: origin }] };
+  assert.equal(matchesStagedPortProfile(candidate, pinned), false);
+  assert.equal(matchesStagedPortProfile({ ...staged, intents: [{ ...staged.intents[0],
+    access_vlan_profile_origin: { ...origin, profile_revision: owner } }] }, pinned), false);
+  let writes = 0;
+  const api = fixture(async (url, request) => {
+    if (url === '/api/v1/session') return Response.json(api.session);
+    assert.equal(url, '/api/v1' + portProfileDraftPath(port));
+    assert.equal(request.method, 'PATCH');
+    const body = JSON.parse(String(request.body));
+    assert.deepEqual({ binding_revision: body.binding_revision, profile_id: body.profile_id,
+      profile_revision: body.profile_revision, target_revision: body.target_revision }, origin);
+    assert.equal(new Headers(request.headers).get('If-Match'), '"' + review.candidate_revision + '"');
+    writes++;
+    return Response.json(staged);
+  });
+  api.session.effective_capabilities.push('requests.read');
+  assert.deepEqual(await api.stagePortProfile(pinned, () => true), staged);
+  assert.equal(api.pending(), null);
+  assert.equal(writes, 1);
+});

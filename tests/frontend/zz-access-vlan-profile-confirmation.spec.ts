@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import type { AccessVLANProfileApplication, Accepted, Port, PortsPage } from '../../clients/typescript/public-v1.generated';
+import type { AccessVLANProfileApplication, AccessVLANProfileBinding, AccessVLANProfileBindingStatus, Accepted, Port, PortsPage, RequestReceipt } from '../../clients/typescript/public-v1.generated';
 
 type NativeFixture = {
   origin: string;
@@ -65,6 +65,7 @@ async function signIn(page: Page, fixture: NativeFixture, username: string) {
 }
 
 test('confirmed native access VLAN profile preserves the original recipe and detects a later tag change', async ({ page, browser }) => {
+  test.setTimeout(110_000);
   const fixture = readNativeFixture(process.env.OVS_FRONTEND_FIXTURE);
   const { origin, vlanMigrationSystem: target } = fixture;
   const originURL = new URL(origin);
@@ -165,6 +166,24 @@ test('confirmed native access VLAN profile preserves the original recipe and det
     await expect(panel.getByRole('status')).toHaveText('The live tag matched the tag recorded at confirmation.');
     expect(native('get', 'Port', target.port, 'tag')).toBe('120');
 
+    const bindingPath = portPath + '/access-vlan-profile-binding';
+    expect((await page.request.get(origin + '/api/v1' + bindingPath)).status()).toBe(404);
+    const bindingPanel = page.getByRole('region', { name: 'Access VLAN profile binding', exact: true });
+    await bindingPanel.getByRole('button', { name: 'Review binding from this confirmation', exact: true }).click();
+    await expect(bindingPanel.getByText(revision, { exact: true })).toBeVisible();
+    const attaching = page.waitForResponse(responseFor('POST', bindingPath));
+    await bindingPanel.getByRole('button', { name: 'Attach confirmed profile', exact: true }).click();
+    const attachment = await attaching;
+    expect(attachment.status()).toBe(201);
+    const bound = await attachment.json() as AccessVLANProfileBinding;
+    expect(bound).toMatchObject({
+      object: acceptedProof.proof.port, profile_id: profile, profile_revision: revision,
+      transaction_id: resource_ref.id, vlan_tag: 120, state: 'attached',
+    });
+    await expect(page).toHaveURL(origin + portPath);
+    expect(native('get', 'Port', target.port, 'tag')).toBe('120');
+
+    await page.goto(origin + '/changes' + transactionPath);
     native('set', 'Port', target.port, 'tag=121');
     await expect.poll(async () => {
       const reply = await page.request.get(endpoint);
@@ -176,6 +195,142 @@ test('confirmed native access VLAN profile preserves the original recipe and det
     }).toMatchObject({ state: 'drifted', observed_vlan_tag: 121 });
     await check.click();
     await expect(panel.getByRole('status')).toHaveText('The live tag differed from the tag recorded at confirmation.');
+
+    const bindingReviewPage = await page.context().newPage();
+    try {
+      await bindingReviewPage.goto(origin + portPath);
+      const bindingReview = bindingReviewPage.getByRole('region', { name: 'Access VLAN profile binding', exact: true });
+      await bindingReview.getByRole('button', { name: 'Check active binding', exact: true }).click();
+      await expect(bindingReview.getByText('The current VLAN tag differs from the binding.', { exact: true })).toBeVisible();
+      await expect(bindingReview.getByText('Drifted', { exact: true })).toBeVisible();
+      await expect(bindingReview.getByText('Outdated Revision', { exact: true })).toBeVisible();
+      const override = bindingReview.getByRole('region', { name: 'Profile override', exact: true });
+      const overridePath = portPath + '/access-vlan-profile-override';
+      await override.getByRole('button', { name: 'Review Accept Current', exact: true }).click();
+      const accepting = bindingReviewPage.waitForResponse(responseFor('PATCH', overridePath));
+      await override.getByRole('button', { name: 'Accept current VLAN tag', exact: true }).click();
+      const acceptedOverride = await accepting;
+      expect(acceptedOverride.status()).toBe(200);
+      const acceptedOverrideBody = await acceptedOverride.json();
+      const overrideHeaders = acceptedOverride.request().headers();
+      const overrideRequest = overrideHeaders['idempotency-key'];
+      const overrideEpoch = overrideHeaders['x-ovs-request-epoch'];
+      expect(overrideRequest).toMatch(/^[a-f0-9-]{36}$/u);
+      expect(overrideEpoch).toMatch(/^[a-f0-9-]{36}$/u);
+      const overrideReceiptPath = origin + '/api/v1/requests/' + overrideRequest + '?' +
+        new URLSearchParams({ domain: 'workspace', epoch: overrideEpoch });
+      const readOverrideReceipt = async (): Promise<RequestReceipt> => {
+        const reply = await bindingReviewPage.request.get(overrideReceiptPath);
+        try {
+          expect(reply.status()).toBe(200);
+          return await reply.json();
+        } finally {
+          await reply.dispose();
+        }
+      };
+      const initialOverrideReceipt = await readOverrideReceipt();
+      expect(initialOverrideReceipt).toMatchObject({
+        request_id: overrideRequest, state: 'completed', command_effect: 'linked-resource',
+        resource_ref: { kind: 'access-vlan-profile-override-event', id: acceptedOverrideBody.event_id },
+      });
+      await expect(bindingReview.getByText('In Sync', { exact: true })).toBeVisible();
+      await expect(bindingReview.getByText('Outdated Revision', { exact: true })).toBeVisible();
+      expect(acceptedOverrideBody).toMatchObject({ binding_revision: bound.revision, pinned_vlan_tag: 120, override_vlan_tag: 121 });
+      expect(native('get', 'Port', target.port, 'tag')).toBe('121');
+      await expect(bindingReview.getByRole('button', { name: 'Review reapply', exact: true })).toHaveCount(0);
+      await override.getByRole('button', { name: 'View last override event', exact: true }).click();
+      await expect(override.getByText('Current tag accepted', { exact: true })).toBeVisible();
+      await override.getByRole('button', { name: 'Review clearing override', exact: true }).click();
+      const clearing = bindingReviewPage.waitForResponse(responseFor('PATCH', overridePath));
+      await override.getByRole('button', { name: 'Clear profile override', exact: true }).click();
+      const cleared = await clearing;
+      expect(cleared.status()).toBe(200);
+      expect(cleared.request().headers()['if-match']).toBe('"' + acceptedOverrideBody.revision + '"');
+      expect(await cleared.json()).toMatchObject({ binding_revision: bound.revision, override_vlan_tag: null });
+      await expect(bindingReview.getByText('Drifted', { exact: true })).toBeVisible();
+      expect(native('get', 'Port', target.port, 'tag')).toBe('121');
+      const draftPath = portPath + '/access-vlan-profile-draft';
+      const reviewing = bindingReviewPage.waitForResponse(responseFor('GET', draftPath));
+      await bindingReview.getByRole('button', { name: 'Review reapply', exact: true }).click();
+      const reapplyReview = await reviewing;
+      expect(reapplyReview.status()).toBe(200);
+      expect(await reapplyReview.json()).toMatchObject({
+        binding_revision: bound.revision, profile: { id: profile, revision, vlan_tag: 120 }, target: { current_vlan_tag: 121 },
+      });
+      const staging = bindingReviewPage.waitForResponse(responseFor('PATCH', draftPath));
+      await bindingReview.getByRole('button', { name: 'Stage pinned profile', exact: true }).click();
+      const staged = await staging;
+      expect(staged.status()).toBe(200);
+      expect(await staged.json()).toMatchObject({
+        intents: [{ operation: 'port.vlan.set', object: bound.object, before: { tag: 121 }, value: { tag: 120 },
+          access_vlan_profile_origin: { profile_id: profile, profile_revision: revision, binding_revision: bound.revision } }],
+      });
+      expect(native('get', 'Port', target.port, 'tag')).toBe('121');
+      await expect(bindingReviewPage.getByRole('heading', { name: 'Candidate Workspace', exact: true })).toBeVisible();
+      await bindingReviewPage.getByRole('button', { name: 'Validate Candidate', exact: true }).click();
+      await expect(bindingReviewPage.getByText('Usable for this revision', { exact: true })).toBeVisible();
+      const stepUp = bindingReviewPage.getByLabel('Verify your password', { exact: true });
+      if (await stepUp.isVisible()) {
+        await stepUp.fill(fixture.accounts[user]);
+        await bindingReviewPage.getByRole('button', { name: 'Verify identity', exact: true }).click();
+        await expect(bindingReviewPage.getByText('Identity verified.', { exact: false })).toBeVisible();
+      }
+      await bindingReviewPage.getByLabel('Change reason', { exact: true }).fill('Synthetic pinned profile reapply');
+      await bindingReviewPage.getByRole('checkbox', { name: /^I reviewed this Diff/ }).check();
+      const reapplying = bindingReviewPage.waitForResponse(responseFor('POST', '/transactions'));
+      await bindingReviewPage.getByRole('button', { name: 'Start Safe Apply', exact: true }).click();
+      const reapplied = await reapplying;
+      expect(reapplied.status()).toBe(202);
+      const reapplyResource = (await reapplied.json() as Accepted).resource_ref;
+      expect(reapplyResource.kind).toBe('transaction');
+      await expect(bindingReviewPage.getByTestId('safe-state')).toHaveText('awaiting-confirmation');
+      for (let retry = 0; retry < 4; retry++) {
+        const confirming = bindingReviewPage.waitForResponse(responseFor('POST', '/transactions/' + reapplyResource.id + '/decisions'));
+        await bindingReviewPage.getByRole('button', { name: 'Confirm configuration', exact: true }).click();
+        const reply = await confirming;
+        if (reply.status() === 202) break;
+        expect(reply.status()).toBe(409);
+        expect(await reply.json()).toMatchObject({ code: 'TRANSACTION_VERSION_CHANGED', command_effect: 'not-started' });
+        await bindingReviewPage.getByRole('button', { name: 'Refresh evidence', exact: true }).click();
+      }
+      await expect(bindingReviewPage.getByTestId('safe-state')).toHaveText('confirmed');
+      expect(native('get', 'Port', target.port, 'tag')).toBe('120');
+      const profileStatusPath = origin + '/api/v1' + bindingPath + '-status';
+      expect(await (await bindingReviewPage.request.get(profileStatusPath)).json()).toMatchObject({
+        binding: { revision: bound.revision, profile_revision: revision, transaction_id: resource_ref.id },
+        native_comparison: { state: 'in-sync', observed_vlan_tag: 120 },
+      });
+      // Restore drift and wait for the Manager observation before reviewing detachment.
+      native('set', 'Port', target.port, 'tag=121');
+      await expect.poll(async () => {
+        const reply = await bindingReviewPage.request.get(profileStatusPath);
+        try {
+          return reply.status() === 200 ? (await reply.json() as AccessVLANProfileBindingStatus).native_comparison : null;
+        } finally {
+          await reply.dispose();
+        }
+      }).toMatchObject({ state: 'drifted', observed_vlan_tag: 121 });
+      await bindingReviewPage.goto(origin + portPath);
+      await bindingReview.getByRole('button', { name: 'Check active binding', exact: true }).click();
+      await expect(bindingReview.getByText('The current VLAN tag differs from the binding.', { exact: true })).toBeVisible();
+      await bindingReview.getByRole('button', { name: 'Review detachment', exact: true }).click();
+      const detaching = bindingReviewPage.waitForResponse(responseFor('PATCH', bindingPath));
+      await bindingReview.getByRole('button', { name: 'Detach profile', exact: true }).click();
+      const detachment = await detaching;
+      expect(detachment.status()).toBe(200);
+      expect(detachment.request().headers()['if-match']).toBe('"' + bound.revision + '"');
+      await expect(bindingReview.getByRole('status')).toHaveText('The profile was detached.');
+      expect(native('get', 'Port', target.port, 'tag')).toBe('121');
+      expect((await bindingReviewPage.request.get(origin + '/api/v1' + bindingPath)).status()).toBe(404);
+      expect(await readOverrideReceipt()).toMatchObject({
+        request_id: overrideRequest, request_epoch: overrideEpoch, state: 'completed',
+        correlation_id: initialOverrideReceipt.correlation_id, command_effect: 'historical-resource',
+        resource_ref: null,
+      });
+      expect((await bindingReviewPage.request.get(endpoint)).status()).toBe(200);
+    } finally {
+      await bindingReviewPage.close();
+    }
 
     const listParams = new URLSearchParams({ confirmed_profile_id: profile, confirmed_profile_revision: revision, limit: '1' });
     const matching = page.waitForResponse(reply => {

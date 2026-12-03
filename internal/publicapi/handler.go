@@ -238,6 +238,9 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case "readAccessVLANProfileRevision":
 			// A revision ID is scoped to its owning Profile and resolved by the Web metadata reader.
 			refs = append(refs, apitypes.Ref{Kind: op.ResourceKind, ID: path["profile_id"]})
+		case "readAccessVLANProfileOverrideEvent":
+			// The Web store scopes the event ID to the current owner and Port binding.
+			refs = append(refs, apitypes.Ref{Kind: "port", ID: path["port_id"]})
 		case "readRequestReceipt", "readNeighbor", "readLldpNeighbor", "readFdbEntry", "readEndpoint", "readOpenFlowSnapshot", "readController":
 			// These domains resolve their own resource identities. A retained
 			// OpenFlow snapshot also rechecks its original grant and live Bridge.

@@ -224,6 +224,12 @@ func (a *Authentication) Read(ctx context.Context, s publicapi.Subject, q public
 		}
 		out, err := a.workspace.readAccessVLANProfileDraft(ctx, s, q)
 		return out, authError(err)
+	case "readAccessVLANProfileOverride", "readAccessVLANProfileOverrideEvent":
+		if a.workspace == nil {
+			return publicapi.Response{}, apitypes.Fail(503, "WORKSPACE_UNAVAILABLE")
+		}
+		out, err := a.workspace.readProfileOverride(ctx, s, q)
+		return out, authError(err)
 	case "listAccessVLANProfiles", "readAccessVLANProfile", "readAccessVLANProfileRevision":
 		if a.workspace == nil {
 			return publicapi.Response{}, apitypes.Fail(503, "WORKSPACE_UNAVAILABLE")
@@ -299,6 +305,21 @@ func (a *Authentication) Read(ctx context.Context, s publicapi.Subject, q public
 }
 func (a *Authentication) Execute(ctx context.Context, s publicapi.Subject, q publicapi.Query, c requests.Command) (apitypes.Result, error) {
 	switch q.Operation.ID {
+	case profileOverrideOperation:
+		if a.workspace == nil {
+			return apitypes.Result{}, apitypes.Fail(503, "WORKSPACE_UNAVAILABLE")
+		}
+		out, err := a.workspace.changeProfileOverride(ctx, s, q.Path["port_id"], c)
+		err = authError(err)
+		var problem *apitypes.Problem
+		if errors.As(err, &problem) {
+			switch problem.Code {
+			case "PROFILE_OVERRIDE_BINDING_CHANGED", "PROFILE_OVERRIDE_TARGET_CHANGED", "PROFILE_OVERRIDE_REVISION_CHANGED", "PROFILE_OVERRIDE_REAPPLY_IN_PROGRESS",
+				"PROFILE_OVERRIDE_ALREADY_ACCEPTED", "PROFILE_OVERRIDE_ALREADY_CLEARED", "PROFILE_OVERRIDE_CAPACITY_REACHED":
+				problem.CommandEffect = "not-started"
+			}
+		}
+		return out, err
 	case "createAccessVLANProfile", "reviseAccessVLANProfile":
 		if a.workspace == nil {
 			return apitypes.Result{}, apitypes.Fail(503, "WORKSPACE_UNAVAILABLE")
@@ -331,7 +352,8 @@ func (a *Authentication) Execute(ctx context.Context, s publicapi.Subject, q pub
 		if q.Operation.ID == "stageAccessVLANProfileDraft" && errors.As(err, &problem) {
 			switch problem.Code {
 			case "PROFILE_REVISION_CHANGED", "PROFILE_CANDIDATE_NOT_EMPTY", "PROFILE_TARGET_CHANGED", "PROFILE_ALREADY_MATCHES",
-				"INVALID_ACCESS_VLAN_PROFILE", "ETAG_MISMATCH", "CANDIDATE_RESERVED", "NOT_FOUND", "CAPABILITY_DENIED":
+				"INVALID_ACCESS_VLAN_PROFILE", "ETAG_MISMATCH", "CANDIDATE_RESERVED", "NOT_FOUND", "CAPABILITY_DENIED",
+				"PROFILE_REAPPLY_BINDING_CHANGED", "PROFILE_REAPPLY_RESTAGE_REQUIRED", "PROFILE_OVERRIDE_CLEAR_REQUIRED":
 				problem.CommandEffect = "not-started"
 			}
 		}
@@ -339,7 +361,7 @@ func (a *Authentication) Execute(ctx context.Context, s publicapi.Subject, q pub
 			switch problem.Code {
 			case "INVALID_VLAN_MEMBERSHIP", "VLAN_MEMBERSHIP_CANDIDATE_NOT_EMPTY", "VLAN_MEMBERSHIP_TARGET_CHANGED", "VLAN_MEMBERSHIP_TARGET_INELIGIBLE":
 				problem.CommandEffect = "not-started"
-			case "ETAG_MISMATCH", "CONFLICT_SNAPSHOT_CHANGED", "RESOLUTION_REQUIRED", "INVALID_RESOLUTION", "INVALID_INTENT", "UNSUPPORTED_CONFIGURATION", "INTENT_BINDING_MISMATCH", "DUPLICATE_FIELD_INTENT", "OBJECT_BINDING_CHANGED", "NATIVE_CONFIGURATION_UNKNOWN", "CANDIDATE_RESERVED", "CANDIDATE_CONSUMED", "CONFIG_MIGRATION_RESTAGE_REQUIRED":
+			case "ETAG_MISMATCH", "CONFLICT_SNAPSHOT_CHANGED", "RESOLUTION_REQUIRED", "INVALID_RESOLUTION", "INVALID_INTENT", "UNSUPPORTED_CONFIGURATION", "INTENT_BINDING_MISMATCH", "DUPLICATE_FIELD_INTENT", "OBJECT_BINDING_CHANGED", "NATIVE_CONFIGURATION_UNKNOWN", "CANDIDATE_RESERVED", "CANDIDATE_CONSUMED", "CONFIG_MIGRATION_RESTAGE_REQUIRED", "PROFILE_REAPPLY_RESTAGE_REQUIRED":
 				problem.CommandEffect = "not-started"
 			}
 		}
@@ -392,6 +414,14 @@ func (a *Authentication) Execute(ctx context.Context, s publicapi.Subject, q pub
 		case "decideTransaction":
 			// These monotonic guards run after the Manager's receipt lookup.
 			if problem.Status == 409 && (problem.Code == "TRANSACTION_VERSION_CHANGED" || problem.Code == "TRANSACTION_SETTLED") {
+				problem.CommandEffect = "not-started"
+			}
+		case "attachAccessVLANProfileBinding", "detachAccessVLANProfileBinding":
+			// These binding guards run after exact Manager receipt replay.
+			// Storage, transport and current authorization failures stay unknown.
+			switch problem.Code {
+			case "PROFILE_BINDING_NOT_FOUND", "PROFILE_BINDING_EXISTS", "PROFILE_BINDING_TARGET_UNAVAILABLE",
+				"PROFILE_BINDING_TARGET_CHANGED", "PROFILE_BINDING_REVIEW_CHANGED", "PROFILE_BINDING_REVISION_CHANGED", "FIELD_PROTECTED":
 				problem.CommandEffect = "not-started"
 			}
 		case "createUser", "changeUser", "changePassword", "createRole", "changeRole":

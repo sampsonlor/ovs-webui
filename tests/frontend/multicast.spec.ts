@@ -258,6 +258,19 @@ test('native multicast uses shared confirmation, exact map compensation and expl
   page,
 }) => {
   await login(page, 'browser-multicast');
+  const preferences = await page.context().newPage();
+  try {
+    await preferences.goto(fixture.origin + '/admin/settings');
+    await preferences.locator('#settings-language').selectOption('zh-CN');
+    const editor = page.getByRole('form', { name: '准备组播变更', exact: true });
+    await expect(editor.getByLabel('条目老化时间（秒）', { exact: true })).toBeVisible();
+    await expect(editor.getByRole('button', { name: '暂存组播变更', exact: true })).toBeEnabled();
+    await expect(editor.locator('#mcast-enabled option[value="enabled"]')).toHaveText('启用');
+    await preferences.locator('#settings-language').selectOption('en-US');
+    await expect(page.getByRole('form', { name: 'Prepare multicast change', exact: true })).toBeVisible();
+  } finally {
+    await preferences.close();
+  }
   await screen(page, 'editor');
   await apply(page, 'enabled');
   await decision(page, 'Confirm configuration', 'confirmed');

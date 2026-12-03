@@ -85,14 +85,14 @@
     </section>
     {#if !desktop}<p>{t('Review mode. Use a desktop to prepare a change.', '当前为查阅模式。请使用桌面端准备变更。')}</p>
     {:else if item.multicast_execution?.available}
-      <form onsubmit={stage} aria-label="Prepare multicast change"><fieldset disabled={unavailable}><legend>Native snooping configuration</legend>
-        {#if conflict}<p>Review or remove the existing Candidate intent before preparing this change.</p>{/if}
-        <label for="mcast-enabled">Desired snooping</label><select id="mcast-enabled" bind:value={enabled}><option value="disabled">Disabled</option><option value="enabled">Enabled</option></select>
-        <label for="mcast-aging">Entry aging time (seconds)</label><input id="mcast-aging" type="number" min="15" max="3600" step="1" placeholder="Native default (unset)" bind:value={values[keys[0]]}/>
-        <label for="mcast-size">Group table capacity</label><input id="mcast-size" type="number" min="10" max="1000000" step="1" placeholder="Native default (unset)" bind:value={values[keys[1]]}/>
-        <label for="mcast-flood">Restrict unregistered multicast to router ports</label><select id="mcast-flood" bind:value={values[keys[2]]}><option value="">Native default (unset)</option><option value="true">Yes</option><option value="false">No · flood to all eligible Ports</option></select>
-        <p>Leaving a numeric field empty removes that native setting. Review listener and router connectivity in shared Diff / Validation before Safe Apply.</p>
-        <button class="primary">Stage multicast change</button>
+      <form onsubmit={stage} aria-label={t('Prepare multicast change', '准备组播变更')}><fieldset disabled={unavailable}><legend>{t('Native snooping configuration', '原生侦听配置')}</legend>
+        {#if conflict}<p>{t('Review or remove the existing Candidate intent before preparing this change.', '请先审阅或移除候选配置中的现有变更，再准备这项变更。')}</p>{/if}
+        <label for="mcast-enabled">{t('Desired snooping', '目标侦听状态')}</label><select id="mcast-enabled" bind:value={enabled}><option value="disabled">{t('Disabled', '禁用')}</option><option value="enabled">{t('Enabled', '启用')}</option></select>
+        <label for="mcast-aging">{t('Entry aging time (seconds)', '条目老化时间（秒）')}</label><input id="mcast-aging" type="number" min="15" max="3600" step="1" placeholder={t('Native default (unset)', '原生默认值（未设置）')} bind:value={values[keys[0]]}/>
+        <label for="mcast-size">{t('Group table capacity', '组表容量')}</label><input id="mcast-size" type="number" min="10" max="1000000" step="1" placeholder={t('Native default (unset)', '原生默认值（未设置）')} bind:value={values[keys[1]]}/>
+        <label for="mcast-flood">{t('Restrict unregistered multicast to router ports', '将未注册组播限制在路由器端口')}</label><select id="mcast-flood" bind:value={values[keys[2]]}><option value="">{t('Native default (unset)', '原生默认值（未设置）')}</option><option value="true">{t('Yes', '是')}</option><option value="false">{t('No · flood to all eligible Ports', '否 · 泛洪到符合条件的所有端口')}</option></select>
+        <p>{t('Leaving a numeric field empty removes that native setting. Review listener and router connectivity in shared Diff / Validation before Safe Apply.', '数值留空会移除相应的原生配置。执行安全应用前，在共享差异和校验中审阅监听器及路由器连通性。')}</p>
+        <button class="primary">{t('Stage multicast change', '暂存组播变更')}</button>
       </fieldset></form>
     {:else}<p role="status">{t('Configuration unavailable:', '配置变更不可用')} {multicastMessage(item.multicast_execution?.reason, locale)}</p>{#if expert&&item.multicast_execution?.reason}<code>{item.multicast_execution.reason}</code>{/if}{/if}
     {#if expert}<dl><dt>{t('Ownership', '归属')}</dt><dd>{item.multicast_execution?.authority ?? t('Unknown', '未知')}</dd><dt>{t('Native field', '原生字段')}</dt><dd>{t('Bridge.mcast_snooping_enable and three basic other_config keys', 'Bridge.mcast_snooping_enable 和三个基本 other_config 键')}</dd><dt>{t('Management ID', '管理 ID')}</dt><dd class="mono">{item.management_id}</dd></dl>{/if}

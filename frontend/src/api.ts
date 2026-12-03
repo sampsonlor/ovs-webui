@@ -1,6 +1,8 @@
 import type {
   Accepted,
   AccessVLANProfile,
+  AccessVLANProfileBinding,
+  AccessVLANProfileOverride,
   Candidate,
   Problem,
   RequestReceipt,
@@ -34,6 +36,14 @@ import {
   canDraftPortProfile, checkedProfilePortDraftReview, isPortProfileDraftPath,
   matchesStagedPortProfile, portProfileDraftPath, type ProfilePortDraftReview,
 } from './profile-port-draft.ts';
+import {
+  canChangeProfileBinding, checkedProfileBinding, completedProfileBindingReceipt, profileBindingAuthority,
+  profileBindingPath, profileBindingPortID, profileBindingResult, sameProfilePort, type ProfileBindingReview,
+} from './profile-binding.ts';
+import {
+  checkedProfileOverrideResult, completedProfileOverrideReceipt, profileOverridePath, profileOverridePortID,
+  validProfileOverrideReview, type ProfileOverrideReview,
+} from './profile-override.ts';
 import { vlanImportPath } from './vlan-transfer.ts';
 import { canReviewVLANMembership, type VLANMembershipReview } from './vlan-membership.ts';
 import {
@@ -104,6 +114,7 @@ export type Pending = RecoveryIdentity & {
   path: string;
   target_port_id?: string;
   expected_candidate_id?: string;
+  profile_binding_action?: ProfileBindingReview['action'];
 };
 export type StoragePort = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 type CandidateReview = { id: string; stillCurrent: () => boolean };
@@ -148,6 +159,9 @@ export class API {
       (userPortLabelID(p.path) !== null && p.request_domain !== 'workspace') ||
       ((isUserCommand(p.path) || isTLSCommand(p.path)) && p.request_domain !== 'management') ||
       ((roleCommandPath(p.path) || jobCancellationID(p.path)) && p.request_domain !== 'management') ||
+      (profileBindingPortID(p.path) !== null && (p.request_domain !== 'management' ||
+        (p.profile_binding_action !== 'attach' && p.profile_binding_action !== 'detach'))) ||
+      (profileOverridePortID(p.path) !== null && p.request_domain !== 'workspace') ||
       (p.path === checkpointRestorePath &&
         (p.request_domain !== 'workspace' || !isManagementID(p.expected_candidate_id))) ||
       (p.path === interfaceCounterPath &&
@@ -201,6 +215,8 @@ export class API {
     return this.withRequestLock(() => {
       if (userPortLabelID(path)) throw new Error('PORT_LABEL_REVIEW_CHANGED');
       if (isAccessVLANProfileCommand(path) || isPortProfileDraftPath(path)) throw new Error('PROFILE_REVIEW_CHANGED');
+      if (profileBindingPortID(path)) throw new Error('PROFILE_BINDING_REVIEW_CHANGED');
+      if (profileOverridePortID(path)) throw new Error('PROFILE_OVERRIDE_REVIEW_CHANGED');
       if (roleCommandPath(path)) throw new Error('ROLE_REVIEW_CHANGED');
       if (isUserCommand(path)) throw new Error('USER_REVIEW_CHANGED');
       if (isTLSCommand(path)) throw new Error('TLS_REVIEW_CHANGED');
@@ -242,17 +258,68 @@ export class API {
     });
   }
   stagePortProfile(review: ProfilePortDraftReview, stillCurrent: () => boolean): Promise<Candidate> {
-    return this.withRequestLock(() => {
+    const authority = profileBindingAuthority(this.session);
+    return this.withRequestLock(async () => {
       const port = review.target.object.management_id;
       const path = portProfileDraftPath(port);
       const verified = checkedProfilePortDraftReview(review, port);
       if (!path || !verified || !stillCurrent() || !canDraftPortProfile(this.session))
         throw new Error('PROFILE_REVIEW_CHANGED');
+      if (verified.binding_revision) {
+        if (!authority || !canChangeProfileBinding(this.session) || this.pending()) throw new Error('PROFILE_REVIEW_CHANGED');
+        const session = await this.read<Session>('/session');
+        if (!stillCurrent() || profileBindingAuthority(session) !== authority || profileBindingAuthority(this.session) !== authority)
+          throw new Error('PROFILE_BINDING_AUTHORITY_CHANGED');
+      }
       return this.dispatch<Candidate>(path, 'PATCH', 'workspace', {
         profile_id: verified.profile.id,
         profile_revision: verified.profile.revision,
         target_revision: verified.target.target_revision,
+        ...(verified.binding_revision ? { binding_revision: verified.binding_revision } : {}),
       }, verified.candidate_revision, verified.candidate_id, undefined, { review: verified });
+    });
+  }
+  changeProfileBinding(review: ProfileBindingReview, stillCurrent: () => boolean): Promise<AccessVLANProfileBinding> {
+    const authority = profileBindingAuthority(this.session);
+    const current = () => !!authority && stillCurrent() && canChangeProfileBinding(this.session) &&
+      profileBindingAuthority(this.session) === authority;
+    return this.withRequestLock(async () => {
+      const port = review.action === 'attach' ? review.proof.port : review.binding.object;
+      const path = profileBindingPath(port.management_id);
+      if (!current() || !path || (review.action === 'attach'
+        ? !sameProfilePort(review.target.object, port) || review.target.current_vlan_tag !== review.proof.applied_vlan_tag
+        : !checkedProfileBinding(review.binding, port))) throw new Error('PROFILE_BINDING_REVIEW_CHANGED');
+      if (this.pending()) throw new Error('REQUEST_RECOVERY_REQUIRED');
+      const session = await this.read<Session>('/session');
+      if (!current() || profileBindingAuthority(session) !== authority) throw new Error('PROFILE_BINDING_AUTHORITY_CHANGED');
+      const binding = { binding: review, stillCurrent: current };
+      if (review.action === 'detach') return this.dispatch<AccessVLANProfileBinding>(
+        path, 'PATCH', 'management', {}, review.binding.revision, undefined, undefined, binding,
+      );
+      return this.dispatch<AccessVLANProfileBinding>(path, 'POST', 'management', {
+        object: review.proof.port,
+        profile_id: review.proof.origin.profile_id,
+        profile_revision: review.proof.origin.profile_revision,
+        transaction_id: review.proof.transaction_id,
+        target_revision: review.target.target_revision,
+      }, undefined, undefined, undefined, binding);
+    });
+  }
+  changeProfileOverride(review: ProfileOverrideReview, stillCurrent: () => boolean): Promise<AccessVLANProfileOverride> {
+    const authority = profileBindingAuthority(this.session);
+    const current = () => !!authority && stillCurrent() && canChangeProfileBinding(this.session) &&
+      profileBindingAuthority(this.session) === authority;
+    return this.withRequestLock(async () => {
+      const path = profileOverridePath(review.binding.object.management_id);
+      if (!current() || !path || !validProfileOverrideReview(review)) throw new Error('PROFILE_OVERRIDE_REVIEW_CHANGED');
+      if (this.pending()) throw new Error('REQUEST_RECOVERY_REQUIRED');
+      const session = await this.read<Session>('/session');
+      if (!current() || profileBindingAuthority(session) !== authority) throw new Error('PROFILE_BINDING_AUTHORITY_CHANGED');
+      const target = review.action === 'accept-current' ? review.view.target : null;
+      return this.dispatch<AccessVLANProfileOverride>(path, 'PATCH', 'workspace', {
+        object: review.binding.object, binding_revision: review.binding.revision, action: review.action,
+        target_revision: target?.target_revision ?? null, observed_vlan_tag: target?.current_vlan_tag ?? null,
+      }, review.view.revision, undefined, undefined, { override: review, stillCurrent: current });
     });
   }
   private async withRequestLock<T>(run: () => Promise<T>): Promise<T> {
@@ -411,7 +478,9 @@ export class API {
     revision?: string,
     expectedCandidateID?: string,
     tokenReview?: TokenReview,
-    profile?: { version: number } | { review: ProfilePortDraftReview },
+    profile?: { version: number } | { review: ProfilePortDraftReview } |
+      { binding: ProfileBindingReview; stillCurrent: () => boolean } |
+      { override: ProfileOverrideReview; stillCurrent: () => boolean },
   ): Promise<T> {
     const session = this.session;
     if (!session) throw new Error('SESSION_REQUIRED');
@@ -431,6 +500,7 @@ export class API {
       request_epoch: session.request_epochs[domain],
       ...(counterTarget ? { target_port_id: counterTarget } : {}),
       ...(expectedCandidateID ? { expected_candidate_id: expectedCandidateID } : {}),
+      ...(profile && 'binding' in profile ? { profile_binding_action: profile.binding.action } : {}),
     };
     const key = this.key(session.principal_id);
     // A storage failure must stop dispatch, not turn a lost reply into a new POST.
@@ -454,6 +524,27 @@ export class API {
         this.forget(pending);
       throw error;
     });
+    if (profile && 'binding' in profile) {
+      const checked = profileBindingResult(result, profile.binding);
+      if (!checked || !profile.stillCurrent()) throw new Error('PROFILE_BINDING_RECEIPT_REQUIRED');
+      const receipt = await this.read<RequestReceipt>(receiptURL(pending).replace('/api/v1', ''));
+      if (!receiptMatches(receipt, pending) ||
+        !completedProfileBindingReceipt(receipt, profile.binding.action, checked.revision))
+        throw new Error('RECEIPT_RESOURCE_MISMATCH');
+      if (!profile.stillCurrent()) throw new Error('PROFILE_BINDING_RECEIPT_REQUIRED');
+      this.forget(pending);
+      return result;
+    }
+    if (profile && 'override' in profile) {
+      const checked = checkedProfileOverrideResult(result, profile.override);
+      if (!checked?.event_id || !profile.stillCurrent()) throw new Error('PROFILE_OVERRIDE_RECEIPT_REQUIRED');
+      const receipt = await this.read<RequestReceipt>(receiptURL(pending).replace('/api/v1', ''));
+      if (!receiptMatches(receipt, pending) || !completedProfileOverrideReceipt(receipt, checked.event_id))
+        throw new Error('RECEIPT_RESOURCE_MISMATCH');
+      if (!profile.stillCurrent()) throw new Error('PROFILE_OVERRIDE_RECEIPT_REQUIRED');
+      this.forget(pending);
+      return result;
+    }
     if (tokenReview) {
       // A replay returns only the original receipt. The first response includes
       // a secret but omits request identity, so correlate it against that receipt.
@@ -531,8 +622,8 @@ export class API {
     this.forget(pending);
     return result;
   }
-  async recover(): Promise<RequestReceipt> {
-    return this.withRequestLock(() => this.recoverOriginal());
+  async recover(stillCurrent: () => boolean = () => true): Promise<RequestReceipt> {
+    return this.withRequestLock(() => this.recoverOriginal(stillCurrent));
   }
   recoverTLSCandidate(reviewed: Pending, stillCurrent: () => boolean): Promise<RequestReceipt> {
     return this.withRequestLock(() => {
@@ -564,14 +655,32 @@ export class API {
       return this.recoverOriginal();
     });
   }
-  private async recoverOriginal(): Promise<RequestReceipt> {
+  private async recoverOriginal(stillCurrent: () => boolean = () => true): Promise<RequestReceipt> {
     const pending = this.pending();
     if (!pending) throw new Error('NO_PENDING_REQUEST');
+    const bindingAction = profileBindingPortID(pending.path) ? pending.profile_binding_action : undefined;
+    const override = profileOverridePortID(pending.path) !== null;
+    const authority = bindingAction || override ? profileBindingAuthority(this.session) : '';
+    const current = () => stillCurrent() && !!authority && profileBindingAuthority(this.session) === authority &&
+      (override ? has(this.session, 'requests.read') : canChangeProfileBinding(this.session));
+    if ((bindingAction || override) && !current()) throw new Error('PROFILE_BINDING_AUTHORITY_CHANGED');
     const receipt = await this.read<RequestReceipt>(
       receiptURL(pending).replace('/api/v1', ''),
     );
     if (!receiptMatches(receipt, pending))
       throw new Error('RECEIPT_IDENTITY_MISMATCH');
+    if (bindingAction) {
+      if (!current()) throw new Error('PROFILE_BINDING_AUTHORITY_CHANGED');
+      if (!completedProfileBindingReceipt(receipt, bindingAction)) throw new Error('RECEIPT_RESOURCE_MISMATCH');
+      this.forget(pending);
+      return receipt;
+    }
+    if (override) {
+      if (!current()) throw new Error('PROFILE_BINDING_AUTHORITY_CHANGED');
+      if (!completedProfileOverrideReceipt(receipt)) throw new Error('RECEIPT_RESOURCE_MISMATCH');
+      this.forget(pending);
+      return receipt;
+    }
     if (userPortLabelID(pending.path) && receipt.command_effect === 'historical-resource') {
       if (receipt.state !== 'completed' || receipt.resource_ref !== null || receipt.job_ref !== null ||
           !isManagementID(receipt.correlation_id)) throw new Error('RECEIPT_RESOURCE_MISMATCH');

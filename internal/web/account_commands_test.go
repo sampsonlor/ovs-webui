@@ -34,6 +34,10 @@ func TestAccountCommandEffectRequiresADefinitiveManagerRefusal(t *testing.T) {
 		{"changeUser", "AUTH_UNAVAILABLE", "unknown", 503},
 		{"changePassword", "IDEMPOTENCY_MISMATCH", "unknown", 409},
 		{"revokeToken", "PRECONDITION_FAILED", "unknown", 412},
+		{"attachAccessVLANProfileBinding", "PROFILE_BINDING_TARGET_CHANGED", "not-started", 409},
+		{"attachAccessVLANProfileBinding", "IDEMPOTENCY_MISMATCH", "unknown", 409},
+		{"detachAccessVLANProfileBinding", "PROFILE_BINDING_REVISION_CHANGED", "not-started", 412},
+		{"detachAccessVLANProfileBinding", "CAPABILITY_DENIED", "unknown", 403},
 	} {
 		t.Run(tc.operation+"/"+tc.code, func(t *testing.T) {
 			manager := accountCommandManager{refusal: &ipc.RemoteError{Status: tc.status, Code: tc.code}}

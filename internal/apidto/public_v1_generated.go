@@ -2075,17 +2075,20 @@ type AccessVLANProfileDraftReview struct {
 	Target            AccessVLANProfileTarget `json:"target"`
 	CandidateId       Id                      `json:"candidate_id"`
 	CandidateRevision Id                      `json:"candidate_revision"`
+	BindingRevision   Id                      `json:"binding_revision,omitempty"`
 }
 type AccessVLANProfileDraftCommand struct {
 	RequestId       RequestId `json:"request_id"`
 	ProfileId       Id        `json:"profile_id"`
 	ProfileRevision Id        `json:"profile_revision"`
 	TargetRevision  string    `json:"target_revision"`
+	BindingRevision Id        `json:"binding_revision,omitempty"`
 }
 type AccessVLANProfileOrigin struct {
 	ProfileId       Id     `json:"profile_id"`
 	ProfileRevision Id     `json:"profile_revision"`
 	TargetRevision  string `json:"target_revision"`
+	BindingRevision Id     `json:"binding_revision,omitempty"`
 }
 type AccessVLANProfileApplication struct {
 	Proof      map[string]json.RawMessage `json:"proof"`
@@ -3434,6 +3437,62 @@ func (v SpanningTreeObservationPage) MarshalJSON() ([]byte, error) {
 	return encodeOpen(plain(v), v.ExtraFields)
 }
 
+type AccessVLANProfileBinding struct {
+	State           string        `json:"state"`
+	Object          ObjectBinding `json:"object"`
+	Revision        Id            `json:"revision"`
+	ProfileId       Id            `json:"profile_id"`
+	ProfileRevision Id            `json:"profile_revision"`
+	ManagedField    string        `json:"managed_field"`
+	VlanTag         int64         `json:"vlan_tag"`
+	TransactionId   Id            `json:"transaction_id"`
+	BoundAt         DateTime      `json:"bound_at"`
+}
+type AccessVLANProfileBindingStatus struct {
+	Binding          AccessVLANProfileBinding   `json:"binding"`
+	NativeComparison map[string]json.RawMessage `json:"native_comparison"`
+}
+type AttachAccessVLANProfileBindingCommand struct {
+	RequestId       RequestId     `json:"request_id"`
+	Object          ObjectBinding `json:"object"`
+	ProfileId       Id            `json:"profile_id"`
+	ProfileRevision Id            `json:"profile_revision"`
+	TransactionId   Id            `json:"transaction_id"`
+	TargetRevision  string        `json:"target_revision"`
+}
+type DetachAccessVLANProfileBindingCommand struct {
+	RequestId RequestId `json:"request_id"`
+}
+type AccessVLANProfileOverride struct {
+	Object          ObjectBinding   `json:"object"`
+	BindingRevision Id              `json:"binding_revision"`
+	Revision        Id              `json:"revision"`
+	PinnedVlanTag   int64           `json:"pinned_vlan_tag"`
+	OverrideVlanTag json.RawMessage `json:"override_vlan_tag"`
+	EventId         json.RawMessage `json:"event_id"`
+	Target          json.RawMessage `json:"target"`
+}
+type AccessVLANProfileOverrideCommand struct {
+	RequestId       RequestId       `json:"request_id"`
+	Object          ObjectBinding   `json:"object"`
+	BindingRevision Id              `json:"binding_revision"`
+	Action          string          `json:"action"`
+	TargetRevision  json.RawMessage `json:"target_revision"`
+	ObservedVlanTag json.RawMessage `json:"observed_vlan_tag"`
+}
+type AccessVLANProfileOverrideEvent struct {
+	Id              Id              `json:"id"`
+	OwnerId         Id              `json:"owner_id"`
+	BindingRevision Id              `json:"binding_revision"`
+	Object          ObjectBinding   `json:"object"`
+	RequestId       RequestId       `json:"request_id"`
+	RequestEpoch    Id              `json:"request_epoch"`
+	Action          string          `json:"action"`
+	PriorVlanTag    json.RawMessage `json:"prior_vlan_tag"`
+	OverrideVlanTag json.RawMessage `json:"override_vlan_tag"`
+	TargetRevision  json.RawMessage `json:"target_revision"`
+	CreatedAt       DateTime        `json:"created_at"`
+}
 type NavigationCoverage struct {
 	Kind         string `json:"kind"`
 	Availability string `json:"availability"`

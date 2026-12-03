@@ -88,7 +88,7 @@
     aaaCapability, aaaRoute, aboutRoute, accountRoute, canReadSecurity, securityKind, securityURL, settingsRoute, tlsRoute, tokensRoute, userAccessRoute,
   } from './administration';
   import {
-    browserPreferenceStorage, formatTime, intentCount, label, preferenceKeyChanged, readPreferences, savePreferences, type Preferences,
+    browserPreferenceStorage, changeStateLabel, formatTime, intentCount, label, preferenceKeyChanged, readPreferences, savePreferences, type Preferences,
   } from './preferences';
   import { canOpenSearch, canOpenTopology, localTopologyRoute, searchRoute, topologyAnchor, topologyURL } from './navigation-query';
 
@@ -492,9 +492,9 @@
             ? intentCount(locale, candidate.intents.length)
             : t('unavailable', '不可用')}</Link
         >
-        {#if candidate}<Status value={candidate.state} />{/if}
+        {#if candidate}<Status value={candidate.state} text={changeStateLabel(locale, candidate.state)} />{/if}
         {#if transaction}<Link href={`/changes/transactions/${transaction.id}`}
-            >{t('Safe Apply', '安全应用')} · {transaction.safe_apply}</Link
+            >{t('Safe Apply', '安全应用')} · {changeStateLabel(locale, transaction.safe_apply)}</Link
           >{/if}
         <span class="muted"
           >{expert
@@ -540,7 +540,7 @@
             <p class="notice warning" role="alert">{label(locale, 'The OpenFlow viewer could not load. Reload the page to try again.', '无法加载 OpenFlow 查看器。请重新加载页面。')}</p>
           {/await}
         {:else if path === '/switching/topology'}
-          <TopologyEditor model={$model} {desktop} {expert}/>
+          <TopologyEditor model={$model} {desktop} {expert} {locale}/>
         {:else if path === '/ports'}
           <header class="page-heading">
             <div>
@@ -854,11 +854,11 @@
                 class="table-scroll"
                 tabindex="0"
                 role="region"
-                aria-label="Shared resource records"
+                aria-label={t('Shared resource records', '共享资源记录')}
               >
                 <table>
                   <thead
-                    ><tr><th>Resource</th><th>State / code</th><th>Evidence</th></tr
+                    ><tr><th>{t('Resource', '资源')}</th><th>{t('State / code', '状态 / 代码')}</th><th>{t('Evidence', '证据')}</th></tr
                     ></thead
                   ><tbody
                     >{#each records as record}<tr
@@ -877,13 +877,12 @@
                           /></td
                         ><td
                           >{text(record.summary ?? record.occurred_at ?? record.correlation_id)}</td></tr
-                      >{:else}<tr><td colspan="3">No authorized records in this result.</td></tr>{/each}</tbody
+                      >{:else}<tr><td colspan="3">{t('No authorized records in this result.', '此结果没有当前权限可读的记录。')}</td></tr>{/each}</tbody
                   >
                 </table>
               </div>
               {#if resource.truncated || resource.next_cursor}<p class="notice warning">
-                  This result is truncated. Additional records are available through the
-                  public API; this page does not claim complete history.
+                  {t('Results are truncated. Use the public API for additional records.', '结果已截断。可通过公共 API 获取更多记录。')}
                 </p>{/if}
             {:else}
               <section class="panel">
@@ -1004,43 +1003,43 @@
         {:else if path === '/visibility'}
           <header class="page-heading">
             <div>
-              <p class="eyebrow">Visibility</p>
-              <h1>Visibility</h1>
+              <p class="eyebrow">{t('Visibility', '观测')}</p>
+              <h1>{t('Visibility', '观测')}</h1>
             </div>
           </header>
           <section class="panel">
-            <h2>Telemetry</h2>
-            <p>Review sFlow, NetFlow and IPFIX exporter settings on each Bridge.</p>
-            <Link href="/visibility/telemetry">Open Telemetry</Link>
+            <h2>{t('Telemetry', '遥测')}</h2>
+            <p>{t('Review sFlow, NetFlow and IPFIX exporter settings on each Bridge.', '查看各网桥的 sFlow、NetFlow 和 IPFIX 导出配置。')}</p>
+            <Link href="/visibility/telemetry">{t('Open Telemetry', '打开遥测')}</Link>
           </section>
           <section class="panel">
-            <h2>Statistics</h2>
-            <p>Review Interface traffic counters and recent observations.</p>
-            <Link href="/visibility/statistics">Open Statistics</Link>
+            <h2>{t('Statistics', '统计')}</h2>
+            <p>{t('Review Interface traffic counters and recent observations.', '查看接口流量计数及近期观测。')}</p>
+            <Link href="/visibility/statistics">{t('Open Statistics', '打开统计')}</Link>
           </section>
           <section class="panel">
-            <h2>Neighbors</h2>
-            <p>Review Linux ARP and NDP entries on managed Interfaces.</p>
-            <Link href="/visibility/neighbors">Open Neighbors</Link>
+            <h2>{t('Neighbors', '邻居')}</h2>
+            <p>{t('Review Linux ARP and NDP entries on managed Interfaces.', '查看受管接口中的 Linux ARP 和 NDP 条目。')}</p>
+            <Link href="/visibility/neighbors">{t('Open Neighbors', '打开邻居')}</Link>
           </section>
           <section class="panel">
             <h2>LLDP</h2>
-            <p>Review advertisements received on opted-in managed Interfaces.</p>
-            <Link href="/visibility/lldp">Open LLDP</Link>
+            <p>{t('Review advertisements received on opted-in managed Interfaces.', '查看已启用 LLDP 观测的受管接口收到的通告。')}</p>
+            <Link href="/visibility/lldp">{t('Open LLDP', '打开 LLDP')}</Link>
           </section>
           <section class="panel">
-            <h2>Endpoints</h2>
-            <p>Review observations from FDB, ARP/NDP and LLDP by managed scope.</p>
-            <Link href="/visibility/endpoints">Open Endpoints</Link>
+            <h2>{t('Endpoints', '端点')}</h2>
+            <p>{t('Review observations from FDB, ARP/NDP and LLDP by managed scope.', '按受管范围查看来自 FDB、ARP/NDP 和 LLDP 的观测。')}</p>
+            <Link href="/visibility/endpoints">{t('Open Endpoints', '打开端点')}</Link>
           </section>
           <section class="panel">
             <h2>FDB</h2>
-            <p>Review native forwarding entries on managed Bridges.</p>
-            <Link href="/visibility/fdb">Open FDB</Link>
+            <p>{t('Review native forwarding entries on managed Bridges.', '查看受管网桥的原生转发表条目。')}</p>
+            <Link href="/visibility/fdb">{t('Open FDB', '打开 FDB')}</Link>
           </section>
-          <Link href="/operations/events">Inspect current Events →</Link>
-        {:else}<h1>Page unavailable</h1>
-          <Link href="/ports">Return to Ports</Link>{/if}
+          <Link href="/operations/events">{t('Inspect current Events →', '查看当前事件 →')}</Link>
+        {:else}<h1>{t('Page unavailable', '页面不可用')}</h1>
+          <Link href="/ports">{t('Return to Ports', '返回端口清单')}</Link>{/if}
       </main>
       <footer>
         OVS WebUI · {has($model.session, 'configuration.apply')

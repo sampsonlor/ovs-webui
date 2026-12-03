@@ -146,7 +146,11 @@ func run() int {
 	tacacsLiveTLS := flag.String(inspectTACACSLiveTLSFlag, "", "Offline root action to observe TLS handshakes at one reviewed TACACS+ destination")
 	tacacsPAPTrial := flag.String(qualifyTACACSPAPFlag, "", "Root-only TACACS+ test of one reviewed provider account; accepts password via a private stdin pipe")
 	tacacsLiveTLSPin := flag.String(tacacsLiveTLSPinFlag, "", "Independently approved SHA-256 for the TACACS+ live TLS manifest")
+	profileRecovery := registerProfileBindingRecoveryFlags(flag.CommandLine)
 	flag.Parse()
+	if profileRecovery.requested(flag.CommandLine) {
+		return runProfileBindingRecovery(flag.CommandLine, profileRecovery, *database, *authKeyPath, os.Stdout, os.Stderr)
+	}
 	if requestedTACACSLiveTLS(flag.CommandLine) {
 		return runTACACSLiveTLS(flag.CommandLine, *tacacsLiveTLS, *tacacsPAPTrial, *tacacsLiveTLSPin, *database, *secretDir, os.Stdin, os.Stdout, os.Stderr)
 	}

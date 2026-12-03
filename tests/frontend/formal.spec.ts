@@ -1517,6 +1517,21 @@ test('native topology stages immutable creation, compares native images and reco
   );
   const before = vsctl('get', 'Bridge', parent.name, 'ports');
   await page.goto(fixture.origin + '/switching/topology');
+  const preferences = await context.newPage();
+  try {
+    await preferences.goto(fixture.origin + '/admin/settings');
+    await preferences.locator('#settings-language').selectOption('zh-CN');
+    await expect(page.getByRole('heading', { name: '拓扑和原生操作', exact: true })).toBeVisible();
+    await expect(page.getByLabel('现有对象', { exact: true }).locator(`option[value="${parent.binding.management_id}"]`))
+      .toContainText(parent.name);
+    const operation = page.getByLabel('操作', { exact: true });
+    await expect(operation).toHaveValue('port.create');
+    await expect(operation.locator('option[value="port.create"]')).toHaveText('创建端口和接口');
+    await preferences.locator('#settings-language').selectOption('en-US');
+    await expect(page.getByRole('heading', { name: 'Topology and native operations', exact: true })).toBeVisible();
+  } finally {
+    await preferences.close();
+  }
   await page
     .getByLabel('Existing object', { exact: true })
     .selectOption(parent.binding.management_id);
@@ -3132,6 +3147,38 @@ test('VLAN membership rejects stale targets and rolls back both native Ports thr
         operation: 'job-created', transaction_id: accepted.resource_ref.id,
       })]));
     }
+    const overview = await context.newPage();
+    try {
+      await overview.goto(fixture.origin + '/switching/vlans?filter=' + filter);
+      const table = overview.getByRole('region', {name: 'Port VLAN membership table', exact: true});
+      const readRows = async () => {
+        const rows: string[][] = [];
+        for (const target of [first, second]) {
+          const link = table.getByRole('link', {name: target.name, exact: true});
+          await expect(link).toHaveAttribute('href', '/switching/ports/' + target.management_id);
+          const cells = table.getByRole('row').filter({has: overview.getByRole('link', {name: target.name, exact: true})}).getByRole('cell');
+          await expect(cells).toHaveCount(4);
+          rows.push((await cells.allTextContents()).map((text) => text.trim()));
+        }
+        return rows;
+      };
+      const editor = overview.getByText('Edit trunk VLAN membership across Ports', {exact: true});
+      const standard = overview.getByRole('button', {name: 'Standard', exact: true});
+      await expect(standard).toBeVisible();
+      await expect(editor).toBeVisible();
+      await expect.poll(async () => (await readRows()).map((row) => row.slice(0, 3))).toEqual([
+        ['trunk', '—', '10, 20'],
+        ['native-tagged', 'Native · 90', '10, 30, 70'],
+      ]);
+      const standardRows = await readRows();
+      await standard.click();
+      await expect(overview.getByRole('button', {name: 'Expert', exact: true})).toHaveAttribute('aria-pressed', 'true');
+      await expect(editor).toBeVisible();
+      expect(await readRows()).toEqual(standardRows);
+      await overview.getByRole('button', {name: 'Expert', exact: true}).click();
+    } finally {
+      await overview.close();
+    }
     const job = page.getByRole('link', {name: 'Execution Job', exact: true});
     await expect(job).toHaveAttribute('href', '/operations/jobs/' + accepted.job_id);
     await job.click();
@@ -4210,6 +4257,17 @@ test('existing Safe Apply supports tablet review and mobile rollback without new
   await screen(page, 'safe-apply-mobile');
   await chooseDecision(page, 'Request rollback', 'rolled-back');
   expect(vsctl('get', 'Port', 'inv-p1', 'tag')).toBe('41');
+
+  await page.goto(fixture.origin + '/admin/settings');
+  await page.locator('#settings-language').selectOption('zh-CN');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  expect((await page.goto(applyURL))?.status()).toBe(200);
+  const changeStrip = page.locator('.change-strip');
+  await expect(changeStrip.getByRole('link', { name: '安全应用 · 已回滚', exact: true })).toHaveAttribute(
+    'href', '/changes/transactions/' + receipt.resource_ref.id,
+  );
+  await expect(changeStrip.getByText('已暂存', { exact: true })).toBeVisible();
+  await screen(page, 'safe-apply-mobile-zh');
 });
 
 test('closing the browser leaves the actual 120-second server deadline and rollback authoritative', async ({

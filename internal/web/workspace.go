@@ -121,7 +121,7 @@ func (w *Workspace) Read(ctx context.Context, s publicapi.Subject, q publicapi.Q
 				return out, err
 			}
 		}
-		var labelReceipt, historical bool
+		var labelReceipt, overrideReceipt, historical bool
 		receipt, err := w.receipts.Find(ctx, s.ID, epoch, q.Path["request_id"], func(ctx context.Context, op string, ref *apitypes.Ref) error {
 			if op == "createAccessVLANProfile" || op == "reviseAccessVLANProfile" {
 				if ref == nil || ref.Kind != accessVLANProfileKind || !apitypes.ManagementID(ref.ID) {
@@ -133,6 +133,12 @@ func (w *Workspace) Read(ctx context.Context, s publicapi.Subject, q publicapi.Q
 				labelReceipt = true
 				var err error
 				historical, err = w.authorizePortLabelReceipt(ctx, s, epoch, q.Path["request_id"], ref)
+				return err
+			}
+			if op == profileOverrideOperation {
+				overrideReceipt = true
+				var err error
+				historical, err = w.authorizeProfileOverrideReceipt(ctx, s, epoch, q.Path["request_id"], ref)
 				return err
 			}
 			capabilities := workspaceDraftCapabilities(op)
@@ -149,6 +155,9 @@ func (w *Workspace) Read(ctx context.Context, s publicapi.Subject, q publicapi.Q
 		}
 		if labelReceipt && (receipt.State != "completed" || receipt.Effect != "linked-resource" || receipt.Job != nil) {
 			return out, apitypes.Fail(503, "PORT_LABEL_STORAGE_INVALID")
+		}
+		if overrideReceipt && (receipt.State != "completed" || receipt.Effect != "linked-resource" || receipt.Job != nil) {
+			return out, apitypes.Fail(503, "PROFILE_OVERRIDE_STORAGE_INVALID")
 		}
 		if historical {
 			receipt.Resource = nil
@@ -330,6 +339,15 @@ func (w *Workspace) Execute(ctx context.Context, s publicapi.Subject, q publicap
 			}
 			if p.Tag != tag {
 				return requests.Mutation{}, apitypes.Fail(503, "PROFILE_STORAGE_INVALID")
+			}
+			if selected.BindingRevision != "" {
+				if len(prepared.Candidate.Intents) != 1 {
+					return requests.Mutation{}, apitypes.Fail(503, "PROFILE_DRAFT_INVALID")
+				}
+				binding := workspaceProfileBinding{Object: prepared.Candidate.Intents[0].Object, Revision: selected.BindingRevision}
+				if err := requireNoProfileOverride(ctx, tx, s.ID, binding); err != nil {
+					return requests.Mutation{}, err
+				}
 			}
 		}
 		var reservations int

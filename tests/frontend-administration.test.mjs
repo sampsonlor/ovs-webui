@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { API } from '../frontend/src/api.ts';
 import { Controller } from '../frontend/src/model.ts';
 import { checkedSecurityPage, securityEndpoint } from '../frontend/src/administration.ts';
-import { formatTime, intentCount, readPreferences, savePreferences } from '../frontend/src/preferences.ts';
+import { changeStateLabel, formatTime, intentCount, readPreferences, savePreferences } from '../frontend/src/preferences.ts';
 import { checkedSearch, checkedTopology, searchEndpoint, topologyEndpoint } from '../frontend/src/navigation-query.ts';
 import { bondEndpoint, checkedSwitchingBonds, checkedSwitchingOverview } from '../frontend/src/switching-read.ts';
 import {
@@ -51,6 +51,11 @@ void test('display preferences carry browser defaults and preserve account isola
   assert.ok(formatTime('zh-CN', '2026-11-02T12:00:00Z'));
   assert.equal(intentCount('en-US', 1), '1 intent');
   assert.equal(intentCount('en-US', 2), '2 intents');
+  assert.equal(changeStateLabel('zh-CN', 'staged'), '已暂存');
+  assert.equal(changeStateLabel('zh-CN', 'rolled-back'), '已回滚');
+  assert.equal(changeStateLabel('zh-CN', 'recovery-required'), '需要恢复');
+  assert.equal(changeStateLabel('en-US', 'rolled-back'), 'rolled-back');
+  assert.equal(changeStateLabel('zh-CN', 'UNKNOWN_STATUS'), 'UNKNOWN_STATUS');
 });
 
 void test('administration loads scoped records through their exact capability and discards a revoked view', async () => {

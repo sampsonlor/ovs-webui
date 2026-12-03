@@ -242,6 +242,7 @@
         "/access-vlan-profiles",
         "/access-vlan-profiles/{profile_id}",
         "/access-vlan-profiles/{profile_id}/revisions/{revision_id}",
+        "/ports/{port_id}/access-vlan-profile-binding",
         "/ports/{port_id}/access-vlan-profile-draft",
         "/transactions/{transaction_id}/access-vlan-profile-evidence"
       ],
@@ -256,6 +257,9 @@
         "readAccessVLANProfile",
         "reviseAccessVLANProfile",
         "readAccessVLANProfileRevision",
+        "readAccessVLANProfileBinding",
+        "attachAccessVLANProfileBinding",
+        "detachAccessVLANProfileBinding",
         "readAccessVLANProfileDraft",
         "stageAccessVLANProfileDraft",
         "readAccessVLANProfileApplication"

@@ -4,6 +4,7 @@
   import { accessVLANProfilePath } from './access-vlan-profile';
   import { APIError } from './api';
   import Link from './Link.svelte';
+  import ProfileBindingPanel from './ProfileBindingPanel.svelte';
   import { controller, type Model } from './model';
   import { formatTime, label, type Locale } from './preferences';
   import { confirmedProfileRevisionStatus, profileApplicationEvidence, profileApplicationScope,
@@ -116,4 +117,7 @@
       <p class="notice warning" role="status">{t('Profile evidence could not be verified.', '无法核实模板应用证据。')}</p>
     {/if}
   </section>
+  {#if result?.evidence?.comparison.state === 'matches'}
+    <ProfileBindingPanel {model} {locale} {expert} proof={result.evidence.proof} />
+  {/if}
 {/if}

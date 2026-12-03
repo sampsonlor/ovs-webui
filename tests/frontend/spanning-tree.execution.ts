@@ -130,6 +130,22 @@ test('qualified native execution reviews responsive UI and confirms actual insta
   execFileSync('systemctl', ['start', fixture.unit]);
   await login(page, 'native-tree-confirm');
   await expect.poll(async () => (await get(page.context(), source)).execution.available).toBe(true);
+  const preferences = await page.context().newPage();
+  try {
+    await preferences.goto(fixture.origin + '/admin/settings');
+    await preferences.locator('#settings-language').selectOption('zh-CN');
+    const editor = page.getByRole('region', { name: '准备生成树变更', exact: true });
+    await editor.locator('summary').click();
+    const protocol = editor.getByLabel('生成树协议', { exact: true });
+    await protocol.selectOption('rstp');
+    await expect(editor.getByLabel('RSTP 优先级', { exact: true })).toBeVisible();
+    await expect(protocol).toHaveValue('rstp');
+    await editor.locator('summary').click();
+    await preferences.locator('#settings-language').selectOption('en-US');
+    await expect(page.getByRole('region', { name: 'Spanning tree change preparation', exact: true })).toBeVisible();
+  } finally {
+    await preferences.close();
+  }
   await screen(page, 'native-tree-standard');
   await page.getByRole('button', { name: 'Standard', exact: true }).click();
   await screen(page, 'native-tree-expert');

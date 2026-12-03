@@ -2,6 +2,9 @@ import { writable } from 'svelte/store';
 import type {
   Accepted,
   AccessVLANProfile,
+  AccessVLANProfileBinding,
+  AccessVLANProfileBindingStatus,
+  AccessVLANProfileOverride,
   AccessVLANProfileList,
   Candidate,
   ContractInfo,
@@ -39,7 +42,12 @@ import {
   vlanTransferQuery, vlanTransferRoute, vlanTransferURL,
 } from './vlan-transfer.ts';
 import { accelerationKind, validAccelerationEvidence } from './acceleration.ts';
-import { canReadProfileApplications, confirmedProfileFilterFor, type ConfirmedProfileFilter, type ConfirmedProfileSelection } from './profile-application-evidence.ts';
+import { canReadProfileApplications, confirmedProfileFilterFor, profileApplicationScope, type ConfirmedProfileFilter, type ConfirmedProfileSelection } from './profile-application-evidence.ts';
+import {
+  canChangeProfileBinding, checkedProfileBinding, profileAttachmentReview, profileBindingAuthority,
+  profileBindingPath, profileBindingPort, sameProfilePort, type ProfileBindingReview,
+} from './profile-binding.ts';
+import { checkedProfileOverride, checkedProfileOverrideEvent, profileOverridePath, type ProfileOverrideReview } from './profile-override.ts';
 import { ovsLifecycleEvidencePath, ovsLifecycleRoute } from './ovs-lifecycle.ts';
 import { isOpenFlowRoute, openFlowBridgePage, openFlowLocation, openFlowSnapshotPath, validOpenFlowPage } from './openflow.ts';
 import { openFlowControllerCursor, openFlowControllerPath, openFlowControllersRoute } from './openflow-controllers.ts';
@@ -262,6 +270,7 @@ export function currentPortProfileDraft(model: Model, profile: AccessVLANProfile
 
 function matchesPortProfileDraft(expected: ProfilePortDraftReview, current: ProfilePortDraftReview | null) {
   return !!current && expected.candidate_id === current.candidate_id && expected.candidate_revision === current.candidate_revision &&
+    expected.binding_revision === current.binding_revision &&
     sameProfileRevision(expected.profile, current.profile) && sameProfilePortTarget(expected.target, current.target);
 }
 
@@ -1262,7 +1271,7 @@ export class Controller {
     }
     return this.page();
   }
-  async mutate<T extends Candidate | Accepted | UserPortLabel | AccessVLANProfile>(
+  async mutate<T extends Candidate | Accepted | UserPortLabel | AccessVLANProfile | AccessVLANProfileBinding | AccessVLANProfileOverride>(
     run: () => Promise<T>,
     after?: (value: T) => string | null,
   ) {
@@ -1328,6 +1337,143 @@ export class Controller {
       matchesPortProfileDraft(review, currentPortProfileDraft(this.state, review.profile));
     if (!stillCurrent()) return;
     return this.mutate(() => this.api.stagePortProfile(review, stillCurrent), () => '/changes/candidate');
+  }
+  private profileBindingCurrent(write: boolean, desktop: boolean) {
+    const context = this.context;
+    const route = this.routeGeneration;
+    const authority = profileBindingAuthority(this.state.session);
+    return () => !!authority && context === this.context && route === this.routeGeneration && this.state.sessionReady &&
+      profileBindingAuthority(this.state.session) === authority &&
+      (!write || profileDesktop(desktop) && canChangeProfileBinding(this.state.session));
+  }
+  private currentBindingPort() {
+    const id = profileDetailPortID(this.state.path);
+    return id && this.state.port.status === 'ready' ? profileBindingPort(this.state.port.value, id) : null;
+  }
+  private profileBindingProofCurrent(proof: Extract<ProfileBindingReview, { action: 'attach' }>['proof']) {
+    const live = this.state.transaction;
+    return live.status === 'ready' && live.value?.id === proof.transaction_id &&
+      live.value.instance_generation === proof.port.instance_generation &&
+      !!profileApplicationScope(this.state.path, this.state.session, live.value);
+  }
+  async reviewProfileBindingAttachment(proof: Extract<ProfileBindingReview, { action: 'attach' }>['proof'], desktop: boolean) {
+    const current = this.profileBindingCurrent(true, desktop);
+    const portID = proof.port.management_id;
+    if (!current() || !profileBindingPath(portID) || !this.profileBindingProofCurrent(proof) ||
+      this.state.pending || this.state.busy) return null;
+    const port = await this.api.read<Port>('/ports/' + portID);
+    return current() && this.profileBindingProofCurrent(proof) ? profileAttachmentReview(proof, port) : null;
+  }
+  async readProfileBinding() {
+    const current = this.profileBindingCurrent(false, false);
+    const port = this.currentBindingPort();
+    const path = port && profileBindingPath(port.management_id);
+    if (!current() || !port || !path) return undefined;
+    const stillCurrent = () => {
+      const active = this.currentBindingPort();
+      return current() && !!active && sameProfilePort(active, port);
+    };
+    try {
+      const status = await this.api.read<AccessVLANProfileBindingStatus>(path + '-status');
+      if (!stillCurrent()) return undefined;
+      const checked = checkedProfileBinding(status?.binding, port);
+      if (!checked || !status.native_comparison) throw new Error('PROFILE_BINDING_RESPONSE_INVALID');
+      return { ...checked, native_comparison: status.native_comparison };
+    } catch (error) {
+      if (!stillCurrent()) return undefined;
+      if (error instanceof APIError && error.status === 404 && error.problem.code === 'PROFILE_BINDING_NOT_FOUND') return null;
+      if (error instanceof APIError && (error.status === 401 || error.status === 403)) void this.refresh();
+      throw error;
+    }
+  }
+  private profileOverrideCurrent(binding: AccessVLANProfileBinding, write: boolean, desktop: boolean) {
+    const current = this.profileBindingCurrent(write, desktop);
+    return () => {
+      const port = this.currentBindingPort();
+      return current() && !!port && sameProfilePort(port, binding.object);
+    };
+  }
+  async readProfileOverride(binding: AccessVLANProfileBinding) {
+    const current = this.profileOverrideCurrent(binding, false, false);
+    const path = profileOverridePath(binding.object.management_id);
+    if (!current() || !path) return null;
+    const query = new URLSearchParams({ binding_revision: binding.revision });
+    const view = await this.api.read<unknown>(path + '?' + query);
+    if (!current()) return null;
+    const checked = checkedProfileOverride(view, binding);
+    if (!checked) throw new Error('PROFILE_OVERRIDE_RESPONSE_INVALID');
+    return checked;
+  }
+  async readProfileOverrideEvent(binding: AccessVLANProfileBinding, id: string) {
+    const current = this.profileOverrideCurrent(binding, false, false);
+    const path = profileOverridePath(binding.object.management_id);
+    if (!current() || !path || !isManagementID(id) || !has(this.state.session, 'audit.read')) return null;
+    const query = new URLSearchParams({ binding_revision: binding.revision });
+    const value = await this.api.read<unknown>(path + '/events/' + id + '?' + query);
+    if (!current() || !has(this.state.session, 'audit.read')) return null;
+    const event = checkedProfileOverrideEvent(value, binding, id);
+    if (!event || event.owner_id !== this.state.session?.principal_id) throw new Error('PROFILE_OVERRIDE_EVENT_INVALID');
+    return event;
+  }
+  changeProfileOverride(review: ProfileOverrideReview, desktop: boolean, stillReviewed: () => boolean) {
+    const current = this.profileOverrideCurrent(review.binding, true, desktop);
+    const stillCurrent = () => current() && stillReviewed();
+    if (!stillCurrent()) return;
+    let acknowledged = false;
+    return this.mutate(() => this.api.changeProfileOverride(review, stillCurrent), () => {
+      acknowledged = current();
+      return null;
+    }).then(() => acknowledged);
+  }
+  private currentBoundProfileDraft(binding: AccessVLANProfileBinding) {
+    const port = this.currentBindingPort();
+    const target = port && portProfileTarget(this.state.port.value, port.management_id);
+    const candidate = this.state.workspace.status === 'ready' ? this.state.workspace.value?.candidate : null;
+    return port && target && checkedProfileBinding(binding, port) && target.current_vlan_tag !== binding.vlan_tag &&
+      isReviewedEmptyCandidate(candidate) ? { target, candidate_id: candidate.id, candidate_revision: candidate.revision } : null;
+  }
+  private matchesBoundProfileDraft(binding: AccessVLANProfileBinding, draft: ProfilePortDraftReview) {
+    const live = this.currentBoundProfileDraft(binding);
+    return !!live && draft.binding_revision === binding.revision && draft.profile.id === binding.profile_id &&
+      draft.profile.revision === binding.profile_revision && draft.profile.vlan_tag === binding.vlan_tag &&
+      sameProfilePortTarget(draft.target, live.target) && draft.candidate_id === live.candidate_id &&
+      draft.candidate_revision === live.candidate_revision;
+  }
+  async reviewBoundProfile(binding: AccessVLANProfileBinding, desktop: boolean) {
+    const current = this.profileBindingCurrent(true, desktop);
+    const portID = binding.object.management_id;
+    const path = portProfileDraftPath(portID);
+    if (!current() || !path || !this.currentBoundProfileDraft(binding) || this.state.busy || this.state.pending) return null;
+    const query = new URLSearchParams({
+      profile_id: binding.profile_id, profile_revision: binding.profile_revision, binding_revision: binding.revision,
+    });
+    const draft = checkedProfilePortDraftReview(await this.api.read<unknown>(path + '?' + query), portID);
+    return current() && draft && this.matchesBoundProfileDraft(binding, draft) ? draft : null;
+  }
+  stageBoundProfile(binding: AccessVLANProfileBinding, draft: ProfilePortDraftReview, desktop: boolean, stillReviewed: () => boolean) {
+    const current = this.profileBindingCurrent(true, desktop);
+    const stillCurrent = () => current() && stillReviewed() && this.matchesBoundProfileDraft(binding, draft);
+    if (!stillCurrent()) return;
+    let acknowledged = false;
+    return this.mutate(() => this.api.stagePortProfile(draft, stillCurrent), () => {
+      acknowledged = true;
+      return current() ? '/changes/candidate' : null;
+    }).then(() => acknowledged);
+  }
+  changeProfileBinding(review: ProfileBindingReview, desktop: boolean, stillReviewed: () => boolean) {
+    const current = this.profileBindingCurrent(true, desktop);
+    const stillCurrent = () => {
+      if (!current() || !stillReviewed()) return false;
+      if (review.action === 'attach') return this.profileBindingProofCurrent(review.proof);
+      const port = this.currentBindingPort();
+      return !!port && sameProfilePort(port, review.binding.object);
+    };
+    if (!stillCurrent()) return;
+    let acknowledged = false;
+    return this.mutate(() => this.api.changeProfileBinding(review, stillCurrent), () => {
+      acknowledged = true;
+      return review.action === 'attach' && current() ? '/ports/' + review.proof.port.management_id : null;
+    }).then(() => acknowledged);
   }
 
   saveAccessVLANProfile(review: AccessVLANProfile | null, draft: AccessVLANProfileDraft, desktop: boolean) {
@@ -1910,7 +2056,7 @@ export class Controller {
     const pendingPath = this.state.pending?.path;
     this.update({ busy: true });
     try {
-      const receipt = await this.api.recover();
+      const receipt = await this.api.recover(() => context === this.context && this.state.sessionReady);
       if (context !== this.context) return;
       this.update({
         pending: this.api.pending(),

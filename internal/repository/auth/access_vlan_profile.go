@@ -12,33 +12,6 @@ import (
 	"github.com/sampsonlor/ovs-webui/internal/repository/executions"
 )
 
-type profileTagComparison struct {
-	State       string `json:"state"`
-	Reason      string `json:"reason"`
-	ObservedTag *int   `json:"observed_vlan_tag"`
-}
-
-func compareConfirmedProfileTag(proof executions.AccessVLANProfileApplication, view plan.Snapshot) profileTagComparison {
-	if view.Generation != proof.Port.Generation {
-		return profileTagComparison{State: "unknown", Reason: "PROFILE_GENERATION_CHANGED"}
-	}
-	p, ok := view.Ports[proof.Port.ManagementID]
-	if !ok || p.Binding != proof.Port {
-		return profileTagComparison{State: "unknown", Reason: "PROFILE_BINDING_CHANGED"}
-	}
-	if !p.Known {
-		return profileTagComparison{State: "unknown", Reason: "PROFILE_CURRENT_UNAVAILABLE"}
-	}
-	target, ok := plan.AccessVLANProfileTargetFor(p, view.Schema)
-	if !ok {
-		return profileTagComparison{State: "unsupported", Reason: "PROFILE_CURRENT_UNSUPPORTED"}
-	}
-	if target.CurrentTag != proof.AppliedTag {
-		return profileTagComparison{State: "drifted", Reason: "PROFILE_TAG_DIFFERS", ObservedTag: &target.CurrentTag}
-	}
-	return profileTagComparison{State: "matches", Reason: "PROFILE_TAG_MATCHES", ObservedTag: &target.CurrentTag}
-}
-
 func (r *Repository) readAccessVLANProfileApplication(ctx context.Context, credential string, op *apicontract.Operation, path map[string]string) (authn.Response, error) {
 	var out authn.Response
 	load := func(ctx context.Context, q querier) (executions.AccessVLANProfileApplication, authn.Claims, error) {
@@ -63,9 +36,9 @@ func (r *Repository) readAccessVLANProfileApplication(ctx context.Context, crede
 	}); err != nil {
 		return out, err
 	}
-	comparison := profileTagComparison{State: "unknown", Reason: "PROFILE_CURRENT_UNAVAILABLE"}
+	comparison := plan.AccessVLANProfileTagComparison{State: "unknown", Reason: "PROFILE_CURRENT_UNAVAILABLE"}
 	if view, err := r.candidateSnapshot(ctx, []plan.Binding{original.Port}); err == nil {
-		comparison = compareConfirmedProfileTag(original, view)
+		comparison = plan.CompareAccessVLANProfileTag(original.Port, original.AppliedTag, view)
 	}
 	err := r.store.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		proof, claims, err := load(ctx, tx)
@@ -87,13 +60,13 @@ func (r *Repository) readAccessVLANProfileApplication(ctx context.Context, crede
 				return err
 			}
 			if active != 1 {
-				comparison = profileTagComparison{State: "unknown", Reason: "PROFILE_BINDING_CHANGED"}
+				comparison = plan.AccessVLANProfileTagComparison{State: "unknown", Reason: "PROFILE_BINDING_CHANGED"}
 			}
 		}
 		out.Status = 200
 		out.Body, err = json.Marshal(struct {
 			Proof      executions.AccessVLANProfileApplication `json:"proof"`
-			Comparison profileTagComparison                    `json:"comparison"`
+			Comparison plan.AccessVLANProfileTagComparison     `json:"comparison"`
 		}{proof, comparison})
 		if err != nil {
 			return err

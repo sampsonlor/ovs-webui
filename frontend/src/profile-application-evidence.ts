@@ -7,7 +7,8 @@ export type ConfirmedProfileSelection = { id: string; revision: string };
 export type ConfirmedProfileFilter = ConfirmedProfileSelection & { principal: string; workspaceEpoch: string };
 export type ConfirmedProfileRevisionStatus = 'current' | 'outdated' | 'unknown';
 
-export function confirmedProfileRevisionStatus(origin: AccessVLANProfileOrigin, catalog: unknown): ConfirmedProfileRevisionStatus {
+export function confirmedProfileRevisionStatus(origin: Pick<AccessVLANProfileOrigin, 'profile_id' | 'profile_revision'>,
+  catalog: unknown): ConfirmedProfileRevisionStatus {
   const profile = checkedAccessVLANProfiles(catalog)?.items.find(item => item.id === origin.profile_id);
   if (!profile) return 'unknown';
   return profile.revision === origin.profile_revision ? 'current' : 'outdated';

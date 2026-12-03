@@ -58,6 +58,9 @@ func (r *Repository) ReadAuth(ctx context.Context, credential string, input auth
 	if op.ID == "readAccessVLANProfileApplication" {
 		return r.readAccessVLANProfileApplication(ctx, credential, op, path)
 	}
+	if op.ID == "readAccessVLANProfileBindingStatus" {
+		return r.readAccessVLANProfileBindingStatus(ctx, credential, op, path)
+	}
 	if op.ID == "searchResources" || op.ID == "readTopology" {
 		return r.readNavigation(ctx, credential, op, query)
 	}
@@ -97,6 +100,16 @@ func (r *Repository) ReadAuth(ctx context.Context, credential string, input auth
 			value = observer.ObserveManagementNetwork(ctx)
 		case "readRuntimeAcceleration":
 			value, err = r.readAcceleration(ctx, c)
+		case "readAccessVLANProfileBinding":
+			if err = authorizeAccessVLANProfileBinding(c, false); err != nil {
+				return err
+			}
+			binding, readErr := executions.ReadAccessVLANProfileBinding(ctx, tx, c.PrincipalID, path["port_id"], r.key)
+			if readErr != nil {
+				return readErr
+			}
+			value = bindingView(binding, "attached")
+			out.ETag = `"` + binding.Revision + `"`
 		case "readVLANConfigurationExport":
 			value, err = r.readVLANExport(ctx, tx, c, query.Get("ports"))
 		case "readVLANMigrationTarget":
@@ -360,6 +373,9 @@ func (r *Repository) receipt(ctx context.Context, q querier, c authn.Claims, id 
 	}
 	if err = json.Unmarshal(blob, &receipt); err != nil {
 		return receipt, err
+	}
+	if operation == attachAccessVLANProfileBinding || operation == detachAccessVLANProfileBinding {
+		return r.readAccessVLANProfileBindingReceipt(ctx, q, c, receipt)
 	}
 	return receipt, r.allowPrior(ctx, q, c, operation, receipt.Resource)
 }

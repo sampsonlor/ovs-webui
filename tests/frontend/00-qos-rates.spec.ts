@@ -241,6 +241,20 @@ test('Authorized QoS creation saves a reviewed profile and two queues with guard
   }
   await page.setViewportSize({ width: 1440, height: 1000 });
   await expect(create(page)).toBeEnabled();
+  const preferences = await page.context().newPage();
+  try {
+    await preferences.goto(fixture.origin + '/admin/settings');
+    await preferences.locator('#settings-language').selectOption('zh-CN');
+    await page.getByRole('button', { name: '创建 QoS 配置', exact: true }).click();
+    await expect(page.getByLabel('配置名称', { exact: true })).toBeFocused();
+    const queue = page.getByRole('group', { name: '队列 1', exact: true });
+    await expect(queue.getByLabel('队列编号', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '取消', exact: true }).click();
+    await preferences.locator('#settings-language').selectOption('en-US');
+    await expect(create(page)).toBeEnabled();
+  } finally {
+    await preferences.close();
+  }
   await page.getByRole('button', { name: 'Standard', exact: true }).click();
   await expect(create(page)).toBeEnabled();
   await page.screenshot({
