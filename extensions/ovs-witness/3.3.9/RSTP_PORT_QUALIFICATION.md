@@ -1,0 +1,23 @@
+# OVS 3.3.9 RSTP Port read-only qualification
+
+The OVS 3.3.9 experimental Port witness reads the locally installed RSTP path cost from one participating `system` Interface. It verifies the existing Bridge and IDL identity before and after the Port read. The Port evidence ties the OVSDB Port and Interface UUIDs to the native ofport, Linux ifindex, device change sequence and RSTP runtime incarnation. The response carries scalar values and UUIDs. Rejected responses carry a reason and omit the Port values.
+
+The patch adds a separate build-time switch, `--enable-ovs-webui-stp-port-witness`. The switch defaults to off and requires the existing Bridge witness switch. The original Bridge protocol remains available in the Bridge-enabled controls. This experiment adds no Manager admission or Port writes. It does not qualify other STP/RSTP attributes or OVS releases.
+
+## Run the hosted qualification
+
+For pre-merge qualification, open a ready-for-review pull request to `main` from a same-repository branch starting with `codex/rstp-port-witness-`. A change to one of the workflow's explicitly listed Port prototype paths triggers the two architecture jobs at the PR head. Once the workflow is on the default branch, **OVS 3.3.9 RSTP Port read-only qualification** can also be dispatched manually with `qualify` selected.
+
+Each job uses a native Ubuntu 24.04 GitHub-hosted VM. It checks out the selected revision, downloads the pinned OVS 3.3.9 archive and official schema, checks the existing Bridge input-column registry, then validates the source and digests before applying the Port patch. Source and runtime evidence is scoped to the Bridge witness baseline and this Port delta.
+
+| Build | Checks |
+| --- | --- |
+| Existing Bridge witness | Existing protocol and native cost differential, ignored invalid cost, participation changes, same-name replacement and absence of the Port command. |
+| Patched with both switches off | Neither witness command is registered. |
+| Patched with Bridge witness enabled | The original Bridge command reports a verified native RSTP sample. The Port command remains unregistered. |
+| Patched with both switches enabled | Attested local cost, exact Bridge and Port identity, unchanged sibling cost and incarnation, restored cost, denied invalid cost, denied nonparticipation, changed incarnation after re-enablement, and denial of stale or wrong identities. |
+| Patched with both switches and sanitizers enabled | The same native checks under ASan and UBSan. |
+
+The baseline and enabled candidate also run upstream RSTP tests. Each native probe uses an outer network namespace and the existing private namespace, OVSDB, daemon sockets and synthetic veth devices. The compatibility probe checks the existing Go decoder and reconstructs the Bridge digest from independent OVSDB reads. The Port probe compares the new command to that fence and the independent native lab oracle for local cost. The lab-only `rstp/show` table supplies a differential observation for short, known fixture names.
+
+The per-architecture artifact contains source and executable hashes, build variants, case identifiers, synthetic path costs and the fixed stage at failure or completion. Raw sockets, process logs, workspace paths and runtime UUIDs stay in the ephemeral runner. The qualification writes no production build manifest or product capability. A successful workflow establishes this read-only evidence for the tested revision and architecture.

@@ -25,3 +25,24 @@ func TestNoblePinsSeparateArchitecturesAndRoles(t *testing.T) {
 		})
 	}
 }
+
+func TestNobleArchiveSetDigestBindsEachRoleAndDirection(t *testing.T) {
+	amd := nobleBuilds["amd64"]
+	arm := nobleBuilds["arm64"]
+	original := nobleArchiveSetSHA256("amd64", amd)
+	if original == nobleArchiveSetSHA256("arm64", amd) ||
+		original == nobleArchiveSetSHA256("amd64", arm) ||
+		original == nobleArchiveSetSHA256("amd64", [2]pinnedNobleBuild{amd[1], amd[0]}) {
+		t.Fatal("cross-architecture, payload, or direction change preserved the digest")
+	}
+	for i := range amd {
+		for j := range 3 {
+			changed := amd
+			roles := []*pinnedFile{&changed[i].common, &changed[i].network, &changed[i].python}
+			roles[j].hash = arm[i].python.hash
+			if original == nobleArchiveSetSHA256("amd64", changed) {
+				t.Fatalf("slot %d role %d was not digest-bound", i, j)
+			}
+		}
+	}
+}

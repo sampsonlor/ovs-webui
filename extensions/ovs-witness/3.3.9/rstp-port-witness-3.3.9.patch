@@ -1,0 +1,538 @@
+diff --git a/configure.ac b/configure.ac
+--- a/configure.ac
++++ b/configure.ac
+@@ -106,6 +106,18 @@
+         [AC_MSG_ERROR([OVS WebUI witness requires OpenSSL SHA-256])])
+   AC_DEFINE([ENABLE_OVS_WEBUI_WITNESS], [1],
+             [Build the optional read-only OVS WebUI witness])
++])
++AC_ARG_ENABLE([ovs-webui-stp-port-witness],
++  [AS_HELP_STRING([--enable-ovs-webui-stp-port-witness],
++                  [build experimental read-only RSTP Port witness (default: no)])],
++  [], [enable_ovs_webui_stp_port_witness=no])
++AS_CASE([$enable_ovs_webui_stp_port_witness], [yes|no], [],
++        [AC_MSG_ERROR([invalid ovs-webui-stp-port-witness option])])
++AS_IF([test "$enable_ovs_webui_stp_port_witness" = yes], [
++  AS_IF([test "$enable_ovs_webui_witness" != yes],
++        [AC_MSG_ERROR([RSTP Port witness requires the existing Bridge witness])])
++  AC_DEFINE([ENABLE_OVS_WEBUI_STP_PORT_WITNESS], [1],
++            [Build the optional read-only OVS WebUI RSTP Port witness])
+ ])
+ OVS_CHECK_LIBCAPNG
+ OVS_CHECK_LOGDIR
+diff --git a/lib/ovs-webui-witness.h b/lib/ovs-webui-witness.h
+--- a/lib/ovs-webui-witness.h
++++ b/lib/ovs-webui-witness.h
+@@ -32,6 +32,22 @@
+ void rstp_webui_snapshot(const struct rstp *, struct webui_local *);
+ int ofproto_webui_snapshot(struct ofproto *, struct webui_native *);
+
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
++struct rstp_port;
++struct netdev;
++struct webui_rstp_port {
++    struct uuid engine_instance;
++    uint64_t link_seq;
++    uint32_t path_cost;
++    int ifindex;
++    bool participating;
++};
++bool rstp_webui_port_snapshot(const struct rstp *, const struct rstp_port *,
++                              const void *expected_aux, uint32_t *, bool *);
++int ofproto_webui_rstp_port_snapshot(const struct ofproto *, uint16_t,
++                                    const struct netdev *, struct webui_rstp_port *);
++#endif
++
+ struct webui_bridge {
+     bool valid, setter_error;
+     const char *failure;
+diff --git a/lib/rstp.c b/lib/rstp.c
+--- a/lib/rstp.c
++++ b/lib/rstp.c
+@@ -1699,3 +1699,22 @@
+     ovs_mutex_unlock(&rstp_mutex);
+ }
+ #endif
++
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
++bool
++rstp_webui_port_snapshot(const struct rstp *owner, const struct rstp_port *port,
++                        const void *expected_aux, uint32_t *cost,
++                        bool *participating) OVS_EXCLUDED(rstp_mutex)
++{
++    bool bound;
++    ovs_mutex_lock(&rstp_mutex);
++    bound = owner && port && expected_aux && port->rstp == owner
++            && port->aux == expected_aux;
++    if (bound) {
++        *cost = port->port_path_cost;
++        *participating = port->port_enabled && port->rstp_state != RSTP_DISABLED;
++    }
++    ovs_mutex_unlock(&rstp_mutex);
++    return bound;
++}
++#endif
+diff --git a/ofproto/ofproto-provider.h b/ofproto/ofproto-provider.h
+--- a/ofproto/ofproto-provider.h
++++ b/ofproto/ofproto-provider.h
+@@ -748,6 +748,10 @@
+  * EAGAIN (or EWOULDBLOCK or EINPROGRESS) only where the function descriptions
+  * explicitly say those errors are a possibility.  We may relax this
+  * requirement in the future if and when we encounter performance problems. */
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
++struct webui_rstp_port;
++#endif
++
+ struct ofproto_class {
+ /* ## ----------------- ## */
+ /* ## Factory Functions ## */
+@@ -1678,6 +1682,10 @@
+
+ #ifdef ENABLE_OVS_WEBUI_WITNESS
+     int (*webui_snapshot)(struct ofproto *, struct webui_native *);
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
++    int (*webui_rstp_port_snapshot)(const struct ofproto *, ofp_port_t,
++                                   const struct netdev *, struct webui_rstp_port *);
++#endif
+ #endif
+
+     /* Retrieves state of Rapid Spanning Tree Protocol (RSTP) on 'ofproto'.
+diff --git a/ofproto/ofproto.c b/ofproto/ofproto.c
+--- a/ofproto/ofproto.c
++++ b/ofproto/ofproto.c
+@@ -9539,3 +9539,16 @@
+         ? ofproto->ofproto_class->webui_snapshot(ofproto, s) : EOPNOTSUPP;
+ }
+ #endif
++
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
++int
++ofproto_webui_rstp_port_snapshot(const struct ofproto *ofproto, uint16_t port,
++                                const struct netdev *expected,
++                                struct webui_rstp_port *sample)
++{
++    return ofproto->ofproto_class->webui_rstp_port_snapshot
++        ? ofproto->ofproto_class->webui_rstp_port_snapshot(ofproto, u16_to_ofp(port),
++                                                          expected, sample)
++        : EOPNOTSUPP;
++}
++#endif
+diff --git a/ofproto/ofproto-dpif.c b/ofproto/ofproto-dpif.c
+--- a/ofproto/ofproto-dpif.c
++++ b/ofproto/ofproto-dpif.c
+@@ -151,6 +151,9 @@
+     /* Rapid Spanning Tree. */
+     struct rstp_port *rstp_port; /* Rapid Spanning Tree Protocol, if any. */
+     enum rstp_state rstp_state; /* Always RSTP_DISABLED if RSTP not in use. */
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
++    struct uuid webui_rstp_instance;
++#endif
+
+     /* Queue to DSCP mapping. */
+     struct ofproto_port_queue *qdscp;
+@@ -3066,6 +3069,9 @@
+     /* Check if need to add a new port. */
+     if (!rp) {
+         rp = ofport->rstp_port = rstp_add_port(ofproto->rstp);
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
++        uuid_generate(&ofport->webui_rstp_instance);
++#endif
+     }
+
+     rstp_port_set(rp, s->port_num, s->priority, s->path_cost,
+@@ -3076,6 +3082,38 @@
+     /* Synchronize operational status. */
+     rstp_port_set_mac_operational(rp, ofport->up.may_enable);
+ }
++
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
++/* The main thread owns ofport and RSTP object replacement. The native getter
++ * checks the owning engine and current ofport under the protocol mutex. */
++static int
++webui_rstp_port_snapshot(const struct ofproto *ofproto_, ofp_port_t number,
++                        const struct netdev *expected,
++                        struct webui_rstp_port *sample)
++{
++    const struct ofproto_dpif *ofproto = ofproto_dpif_cast(ofproto_);
++    const struct ofport_dpif *port = ofp_port_to_ofport(ofproto, number);
++    if (!ofproto->rstp || ofproto->stp || !port || !port->rstp_port ||
++        !expected || port->up.netdev != expected ||
++        strcmp(netdev_get_type(expected), "system") ||
++        uuid_is_zero(&port->webui_rstp_instance)) {
++        return EOPNOTSUPP;
++    }
++    uint64_t seq = netdev_get_change_seq(expected);
++    int ifindex = netdev_get_ifindex(expected);
++    if (ifindex <= 0 || !seq || seq == UINT64_MAX ||
++        !rstp_webui_port_snapshot(ofproto->rstp, port->rstp_port, port,
++                                  &sample->path_cost, &sample->participating) ||
++        seq != netdev_get_change_seq(expected) ||
++        ifindex != netdev_get_ifindex(expected)) {
++        return EAGAIN;
++    }
++    sample->link_seq = seq;
++    sample->ifindex = ifindex;
++    sample->engine_instance = port->webui_rstp_instance;
++    return 0;
++}
++#endif
+
+ static void
+ get_rstp_port_status(struct ofport *ofport_,
+@@ -7026,6 +7064,9 @@
+     set_rstp,
+ #ifdef ENABLE_OVS_WEBUI_WITNESS
+     webui_snapshot,
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
++    webui_rstp_port_snapshot,
++#endif
+ #endif
+     get_rstp_status,
+     set_rstp_port,
+diff --git a/vswitchd/bridge.c b/vswitchd/bridge.c
+--- a/vswitchd/bridge.c
++++ b/vswitchd/bridge.c
+@@ -78,6 +78,16 @@
+
+ COVERAGE_DEFINE(bridge_reconfigure);
+
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
++struct webui_port_binding {
++    bool valid;
++    struct uuid bridge, port, iface, instance;
++    uint64_t epoch;
++    ofp_port_t ofport;
++    struct webui_rstp_port native;
++};
++#endif
++
+ struct iface {
+     /* These members are always valid.
+      *
+@@ -95,6 +105,9 @@
+     /* These members are valid only within bridge_reconfigure(). */
+     const char *type;           /* Usually same as cfg->type. */
+     const struct ovsrec_interface *cfg;
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
++    struct webui_port_binding webui_rstp;
++#endif
+ };
+
+ struct mirror {
+@@ -298,6 +311,11 @@
+ static void webui_begin(struct bridge *);
+ static void webui_finish(struct bridge *, const struct ovsrec_open_vswitch *);
+ static void webui_show(struct unixctl_conn *, int, const char *[], void *);
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
++static void webui_capture_rstp_port(struct bridge *, struct port *, struct iface *,
++                                    const struct ofproto_port_rstp_settings *);
++static void webui_port_show(struct unixctl_conn *, int, const char *[], void *);
++#endif
+ static struct uuid webui_daemon_instance;
+ static int
+ webui_check(struct bridge *br, int error)
+@@ -539,6 +557,11 @@
+     uuid_generate(&webui_daemon_instance);
+     unixctl_command_register("ovs-webui/stp-witness-v1", "bridge-uuid nonce", 2, 2,
+                              webui_show, NULL);
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
++    unixctl_command_register("ovs-webui/stp-port-witness-v1",
++                             "bridge-uuid port-uuid nonce", 3, 3,
++                             webui_port_show, NULL);
++#endif
+ #endif
+     /* Register unixctl commands. */
+     unixctl_command_register("qos/show-types", "interface", 1, 1,
+@@ -2035,6 +2058,9 @@
+                     VLOG_ERR("port %s: could not enable RSTP", port->name);
+                     continue;
+                 }
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
++                webui_capture_rstp_port(br, port, iface, &port_s);
++#endif
+             }
+         }
+     }
+@@ -5355,4 +5381,7 @@
+
+ #ifdef ENABLE_OVS_WEBUI_WITNESS
+ #include "vswitchd/ovs-webui-witness.inc"
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
++#include "vswitchd/ovs-webui-stp-port-witness.inc"
+ #endif
++#endif
+diff --git a/vswitchd/ovs-webui-stp-port-witness.inc b/vswitchd/ovs-webui-stp-port-witness.inc
+new file mode 100644
+--- /dev/null
++++ b/vswitchd/ovs-webui-stp-port-witness.inc
+@@ -0,0 +1,270 @@
++/* SPDX-License-Identifier: Apache-2.0 */
++/* Optional, main-thread read-only RSTP Port evidence. No write authority. */
++
++static bool
++webui_explicit_port_cost(const struct ovsrec_port *port, uint32_t *cost)
++{
++    const char *raw = smap_get(&port->other_config, "rstp-path-cost");
++    unsigned long long value;
++    if (!raw || raw[0] < '1' || raw[0] > '9' || strlen(raw) > 9 ||
++        strspn(raw, "0123456789") != strlen(raw) ||
++        !str_to_ullong(raw, 10, &value) || value > 200000000) {
++        return false;
++    }
++    *cost = value;
++    return true;
++}
++
++static bool
++webui_exact_rstp_iface(const struct bridge *br, const struct port *port,
++                     const struct iface *iface, const struct ovsrec_port *cfg)
++{
++    return port && iface && port->bridge == br && iface->port == port &&
++        port->cfg == cfg && cfg->n_interfaces == 1 &&
++        ovs_list_is_singleton(&port->ifaces) &&
++        iface->cfg == cfg->interfaces[0] &&
++        ofp_to_u16(iface->ofp_port) > 0 && ofp_to_u16(iface->ofp_port) < 0xff00 &&
++        !strcmp(iface->name, cfg->interfaces[0]->name) &&
++        (!cfg->interfaces[0]->type[0] ||
++         !strcmp(cfg->interfaces[0]->type, "system"));
++}
++
++static bool
++webui_same_rstp_port(const struct webui_port_binding *old,
++                   const struct bridge *br, const struct ovsrec_port *port,
++                   const struct iface *iface, const struct webui_rstp_port *now)
++{
++    return uuid_equals(&old->bridge, &br->cfg->header_.uuid) &&
++        uuid_equals(&old->port, &port->header_.uuid) &&
++        uuid_equals(&old->iface, &port->interfaces[0]->header_.uuid) &&
++        old->ofport == iface->ofp_port && old->native.ifindex == now->ifindex &&
++        old->native.link_seq == now->link_seq &&
++        uuid_equals(&old->native.engine_instance, &now->engine_instance);
++}
++
++/* On successful return from the existing setter for this exact Interface.
++ * The library can ignore a field without setting the provider return code.
++ * Capture only scalar values and UUIDs, never storage addresses. */
++static void
++webui_capture_rstp_port(struct bridge *br, struct port *port, struct iface *iface,
++                       const struct ofproto_port_rstp_settings *settings)
++{
++    struct webui_port_binding *old = &iface->webui_rstp;
++    struct webui_rstp_port native;
++    uint32_t cost;
++
++    old->valid = false;
++    if (!settings->enable || !br->cfg || br->cfg->stp_enable ||
++        !br->cfg->rstp_enable || !port->cfg ||
++        !webui_exact_rstp_iface(br, port, iface, port->cfg) ||
++        !webui_explicit_port_cost(port->cfg, &cost) ||
++        settings->path_cost != cost ||
++        ofproto_webui_rstp_port_snapshot(br->ofproto, ofp_to_u16(iface->ofp_port),
++                                       iface->netdev, &native) ||
++        native.path_cost != cost) {
++        return;
++    }
++    if (!webui_same_rstp_port(old, br, port->cfg, iface, &native)) {
++        uuid_generate(&old->instance);
++    }
++    old->bridge = br->cfg->header_.uuid;
++    old->port = port->cfg->header_.uuid;
++    old->iface = port->cfg->interfaces[0]->header_.uuid;
++    old->epoch = br->webui.configuration_epoch;
++    old->ofport = iface->ofp_port;
++    old->native = native;
++    old->valid = true;
++}
++
++static bool
++webui_port_canonical_uuid(const char *raw, struct uuid *uuid)
++{
++    char text[UUID_LEN + 1];
++    if (!uuid_from_string(uuid, raw)) {
++        return false;
++    }
++    snprintf(text, sizeof text, UUID_FMT, UUID_ARGS(uuid));
++    return !strcmp(text, raw) && !uuid_is_zero(uuid);
++}
++
++static const char *
++webui_port_parent(const struct uuid *id, struct bridge **out, uint64_t *epoch)
++{
++    const struct ovsrec_open_vswitch *root = ovsrec_open_vswitch_first(idl);
++    struct bridge *br = NULL, *candidate;
++    struct webui_native native;
++    char digest[65];
++    uint64_t authority = ovsdb_idl_webui_epoch(idl);
++
++    if (authority == UINT64_MAX || webui_configuration_epoch == UINT64_MAX ||
++        webui_binding_epoch == UINT64_MAX) {
++        return "EPOCH_EXHAUSTED";
++    }
++    if (!ovsdb_idl_is_connected(idl)) {
++        return "IDL_NOT_CONNECTED";
++    }
++    if (ovsdb_idl_is_lock_contended(idl)) {
++        return "IDL_LOCK_CONTENDED";
++    }
++    if (!ovsdb_idl_has_lock(idl)) {
++        return "IDL_LOCK_UNOWNED";
++    }
++    HMAP_FOR_EACH (candidate, node, &all_bridges) {
++        if (uuid_equals(&candidate->webui.configured_uuid, id)) {
++            if (br) {
++                return "BINDING_UNPROVEN";
++            }
++            br = candidate;
++        }
++    }
++    if (!br) {
++        return "BRIDGE_NOT_CONFIGURED";
++    }
++    const struct webui_bridge *b = &br->webui;
++    if (b->setter_error) {
++        return "SETTER_REPORTED_ERROR";
++    }
++    if (b->failure) {
++        return b->failure;
++    }
++    if (!b->valid || !root || !br->cfg || !br->ofproto ||
++        b->configuration_epoch == UINT64_MAX || b->binding_epoch == UINT64_MAX ||
++        !uuid_equals(&b->configured_uuid, &br->cfg->header_.uuid) ||
++        !uuid_equals(&b->root, &root->header_.uuid) ||
++        b->authority_epoch != authority || b->seqno != ovsdb_idl_get_seqno(idl) ||
++        b->next_cfg != root->next_cfg || root->cur_cfg != root->next_cfg) {
++        return "CONFIGURATION_IN_PROGRESS";
++    }
++    if (!webui_digest(br, root, digest) || strcmp(digest, b->digest)) {
++        return "BINDING_UNPROVEN";
++    }
++    if (ofproto_webui_snapshot(br->ofproto, &native) ||
++        !uuid_equals(&native.instance, &b->runtime_instance) ||
++        authority != ovsdb_idl_webui_epoch(idl)) {
++        return "BINDING_UNPROVEN";
++    }
++    if (br->cfg->stp_enable || !br->cfg->rstp_enable ||
++        native.stp_enabled || !native.rstp_enabled) {
++        return "PORT_PROTOCOL_UNSUPPORTED";
++    }
++    *out = br;
++    *epoch = authority;
++    return NULL;
++}
++
++static const char *
++webui_port_sample(struct bridge *br, const struct uuid *id,
++                  const struct iface **out, struct webui_rstp_port *native,
++                  uint32_t *cost)
++{
++    const struct ovsrec_port *cfg = NULL;
++    for (size_t i = 0; i < br->cfg->n_ports; i++) {
++        if (uuid_equals(&br->cfg->ports[i]->header_.uuid, id)) {
++            if (cfg) {
++                return "PORT_BINDING_UNPROVEN";
++            }
++            cfg = br->cfg->ports[i];
++        }
++    }
++    if (!cfg) {
++        return "PORT_NOT_CONFIGURED";
++    }
++    if (cfg->n_interfaces != 1) {
++        return "PORT_BINDING_UNPROVEN";
++    }
++    const struct port *port = port_lookup(br, cfg->name);
++    const struct iface *iface = iface_lookup(br, cfg->interfaces[0]->name);
++    if (!webui_exact_rstp_iface(br, port, iface, cfg)) {
++        return "PORT_BINDING_UNPROVEN";
++    }
++    if (!webui_explicit_port_cost(cfg, cost)) {
++        return "PORT_COST_UNQUALIFIED";
++    }
++    if (ofproto_webui_rstp_port_snapshot(br->ofproto, ofp_to_u16(iface->ofp_port),
++                                       iface->netdev, native)) {
++        return "PORT_BINDING_UNPROVEN";
++    }
++    if (!native->participating) {
++        return "PORT_NOT_PARTICIPATING";
++    }
++    const struct webui_port_binding *bound = &iface->webui_rstp;
++    if (!bound->valid || bound->epoch != br->webui.configuration_epoch ||
++        !webui_same_rstp_port(bound, br, cfg, iface, native) ||
++        uuid_is_zero(&bound->instance)) {
++        return "PORT_BINDING_UNPROVEN";
++    }
++    if (bound->native.path_cost != *cost || native->path_cost != *cost) {
++        return "PORT_COST_UNPROVEN";
++    }
++    *out = iface;
++    return NULL;
++}
++
++static void
++webui_port_show(struct unixctl_conn *conn, int argc OVS_UNUSED,
++                const char *argv[], void *aux OVS_UNUSED)
++{
++    struct uuid bridge_id, port_id;
++    if (!webui_port_canonical_uuid(argv[1], &bridge_id) ||
++        !webui_port_canonical_uuid(argv[2], &port_id) ||
++        strlen(argv[3]) != 64 || strspn(argv[3], "0123456789abcdef") != 64) {
++        unixctl_command_reply_error(conn, "INVALID_WITNESS_ARGUMENT");
++        return;
++    }
++
++    struct bridge *br = NULL, *checked = NULL;
++    const struct iface *iface = NULL;
++    struct webui_rstp_port native = {0};
++    uint32_t cost = 0;
++    uint64_t authority = 0, after = 0;
++    const char *reason = webui_port_parent(&bridge_id, &br, &authority);
++    if (!reason) {
++        reason = webui_port_sample(br, &port_id, &iface, &native, &cost);
++    }
++    if (!reason) {
++        reason = webui_port_parent(&bridge_id, &checked, &after);
++        if (!reason && (br != checked || authority != after ||
++            netdev_get_change_seq(iface->netdev) != native.link_seq ||
++            netdev_get_ifindex(iface->netdev) != native.ifindex)) {
++            reason = "PORT_BINDING_UNPROVEN";
++        }
++    }
++
++    struct json *reply = json_object_create();
++    json_object_put_string(reply, "schema_version", "ovs-webui.stp-port-witness.v1");
++    json_object_put_string(reply, "nonce", argv[3]);
++    if (reason) {
++        json_object_put_string(reply, "state", "withheld");
++        json_object_put_string(reply, "reason", reason);
++    } else {
++        const struct webui_bridge *b = &br->webui;
++        const struct webui_port_binding *bound = &iface->webui_rstp;
++        struct json *fence = json_object_create();
++        struct json *port = json_object_create();
++        json_object_put_string(reply, "state", "known");
++        json_object_put(reply, "fence", fence);
++        json_object_put(reply, "port", port);
++        webui_uuid(fence, "daemon_instance_id", &webui_daemon_instance);
++        webui_uuid(fence, "database_root_uuid", &b->root);
++        webui_number(fence, "authority_epoch", authority);
++        webui_number(fence, "idl_seqno", b->seqno);
++        webui_uuid(fence, "bridge_uuid", &b->configured_uuid);
++        webui_uuid(fence, "bridge_runtime_instance_id", &b->runtime_instance);
++        webui_number(fence, "bridge_binding_epoch", b->binding_epoch);
++        webui_number(fence, "configuration_epoch", b->configuration_epoch);
++        webui_number(fence, "root_next_cfg", b->next_cfg);
++        json_object_put_string(fence, "runtime_input_digest", b->digest);
++        webui_uuid(port, "ovs_uuid", &bound->port);
++        webui_uuid(port, "interface_uuid", &bound->iface);
++        json_object_put(port, "ofport", json_integer_create(ofp_to_u16(bound->ofport)));
++        json_object_put(port, "ifindex", json_integer_create(native.ifindex));
++        webui_uuid(port, "runtime_instance_id", &bound->instance);
++        json_object_put_string(port, "protocol", "rstp");
++        json_object_put(port, "configured_path_cost", json_integer_create(cost));
++        json_object_put(port, "installed_path_cost", json_integer_create(native.path_cost));
++    }
++    char *text = json_to_string(reply, JSSF_SORT);
++    unixctl_command_reply(conn, text);
++    free(text);
++    json_destroy(reply);
++}

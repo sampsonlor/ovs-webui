@@ -29,7 +29,7 @@ func (j Job) lifecycleAssessment() (json.RawMessage, error) {
 		Job: j.ID, Owner: j.Owner, Request: j.RequestID, Epoch: j.RequestEpoch,
 		Correlation: j.Correlation, PlanSHA256: inspection.Plan.SHA256(),
 	}
-	if lifecycle.ReconcileInspection(expected, &inspection.Result) != lifecycle.InspectionRecorded {
+	if !inspection.Plan.ValidStageInputs() || lifecycle.ReconcileInspection(expected, &inspection.Result) != lifecycle.InspectionRecorded {
 		return nil, apitypes.Fail(503, "LIFECYCLE_PREFLIGHT_EVIDENCE_INVALID")
 	}
 	return inspection.Result.EvidenceJSON, nil

@@ -4246,6 +4246,7 @@ test('existing Safe Apply supports tablet review and mobile rollback without new
   expect((await page.goto(applyURL))?.status()).toBe(200);
   await expect(page).toHaveURL(applyURL);
   await awaiting(page);
+  await expect(page.getByText('Server confirmation deadline', { exact: true })).toBeVisible();
   await screen(page, 'safe-apply-tablet');
   await expect(
     page.getByRole('button', { name: 'Confirm configuration', exact: true }),
@@ -4267,6 +4268,8 @@ test('existing Safe Apply supports tablet review and mobile rollback without new
     'href', '/changes/transactions/' + receipt.resource_ref.id,
   );
   await expect(changeStrip.getByText('已暂存', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('safe-state')).toHaveText('已回滚');
+  await expect(page.getByText('服务端确认截止时间', { exact: true })).toHaveCount(0);
   await screen(page, 'safe-apply-mobile-zh');
 });
 

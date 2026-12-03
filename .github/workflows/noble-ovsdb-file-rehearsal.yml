@@ -12,6 +12,8 @@ on:
       - tests/packaging/NOBLE_STOCK_CANDIDATE_INSTALL.md
       - tests/packaging/NOBLE_STOCK_FORWARD_TRANSITION.md
       - tests/packaging/noble_stock_transition.py
+      - tests/packaging/noble_stock_dispatch_recovery.py
+      - tests/packaging/test_noble_stock_dispatch_recovery.py
       - tests/packaging/noble_stock_reverse.py
       - tests/packaging/test_noble_stock_reverse.py
       - tests/packaging/noble_stock_writer_fence.py
@@ -46,6 +48,10 @@ on:
         description: Run the installed candidate check and the separate stock forward transition rehearsal
         type: boolean
         default: false
+      validate_stock_dispatch_recovery:
+        description: Interrupt the isolated forward reply and reconcile the one native attempt after restart
+        type: boolean
+        default: false
       validate_stock_reverse_recovery:
         description: Run stock candidate, forward and exact prior-package downgrades with private recovery
         type: boolean
@@ -63,7 +69,7 @@ jobs:
     name: Native Noble OVSDB file, daemon and reboot rehearsal (${{ matrix.arch }})
     if: github.repository == 'sampsonlor/ovs-webui'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ inputs.validate_private_writer_fence && 85 || inputs.validate_stock_reverse_recovery && 80 || inputs.validate_stock_forward_transition && 70 || 45 }}
+    timeout-minutes: ${{ inputs.validate_private_writer_fence && inputs.validate_stock_dispatch_recovery && 88 || inputs.validate_private_writer_fence && 85 || inputs.validate_stock_reverse_recovery && inputs.validate_stock_dispatch_recovery && 83 || inputs.validate_stock_reverse_recovery && 80 || inputs.validate_stock_dispatch_recovery && 75 || inputs.validate_stock_forward_transition && 70 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -95,7 +101,7 @@ jobs:
             test_noble_ovs_transition_inputs test_noble_ovs_conversion_rehearsal \
             test_noble_ovs_daemon_rehearsal test_noble_ovs_boot_rehearsal test_noble_apt_candidate \
             test_noble_stock_candidate_install test_noble_stock_transition test_noble_stock_reverse \
-            test_noble_stock_writer_fence
+            test_noble_stock_writer_fence test_noble_stock_dispatch_recovery
       - name: Prepare QEMU tools on the disposable runner
         shell: bash
         env:
@@ -228,7 +234,7 @@ jobs:
         if: >-
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
           (github.event_name == 'workflow_dispatch' && (inputs.validate_stock_candidate_install ||
-          inputs.validate_stock_forward_transition || inputs.validate_stock_reverse_recovery || inputs.validate_private_writer_fence))
+          inputs.validate_stock_forward_transition || inputs.validate_stock_dispatch_recovery || inputs.validate_stock_reverse_recovery || inputs.validate_private_writer_fence))
         timeout-minutes: 22
         shell: bash
         env:
@@ -280,7 +286,7 @@ jobs:
         if: >-
           (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
           (github.event_name == 'workflow_dispatch' && (inputs.validate_stock_candidate_install ||
-          inputs.validate_stock_forward_transition || inputs.validate_stock_reverse_recovery || inputs.validate_private_writer_fence))
+          inputs.validate_stock_forward_transition || inputs.validate_stock_dispatch_recovery || inputs.validate_stock_reverse_recovery || inputs.validate_private_writer_fence))
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: noble-${{ matrix.arch }}-stock-candidate-install
@@ -290,14 +296,15 @@ jobs:
 
       - name: Validate installed prior-to-candidate transition in a separate Noble overlay
         id: stock-forward-witness
-        if: github.event_name == 'workflow_dispatch' && (inputs.validate_stock_forward_transition || inputs.validate_stock_reverse_recovery || inputs.validate_private_writer_fence)
-        timeout-minutes: ${{ inputs.validate_private_writer_fence && 34 || inputs.validate_stock_reverse_recovery && 31 || 25 }}
+        if: github.event_name == 'workflow_dispatch' && (inputs.validate_stock_forward_transition || inputs.validate_stock_dispatch_recovery || inputs.validate_stock_reverse_recovery || inputs.validate_private_writer_fence)
+        timeout-minutes: ${{ inputs.validate_private_writer_fence && inputs.validate_stock_dispatch_recovery && 37 || inputs.validate_private_writer_fence && 34 || inputs.validate_stock_reverse_recovery && inputs.validate_stock_dispatch_recovery && 34 || inputs.validate_stock_reverse_recovery && 31 || inputs.validate_stock_dispatch_recovery && 28 || 25 }}
         shell: bash
         env:
           NOBLE_SIGNED_WORK: ${{ steps.noble-evidence.outputs.signed_work }}
           OVS_WEBUI_CI_NOBLE_STOCK_TRANSITION: '1'
           NOBLE_REVERSE_RECOVERY: ${{ inputs.validate_stock_reverse_recovery || inputs.validate_private_writer_fence }}
           NOBLE_PRIVATE_WRITER_FENCE: ${{ inputs.validate_private_writer_fence }}
+          NOBLE_STOCK_DISPATCH_RECOVERY: ${{ inputs.validate_stock_dispatch_recovery }}
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(uname -m)" = "$FIXTURE_MACHINE"
@@ -323,6 +330,10 @@ jobs:
             mkdir -m 0700 "$writer"
             flags+=(--writer-fence)
             budget=32m
+          fi
+          if [ "$NOBLE_STOCK_DISPATCH_RECOVERY" = true ]; then
+            flags+=(--dispatch-recovery)
+            budget="$(( ${budget%m} + 3 ))m"
           fi
           result=0
           timeout --kill-after=10s "$budget" python3 -B tests/packaging/noble_stock_transition.py run \
@@ -393,6 +404,18 @@ jobs:
               and $r.post_reboot.canonical_published == false
               and ($r.post_reboot.masked_inactive | length) == 8
           ' "$report/stock-forward-transition.json" >/dev/null
+          if [ "$NOBLE_STOCK_DISPATCH_RECOVERY" = true ]; then
+            jq -e '
+              . as $r | .dispatch_recovery as $d
+              | $d.scope == "isolated-native-noble-stock-dispatch-recovery"
+              and $d.prepared == "prepared-only" and $d.status == "candidate-observed"
+              and $d.dispatch_state == "completed" and $d.canonical_published == false
+              and $d.boot_id == $r.boot_ids.before and $d.reopened_boot_id == $r.boot_ids.after
+              and $d.missing_reply_exit == 79 and $d.duplicate_exit == 80
+              and ([$d.admission_sha256,$d.archive_set_sha256,$d.dispatch_sha256,$d.completion_sha256]
+                   | all(type == "string" and test("^[0-9a-f]{64}$")))
+            ' "$report/stock-forward-transition.json" >/dev/null
+          fi
           cp "$installed/stock-apt-inputs.json" "$installed/signed-inputs.json" "$report/"
           jq -n --arg commit "$FIXTURE_REVISION" --arg arch "$FIXTURE_ARCH" \
             --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \

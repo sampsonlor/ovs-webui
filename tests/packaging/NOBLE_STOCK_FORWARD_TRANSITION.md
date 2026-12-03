@@ -15,3 +15,24 @@ The optional workflow runs a forward transition after the exact signed candidate
 Dispatch the existing native Noble workflow with `validate_stock_forward_transition=true`. This option automatically enables the separate initial candidate installation. The installed-candidate result and the forward transition have distinct reports and artifact names. Each forward cell is limited to 24 minutes after the existing checks and retains `stock-forward-transition.json`, both signed receipts and the exact source commit metadata in `noble-<arch>-stock-forward-transition`. An unreadable or altered source receipt, changed plan, foreign action, unsettled inventory, broken service fence or changed target causes the disposable overlay to be discarded.
 
 This rehearsal actually invokes local dpkg only within the authenticated guest. Its APT steps establish strictly admitted resolver behavior. It does not cover a production APT executor, actual native package downgrade, an in-place DB restore, or recovery from a partly applied package transaction.
+
+### Reply interruption and one native attempt
+
+Enable `validate_stock_dispatch_recovery` to run the forward rehearsal with a separate durable admission and
+read-only recovery command on both native runners. The same option can be combined with reverse recovery.
+The ordinary checks retain their existing gates. The optional forward step uses a 27-minute command budget
+and 75-minute job cap when selected by itself. Its result appears under `dispatch_recovery` in the signed-input
+forward artifact, including the original and reopened boot, exact archive set, admission, dispatch and completion digests.
+
+Inside the authenticated disposable guest, the admitted plan binds the same six signed archive hashes used by the
+Manager's staged inspection record, the exact APT actions and source status, boot and overlay identity, and the
+private native prior seal. Reopen the durable preparation in a new process before selecting the existing upgrade path.
+The package action syncs an exclusive marker before the previously reviewed local dpkg command. After the existing
+candidate witness is complete and synced, the guest process exits without returning the usual success JSON. Attempting
+the original token again stops at the marker. A read-only guest command then checks the settled package delta, the
+signed installed native tools, the sealed prior file and the closed candidate. That command repeats after reboot
+and before any optional package reversal.
+
+Partial state with an intent and missing completion remains unknown. The isolated test only replaces the successful
+forward command's response, and local tests cover the incomplete state with fixtures. A real crash during dpkg,
+Manager integration, canonical writer exclusion, and a physical management path need separate evidence.

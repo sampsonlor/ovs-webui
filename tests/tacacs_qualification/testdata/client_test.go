@@ -1,16 +1,78 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"net"
 	"testing"
 	"time"
 )
+
+func TestManagerFixtureIssuesOnlyForItsApprovedRequest(t *testing.T) {
+	now := time.Now().UTC()
+	issuer, err := newIdentity(2, "Ephemeral Manager fixture issuer", nil, 0, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: "127.0.0.1"}, IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+	}
+	requestPEM := func() []byte {
+		t.Helper()
+		der, err := x509.CreateCertificateRequest(rand.Reader, request, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
+	}
+	raw, err := issueManagerFixtureCertificate(requestPEM(), issuer, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicKey, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(leaf.RawSubjectPublicKeyInfo, publicKey) || leaf.SerialNumber.Int64() != 16 ||
+		leaf.Subject.CommonName != "127.0.0.1" ||
+		leaf.KeyUsage != x509.KeyUsageDigitalSignature || len(leaf.ExtKeyUsage) != 1 ||
+		leaf.ExtKeyUsage[0] != x509.ExtKeyUsageClientAuth {
+		t.Fatal("issued fixture leaf broadened or changed the approved client identity")
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(issuer.cert)
+	if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: now, DNSName: "127.0.0.1",
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		t.Fatal(err)
+	}
+	request.DNSNames = []string{"unapproved.fixture.invalid"}
+	if denied, err := issueManagerFixtureCertificate(requestPEM(), issuer, now); err == nil || len(denied) != 0 {
+		t.Fatal("fixture signed an unapproved extra name")
+	}
+	request.DNSNames = nil
+	request.IPAddresses = []net.IP{net.IPv4(127, 0, 0, 2)}
+	if denied, err := issueManagerFixtureCertificate(requestPEM(), issuer, now); err == nil || len(denied) != 0 {
+		t.Fatal("fixture signed an unapproved IP")
+	}
+}
 
 func TestDestinationAllowlist(t *testing.T) {
 	for _, permitted := range []string{serverAddr, stallAddr, closedAddr} {

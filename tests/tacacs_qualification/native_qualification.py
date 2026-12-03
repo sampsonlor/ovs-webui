@@ -1,6 +1,7 @@
 """Opt-in, hosted-only qualification for the pinned TACACS+ interop fixture."""
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ import platform
 import re
 import shutil
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -56,6 +58,28 @@ CLIENT_CRL_RESULTS = {
 }
 HERE = Path(__file__).resolve().parent
 HOST_NETNS = Path("/proc/self/ns/net")
+MANAGER_DESTINATION = "127.0.0.1:1300"
+MANAGER_LISTENER = {("tcp", "0100007F:0514")}
+MANAGER_TLS_OUTCOMES = {
+    "TACACS_LIVE_TLS_BOUND_HANDSHAKES_OBSERVED": "observed",
+    "TACACS_LIVE_PEER_RECEIPT_UNOBSERVED": "withheld",
+    "TACACS_LIVE_MISSING_CERTIFICATE_REFUSAL_UNPROVEN": "withheld",
+    "TACACS_LIVE_UNTRUSTED_CERTIFICATE_REFUSAL_UNPROVEN": "withheld",
+    "TACACS_LIVE_CLIENT_CERTIFICATE_NOT_REQUESTED": "withheld",
+    "TACACS_LIVE_TRANSPORT_UNAVAILABLE": "withheld",
+    "TACACS_LIVE_SERVER_TRUST_UNPROVEN": "withheld",
+    "TACACS_LIVE_CLIENT_NOT_ADMITTED": "withheld",
+    "TACACS_LIVE_UNEXPECTED_APPLICATION_DATA": "withheld",
+}
+MANAGER_PAP_OUTCOMES = {
+    "TACACS_PAP_TRIAL_ACCEPTED": "accepted",
+    "TACACS_PAP_TRIAL_REJECTED": "rejected",
+    "TACACS_PAP_TRIAL_PROVIDER_ERROR": "provider-error",
+    "TACACS_PAP_TRIAL_TIMED_OUT": "withheld",
+    "TACACS_PAP_TRIAL_UNAVAILABLE": "withheld",
+    "TACACS_PAP_TRIAL_INVALID_REPLY": "withheld",
+    **{reason: status for reason, status in MANAGER_TLS_OUTCOMES.items() if status == "withheld"},
+}
 
 
 def require(predicate, reason):
@@ -326,7 +350,229 @@ def run_fixture_case(client, directory, name):
     return quiet([client, directory, name], timeout=7, stage=f"fixture client failed: {name}", capture=True).decode("ascii").strip()
 
 
-def qualification(archive):
+def exact_fixture_file(path, owner, maximum):
+    # Root consumes only stable bounded files reached without following any
+    # symlink. The fixture binaries and signed public files are copied out of
+    # the unprivileged directory before Manager can use them.
+    require(path.is_absolute() and all(part not in ("..", ".") for part in path.parts),
+            "invalid Manager fixture input path")
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    directory = os.open("/", dir_flags)
+    try:
+        for part in path.parts[1:-1]:
+            child = os.open(part, dir_flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+        with os.fdopen(os.open(path.name, flags, dir_fd=directory), "rb") as file:
+            before = os.fstat(file.fileno())
+            require(stat.S_ISREG(before.st_mode) and before.st_uid == owner and before.st_nlink == 1 and
+                    not before.st_mode & 0o022 and 0 < before.st_size <= maximum,
+                    "unsafe Manager fixture input")
+            data = file.read(maximum + 1)
+            after = os.fstat(file.fileno())
+            require(len(data) == before.st_size == after.st_size and
+                    before.st_mtime_ns == after.st_mtime_ns and before.st_ctime_ns == after.st_ctime_ns,
+                    "Manager fixture input changed")
+            return data
+    finally:
+        os.close(directory)
+
+
+def write_fixture_file(path, data, mode=0o600, owner=None):
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    with os.fdopen(descriptor, "wb") as file:
+        file.write(data)
+        file.flush()
+        if owner is not None:
+            os.fchown(file.fileno(), *owner)
+    return {"path": str(path), "sha256": digest(data)}
+
+
+def write_fixture_manifest(path, content):
+    return write_fixture_file(path, json.dumps(content, sort_keys=True, separators=(",", ":")).encode("ascii"))
+
+
+def manager_invocation(binary, database, args, *, input_bytes=None):
+    command = [binary, "--database", database, *args]
+    result = subprocess.run(command, input=input_bytes,
+                            stdin=subprocess.DEVNULL if input_bytes is None else None,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=25, cwd=database.parent)
+    require(len(result.stdout) <= 4096, "oversized Manager fixture response")
+    return result
+
+
+def manager_cli_report(result, scope, outcomes):
+    require(len(result.stdout) <= 1024, "invalid Manager fixture response")
+    try:
+        report = json.loads(result.stdout)
+    except (ValueError, UnicodeError):
+        raise ValueError("invalid Manager fixture response") from None
+    require(isinstance(report, dict) and set(report) == {"scope", "status", "reason"} and
+            all(isinstance(value, str) for value in report.values()) and report["scope"] == scope and
+            outcomes.get(report["reason"]) == report["status"] and
+            result.returncode == (0 if report["status"] in ("admitted", "observed", "accepted") else 1),
+            "unexpected Manager fixture outcome")
+    return report
+
+
+def manager_fixture_gate(tls, correct, incorrect):
+    if tls["status"] == "observed" and correct["status"] == "accepted" and incorrect["status"] == "rejected":
+        return "compatible"
+    guards = {
+        "TACACS_LIVE_PEER_RECEIPT_UNOBSERVED": "upstream-receipt-unobserved",
+        "TACACS_LIVE_MISSING_CERTIFICATE_REFUSAL_UNPROVEN": "upstream-missing-certificate-control-unproven",
+        "TACACS_LIVE_UNTRUSTED_CERTIFICATE_REFUSAL_UNPROVEN": "upstream-untrusted-certificate-control-unproven",
+        "TACACS_LIVE_CLIENT_CERTIFICATE_NOT_REQUESTED": "upstream-client-certificate-not-requested",
+    }
+    if correct["status"] == incorrect["status"] == "withheld" and correct["reason"] == incorrect["reason"]:
+        if tls["status"] == "withheld" and tls["reason"] == correct["reason"] and tls["reason"] in guards:
+            return guards[tls["reason"]]
+        if tls["status"] == "observed" and correct["reason"] == "TACACS_LIVE_PEER_RECEIPT_UNOBSERVED":
+            return "pap-connection-receipt-unobserved"
+    return "manager-interop-unproven"
+
+
+def verify_manager_evidence(result, digest):
+    fields = {"status", "manager_sha256", "tls", "correct_password", "wrong_password",
+              "upstream_control", "credential_counts"}
+    require(isinstance(result, dict) and set(result) == fields and result["manager_sha256"] == digest and
+            result["upstream_control"] == {"pass": "pap-pass", "fail": "pap-fail"} and
+            result["credential_counts"] == {"grants": 0, "auth_grants": 0, "api_tokens": 0},
+            "Manager worker evidence differs")
+    require(all(type(count) is int for count in result["credential_counts"].values()), "Manager worker evidence differs")
+    reports = []
+    for field, outcomes in (("tls", MANAGER_TLS_OUTCOMES), ("correct_password", MANAGER_PAP_OUTCOMES),
+                            ("wrong_password", MANAGER_PAP_OUTCOMES)):
+        reason = result[field]
+        require(isinstance(reason, str) and reason in outcomes, "Manager worker evidence differs")
+        reports.append({"reason": reason, "status": outcomes[reason]})
+    require(result["status"] == manager_fixture_gate(*reports), "Manager worker evidence differs")
+
+
+def manager_grant_counts(database):
+    # The database was created under the root-only fixture and is closed by
+    # every command. No row or credential is projected to the artifact.
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        db.execute("PRAGMA query_only=ON")
+        counts = {
+            "grants": db.execute("SELECT count(*) FROM grants").fetchone()[0],
+            "auth_grants": db.execute("SELECT count(*) FROM auth_grants").fetchone()[0],
+            "api_tokens": db.execute("SELECT count(*) FROM api_tokens").fetchone()[0],
+        }
+    require(all(count == 0 for count in counts.values()), "Manager fixture created a credential")
+    return counts
+
+
+def run_manager_interop(daemon, client, work, manager, manager_sha, owner, outer):
+    require(hosted() and os.getuid() == 0 and os.getpid() == 1 and all(0 < id < 2**32 - 1 for id in owner) and
+            re.fullmatch(r"net:\[[0-9]+\]", outer) and HOST_NETNS.readlink().as_posix() != outer,
+            "Manager interop requires the isolated hosted namespace")
+    require([name for _, name in socket.if_nameindex()] == ["lo"] and not listener_set() and
+            work.is_absolute() and work.resolve() == work and work.stat().st_uid == owner[0] and
+            stat.S_IMODE(work.stat().st_mode) == 0o700 and daemon.is_relative_to(work) and client == work / "client",
+            "unexpected Manager fixture namespace or paths")
+    raw_binary = exact_fixture_file(manager, owner[0], 64 << 20)
+    require(re.fullmatch(r"[a-f0-9]{64}", manager_sha) and digest(raw_binary) == manager_sha,
+            "Manager executable digest differs")
+    quiet(["/usr/sbin/ip", "link", "set", "dev", "lo", "up"], timeout=3,
+          stage="Manager fixture loopback setup failed")
+    drop = ["/usr/bin/setpriv", "--reuid", str(owner[0]), "--regid", str(owner[1]), "--clear-groups", "--no-new-privs",
+            "/usr/bin/env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "GITHUB_ACTIONS=true",
+            "RUNNER_ENVIRONMENT=github-hosted", "OVS_TACACS_OUTER_NETNS=" + outer]
+    with tempfile.TemporaryDirectory(prefix="ovs-tacacs-manager-", dir="/var/lib") as folder:
+        root = Path(folder)
+        root.chmod(0o711)
+        private = root / "manager"
+        fixture = root / "upstream"
+        private.mkdir(mode=0o700)
+        fixture.mkdir(mode=0o700)
+        os.chown(fixture, *owner)
+        markers = fixture / "revocation-markers"
+        markers.mkdir(mode=0o700)
+        os.chown(markers, *owner)
+        binary = private / "ovs-mgrd"
+        write_fixture_file(binary, raw_binary, mode=0o700)
+        database = private / "manager.db"
+        os.umask(0o077)
+        for operation in ("--init-database", "--init-secret-store"):
+            result = manager_invocation(binary, database, [operation])
+            require(result.returncode == 0 and not result.stdout, "Manager fixture database setup failed")
+        csr = manager_invocation(binary, database, ["--prepare-tacacs-client-csr", "127.0.0.1"])
+        require(csr.returncode == 0 and csr.stdout.startswith(b"-----BEGIN CERTIFICATE REQUEST-----\n"),
+                "Manager fixture CSR preparation failed")
+        write_fixture_file(fixture / "manager-client.csr", csr.stdout, owner=owner)
+        quiet([*drop, client, fixture, "provision-manager"], timeout=10, stage="Manager fixture CA issuance failed")
+
+        def public(name, limit):
+            return write_fixture_file(private / name, exact_fixture_file(fixture / name, owner[0], limit))
+
+        client_admission = write_fixture_manifest(private / "client-admission.json", {
+            "format": "ovs-webui.tacacs-client-certificate.v1", "client_name": "127.0.0.1",
+            "anchor": public("client-ca.der", 16 << 10),
+            "client_chain": [public("manager-client.der", 16 << 10)],
+            "issuer_crls": [public("client-clear.crl", 256 << 10)],
+        })
+        server_trust = write_fixture_manifest(private / "server-trust.json", {
+            "format": "ovs-webui.tacacs-server-trust.v1", "peer_name": "aaa.fixture.invalid",
+            "anchor": public("server-ca.der", 16 << 10),
+            "peer_chain": [public("manager-server.der", 16 << 10)],
+            "issuer_crls": [public("current.crl", 256 << 10)],
+        })
+        admitted = manager_invocation(binary, database, [
+            "--admit-tacacs-client-certificate", client_admission["path"], "--tacacs-client-certificate-sha256",
+            client_admission["sha256"],
+        ])
+        manager_cli_report(admitted, "staged-tacacs-client-certificate", {"TACACS_CLIENT_CERTIFICATE_ADMITTED": "admitted"})
+        password = exact_fixture_file(fixture / "fixture-password", owner[0], 64)
+        require(re.fullmatch(rb"[a-f0-9]{40}", password), "invalid synthetic fixture provisioning")
+        config = fixture / "tac_plus-ng.cfg"
+        write_fixture_file(config, render_config(fixture, password.decode("ascii")).encode("ascii"), owner=owner)
+        quiet([*drop, daemon, "-D", "-P", config], timeout=10, stage="Manager fixture upstream profile rejected")
+        with subprocess.Popen([*drop, daemon, config], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL) as server:
+            try:
+                deadline = time.monotonic() + 10
+                while listener_set() != MANAGER_LISTENER:
+                    require(server.poll() is None and time.monotonic() < deadline,
+                            "Manager fixture exact upstream listener unavailable")
+                    time.sleep(0.05)
+                reference = {}
+                for case, outcome in (("pass", "pap-pass"), ("fail", "pap-fail")):
+                    actual = quiet([*drop, client, fixture, case], timeout=7, stage="Manager fixture upstream control failed",
+                                   capture=True).strip()
+                    require(actual == outcome.encode("ascii"), "Manager fixture upstream control differs")
+                    reference[case] = outcome
+                common = {"destination": MANAGER_DESTINATION, "server_trust": server_trust, "client_admission": client_admission}
+                live = write_fixture_manifest(private / "live.json", {
+                    **common, "format": "ovs-webui.tacacs-live-tls.v1",
+                })
+                trial = write_fixture_manifest(private / "trial.json", {
+                    **common, "format": "ovs-webui.tacacs-pap-trial.v1", "trial_principal": "interopfixture",
+                })
+                tls = manager_cli_report(manager_invocation(binary, database, [
+                    "--inspect-tacacs-live-tls", live["path"], "--tacacs-live-tls-sha256", live["sha256"],
+                ]), "tacacs-live-tls-transport", MANAGER_TLS_OUTCOMES)
+                args = ["--qualify-tacacs-login", trial["path"], "--tacacs-live-tls-sha256", trial["sha256"]]
+                correct = manager_cli_report(manager_invocation(binary, database, args, input_bytes=password + b"\n"),
+                                             "tacacs-provider-login-trial", MANAGER_PAP_OUTCOMES)
+                incorrect = manager_cli_report(manager_invocation(binary, database, args, input_bytes=b"x" + password[1:] + b"\n"),
+                                               "tacacs-provider-login-trial", MANAGER_PAP_OUTCOMES)
+                require(listener_set() == MANAGER_LISTENER, "Manager fixture has unexpected listener")
+            finally:
+                if server.poll() is None:
+                    server.terminate()
+                    try:
+                        server.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        server.kill()
+                        server.wait(timeout=3)
+        return {"status": manager_fixture_gate(tls, correct, incorrect), "manager_sha256": manager_sha,
+                "tls": tls["reason"], "correct_password": correct["reason"], "wrong_password": incorrect["reason"],
+                "upstream_control": reference, "credential_counts": manager_grant_counts(database)}
+
+
+def qualification(archive, manager=None, manager_sha=None):
     require(hosted() and os.getuid() > 0, "requires an unprivileged hosted Ubuntu 24.04 runner")
     outer = HOST_NETNS.readlink().as_posix()
     temporary = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -350,6 +596,22 @@ exec /usr/bin/setpriv --reuid "$2" --regid "$3" --clear-groups --no-new-privs \
         evidence = json.loads(result.stdout)
         require(evidence == {"cases": CASE_RESULTS, "signed_client_crl_import": CLIENT_CRL_RESULTS},
                 "private worker evidence differs")
+        if manager is not None:
+            # Give sudo a single stable script snapshot. The root interpreter
+            # never reopens a Python file in the unprivileged checkout.
+            script = HERE / "native_qualification.py"
+            worker = "import sys\n__file__ = sys.argv.pop(1)\n" + exact_fixture_file(script, os.getuid(), 64 << 10).decode("utf-8")
+            args = ["sudo", "-n", "--", "unshare", "--net", "--pid", "--fork", "--kill-child", "--mount-proc",
+                    "/usr/bin/env", "-i", "PATH=/usr/sbin:/usr/bin:/sbin:/bin", "GITHUB_ACTIONS=true",
+                    "RUNNER_ENVIRONMENT=github-hosted", "OVS_TACACS_OUTER_NETNS=" + outer,
+                    "/usr/bin/python3", "-I", "-B", "-c", worker, str(script),
+                    "--private-manager-worker", str(daemon), str(client), str(work), str(manager), manager_sha,
+                    str(os.getuid()), str(os.getgid())]
+            result = subprocess.run(args, timeout=120, stdin=subprocess.DEVNULL, capture_output=True)
+            require(result.returncode == 0, approved_worker_failure(result.stderr))
+            compatibility = json.loads(result.stdout)
+            verify_manager_evidence(compatibility, manager_sha)
+            evidence["manager_compatibility"] = compatibility
         return {"source_commit": SOURCE_COMMIT, "source_sha256": SOURCE_SHA256,
                 "daemon_sha256": digest(small_file(daemon, 32 << 20)),
                 "mavis_sha256": digest(small_file(work / "runtime-lib" / "libmavis.so", 16 << 20)),
@@ -373,6 +635,24 @@ def approved_worker_failure(stderr):
         return message
     safe.update(f"fixture client failed: {name}" for name in CASE_RESULTS.keys() | CLIENT_CRL_RESULTS.keys())
     safe.update(f"unexpected signed client CRL result for {name}" for name in CLIENT_CRL_RESULTS)
+    safe.update({
+        "Manager interop requires the isolated hosted namespace", "unexpected Manager fixture namespace or paths",
+        "unsafe Manager fixture input", "Manager fixture input changed", "Manager executable digest differs",
+        "Manager fixture loopback setup failed", "Manager fixture database setup failed", "Manager fixture CSR preparation failed",
+        "Manager fixture CA issuance failed", "invalid synthetic fixture provisioning", "Manager fixture upstream profile rejected",
+        "Manager fixture exact upstream listener unavailable", "Manager fixture upstream control failed",
+        "Manager fixture upstream control differs", "Manager fixture has unexpected listener", "Manager fixture created a credential",
+        "invalid Manager fixture response", "unexpected Manager fixture outcome", "oversized Manager fixture response",
+    })
+    safe.update({
+        "Manager interop requires the isolated hosted namespace", "unexpected Manager fixture namespace or paths",
+        "invalid Manager fixture input path", "unsafe Manager fixture input", "Manager fixture input changed",
+        "Manager executable digest differs", "Manager fixture loopback setup failed", "Manager fixture database setup failed",
+        "Manager fixture CSR preparation failed", "Manager fixture CA issuance failed", "Manager fixture upstream profile rejected",
+        "Manager fixture exact upstream listener unavailable", "Manager fixture upstream control failed",
+        "Manager fixture upstream control differs", "Manager fixture has unexpected listener", "oversized Manager fixture response",
+        "invalid Manager fixture response", "unexpected Manager fixture outcome", "Manager fixture created a credential",
+    })
     if message in safe or re.fullmatch(re.escape(CONFIG_REJECTED) +
                                        r"(?: at line [1-9][0-9]{0,2})? \(exit -?[1-9][0-9]{0,2}\)", message):
         return message
@@ -382,18 +662,30 @@ def approved_worker_failure(stderr):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path)
+    parser.add_argument("--manager-binary", type=Path, help="exact Manager executable built from the reviewed checkout")
+    parser.add_argument("--manager-sha256", help="independent SHA-256 of the reviewed Manager executable")
     parser.add_argument("--private-worker", nargs=3, type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--private-manager-worker", nargs=7, help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
-        if args.private_worker and args.archive is None:
+        require((args.manager_binary is None) == (args.manager_sha256 is None), "Manager binary and reviewed digest are both required")
+        if args.manager_binary:
+            require(args.archive and not args.private_worker and not args.private_manager_worker and
+                    args.manager_binary.is_absolute() and re.fullmatch(r"[a-f0-9]{64}", args.manager_sha256),
+                    "invalid Manager fixture input path")
+        if args.private_manager_worker and args.archive is None and not args.private_worker:
+            daemon, client, work, manager, mgr_sha, uid, gid = args.private_manager_worker
+            result = run_manager_interop(Path(daemon), Path(client), Path(work), Path(manager), mgr_sha,
+                                         (int(uid), int(gid)), os.getenv("OVS_TACACS_OUTER_NETNS", ""))
+        elif args.private_worker and args.archive is None:
             daemon, client, work = args.private_worker
             result = dispatch_fixture(daemon, client, work, os.getenv("OVS_TACACS_OUTER_NETNS", ""))
-        elif args.archive and not args.private_worker:
-            result = qualification(args.archive)
+        elif args.archive and not args.private_worker and not args.private_manager_worker:
+            result = qualification(args.archive, args.manager_binary, args.manager_sha256)
         else:
             raise ValueError("one reviewed archive is required")
         print(json.dumps(result, sort_keys=True))
-        return 0
+        return 3 if args.manager_binary and result["manager_compatibility"]["status"] != "compatible" else 0
     except ValueError as error:
         print(f"TACACS_LAB_FAILED: {error}", file=sys.stderr)
     except (OSError, subprocess.TimeoutExpired):

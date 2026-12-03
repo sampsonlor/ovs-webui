@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -110,6 +111,59 @@ func TestReconcileInspectionRetainsOnlyTheOriginalDurableResult(t *testing.T) {
 			test.change(&other)
 			if got := ReconcileInspection(record, &other); got != InspectionConflict {
 				t.Fatalf("untrusted result escaped the read-only recovery hold: %s", got)
+			}
+		})
+	}
+}
+
+func TestInspectionPlanRetainsOnlyCurrentReviewedStageInputs(t *testing.T) {
+	review, observed := settledInspectionFixture(t)
+	now := reviewedAt.Add(time.Second)
+	legacy, err := PrepareInspectionPlan(now, review, observed)
+	if err != nil || legacy.StageInputs != nil {
+		t.Fatalf("unstaged assessment was unavailable: %+v %v", legacy, err)
+	}
+	legacyJSON, err := json.Marshal(legacy)
+	if err != nil || strings.Contains(string(legacyJSON), "stage_inputs") {
+		t.Fatal("new field changed the serialization of plans without materials")
+	}
+	observed.Observations.TargetArtifacts = BoundObservation{
+		Proof: Proof{State: ProofVerified, ObservedAt: reviewedAt}, Value: review.plan.To.ManifestSHA256,
+	}
+	observed.Observations.TransitionArchives = observed.Observations.TargetArtifacts
+	observed.DurablePair = DurablePairIdentity{PairID: fixturePair, ManifestSHA256: episodeDigest(88)}
+	observed.Observations.ManagementBackup = ManagementBackupObservation{
+		Proof: Proof{State: ProofVerified, ObservedAt: reviewedAt}, PairID: fixturePair, GenerationID: observed.monitor.GenerationID,
+	}
+	observed.transitionArchiveSetSHA256 = episodeDigest(89)
+	plan, err := PrepareInspectionPlan(now, review, observed)
+	if err != nil || plan.StageInputs == nil || !plan.ValidStageInputs() || plan.SHA256() == legacy.SHA256() ||
+		plan.StageInputs.ManagementBackup != observed.DurablePair ||
+		plan.StageInputs.ArchiveSetSHA256 != observed.transitionArchiveSetSHA256 ||
+		plan.StageInputs.TargetSchemaSHA256 != review.plan.To.SchemaSHA256 ||
+		plan.StageInputs.SourceRelease != review.plan.From.PackageRelease ||
+		plan.StageInputs.TargetRelease != review.plan.To.PackageRelease ||
+		observed.Assessment.Rollback != RollbackUnknown {
+		t.Fatalf("exact material identities were not staged separately from recovery: %+v %v", plan, err)
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*PreflightReport)
+	}{
+		{"different archive target", func(r *PreflightReport) { r.Observations.TransitionArchives.Value = episodeDigest(9) }},
+		{"old archive observation", func(r *PreflightReport) { r.Observations.TransitionArchives.ObservedAt = now.Add(-2 * ObservationTTL) }},
+		{"unbound archive digest", func(r *PreflightReport) { r.transitionArchiveSetSHA256 = "" }},
+		{"changed backup pair", func(r *PreflightReport) { r.DurablePair.PairID = otherGeneration }},
+		{"missing paired backup", func(r *PreflightReport) { r.Observations.ManagementBackup.State = ProofUnknown }},
+		{"different backup generation", func(r *PreflightReport) { r.Observations.ManagementBackup.GenerationID = otherGeneration }},
+		{"unverified target schema", func(r *PreflightReport) { r.Observations.TargetArtifacts.State = ProofUnknown }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			changed := observed
+			test.change(&changed)
+			result, err := PrepareInspectionPlan(now, review, changed)
+			if err != nil || result.StageInputs != nil || result.SHA256() != legacy.SHA256() {
+				t.Fatal("an incomplete material set escaped the staging gate")
 			}
 		})
 	}

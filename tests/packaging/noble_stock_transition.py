@@ -46,7 +46,7 @@ FIXTURE_SCRIPTS = ("noble_stock_candidate_install.py", "noble_stock_transition_a
                    "noble_stock_transition_planner.py", "noble_stock_transition.py")
 REVERSE_PHASES = ("plan-rollback", "rollback")
 GUARDED_PHASES = ("plan-prior", "install-prior", "plan-upgrade", "upgrade", "verify-reboot", *REVERSE_PHASES,
-                  "verify-writer-fence")
+                  "verify-writer-fence", "admit-async-upgrade", "observe-async-upgrade")
 
 
 def require(ok, message):
@@ -410,6 +410,60 @@ def verify_reboot(identity, pins):
             "installed_tuple": "candidate", "canonical_published": False}
 
 
+def async_upgrade(phase, identity, args):
+    import noble_stock_dispatch_recovery as journal
+
+    media.private_directory(STATE)
+    storage = STATE / "dispatch-recovery"
+    fence_status(STATE)
+    confirm_closed_native_db()
+    stamp, live = apt.read_status()
+    if phase == "admit-async-upgrade":
+        require(set(args) == {"plan", "baseline"}, "unexpected async admission inputs")
+        prior = read_prior(identity, args["baseline"]["prior_witness_sha256"], args["baseline"]["prior_database_sha256"])
+        plan = simulate_guest(identity, "upgrade")
+        candidate, previous = signed_rows(identity, "upgrade"), signed_rows(identity, "rollback")
+        check_plan(plan, identity, candidate, "upgrade")
+        require(prior["identity"] == identity and plan_pin(plan) == args["plan"] and
+                apt.digest(live) == prior["dpkg_status_sha256"] and apt.read_status() == (stamp, live),
+                "fresh async admission does not match the native baseline")
+        for role, rows in (("upgrade", candidate), ("rollback", previous)):
+            for name, path in archive_paths(role, rows).items():
+                apt.signed_bytes(path, rows[name])
+        package_sha = journal.archive_set(identity["architecture"], {"setup-prior": previous, "upgrade": candidate})
+        approval = journal.prepare(storage, identity, args["plan"], args["baseline"], package_sha, live)
+        return {"admission_sha256": approval, "archive_set_sha256": package_sha, "status": "prepared"}
+
+    require(set(args) == {"admission_sha256"} and apt.SHA.fullmatch(args["admission_sha256"]),
+            "unexpected async observation inputs")
+
+    def verify_candidate(doc, candidate):
+        raw = read_regular(STATE / "intent.json", apt.MAX_OUTPUT)
+        intent = boot.load_json(raw)
+        require(apt.digest(raw) == candidate["intent_sha256"] and intent["identity"] == doc["context"] and
+                intent["candidate_runtime"] == candidate["candidate_runtime"] and
+                intent["candidate_status_sha256"] == apt.digest(live) and
+                candidate["candidate_database_sha256"] == intent["candidate_stamp"]["sha256"] and
+                candidate["prior_database_sha256"] == doc["baseline"]["prior_database_sha256"] and
+                candidate["transaction"]["archive_sha256s"] == {
+                    name: row["sha256"] for name, row in signed_rows(identity, "upgrade").items()
+                }, "candidate witness does not match the original transition")
+        read_prior(identity, doc["baseline"]["prior_witness_sha256"], doc["baseline"]["prior_database_sha256"])
+        target = STATE / "candidate.db"
+        require(observed_db(target) == intent["candidate_stamp"], "private candidate changed during dispatch interruption")
+        slot = installed_slot(identity, "candidate", STATE)
+        install.dpkg_identity(STATE, signed_rows(identity, "upgrade"))
+        daemon.database_schema(STATE, slot, target)
+        require(observed_db(target) == intent["candidate_stamp"], "private candidate changed during observation")
+
+    report = journal.observe(storage, args["admission_sha256"], identity, live, verify_candidate)
+    require(apt.read_status() == (stamp, live) and apt.current_boot() == identity["boot_id"],
+            "stock package state or boot changed during async observation")
+    fence_status(STATE)
+    confirm_closed_native_db()
+    return report
+
+
 def guest_phase(phase, nonce, identity, args):
     require(phase in GUARDED_PHASES, "unknown stock guest phase")
     guard(nonce, identity)
@@ -428,6 +482,8 @@ def guest_phase(phase, nonce, identity, args):
         media.private_directory(STATE)
         fence_status(STATE)
         return simulate_guest(identity, "upgrade")
+    if phase in ("admit-async-upgrade", "observe-async-upgrade"):
+        return async_upgrade(phase, identity, args)
     if phase == "verify-reboot":
         return verify_reboot(identity, args)
     if phase == "install-prior":
@@ -437,14 +493,40 @@ def guest_phase(phase, nonce, identity, args):
         require(fence_status(STATE) and apt.current_boot() == identity["boot_id"], "prior daemon admission fence changed")
         return seal_prior(identity, report)
     media.private_directory(STATE)
+    approved = args.pop("admission_sha256", None)
     require(set(args) == {"plan", "baseline"}, "unexpected upgrade approval arguments")
+    storage = STATE / "dispatch-recovery"
+    require(approved is not None or not os.path.lexists(storage), "durable async admission requires its exact token")
+    before_effect = None
+    if approved is not None:
+        import noble_stock_dispatch_recovery as journal
+
+        require(apt.SHA.fullmatch(approved), "unexpected async dispatch approval")
+        doc = journal.admission(storage, approved, identity, dispatch=True)
+        require(args == {"plan": doc["plan"], "baseline": doc["baseline"]}, "async dispatch differs from admission")
+        if os.path.lexists(storage / "dispatch.json"):
+            os._exit(journal.DUPLICATE)
+        attempt = None
+
+        def before_effect(plan):
+            nonlocal attempt
+            require(plan_pin(plan) == doc["plan"], "async dispatch plan changed")
+            try:
+                attempt = journal.claim(storage, approved, plan["actions_sha256"])
+            except FileExistsError:
+                os._exit(journal.DUPLICATE)
+
     prior = read_prior(identity, args["baseline"]["prior_witness_sha256"], args["baseline"]["prior_database_sha256"])
     require(prior["identity"] == identity and args["plan"]["dpkg_status_sha256"] == prior["dpkg_status_sha256"],
             "installed prior baseline changed before native upgrade")
     with tempfile.TemporaryDirectory(dir=ROOT, prefix="sx-debs-") as path:
-        report = dispatch(Path(path), identity, "upgrade", args["plan"])
+        report = dispatch(Path(path), identity, "upgrade", args["plan"], before_effect=before_effect)
     candidate = convert_candidate(identity, args["baseline"], report)
     require(apt.current_boot() == identity["boot_id"], "guest boot changed after candidate conversion")
+    if approved is not None:
+        require(attempt is not None, "durable dispatch was not recorded")
+        journal.completion(storage, approved, attempt, candidate)
+        os._exit(journal.LOST_REPLY)
     return candidate
 
 
@@ -472,6 +554,8 @@ def build_host_media(work, args):
     extra_scripts = ("noble_stock_reverse.py",) if getattr(args, "reverse_recovery", False) else ()
     if getattr(args, "writer_fence", False):
         extra_scripts += ("noble_stock_writer_fence.py",)
+    if getattr(args, "dispatch_recovery", False):
+        extra_scripts += ("noble_stock_dispatch_recovery.py",)
     for filename in (*boot.SCRIPTS, *FIXTURE_SCRIPTS, *extra_scripts):
         path = (Path(__file__) if filename == Path(__file__).name else
                 Path(__file__).with_name(filename) if filename in (*FIXTURE_SCRIPTS, *extra_scripts) else
@@ -492,12 +576,15 @@ with (root / "stock-transition-admission.json").open("x", encoding="ascii") as t
 """
 
 
-def call_guest(work, endpoint, nonce, identity, phase, payload=None):
+def call_guest(work, endpoint, nonce, identity, phase, payload=None, *, exit_code=None):
     args = ["/usr/bin/unshare", "--net", "--mount", "--propagation", "private", "--",
             "/usr/bin/python3", "-E", "-s", "-B", str(ROOT / "launcher/tests/packaging" / Path(__file__).name),
             "guest", phase, nonce, json.dumps(identity, separators=(",", ":")),
             json.dumps(payload or {}, separators=(",", ":"))]
-    result = qemu.guest(work, endpoint, args, action="stock-noble-transition", timeout=325)
+    result = qemu.guest(work, endpoint, args, action="stock-noble-transition", timeout=325, check=exit_code is None)
+    if exit_code is not None:
+        require(result.returncode == exit_code and not result.stdout, "unexpected async stock dispatch exit")
+        return None
     require(0 < len(result.stdout) <= apt.MAX_OUTPUT, "native stock transition result size differs")
     return boot.load_json(result.stdout)
 
@@ -506,7 +593,7 @@ def plan_pin(plan):
     return {name: plan[name] for name in ("dpkg_status_sha256", "actions_sha256")}
 
 
-def forward_on_boot(work, endpoint, nonce, identity, rows):
+def forward_on_boot(work, endpoint, nonce, identity, rows, *, dispatch_recovery=False):
     prior_plan = call_guest(work, endpoint, nonce, identity, "plan-prior")
     check_plan(prior_plan, identity, rows["setup-prior"], "setup-prior")
     prior = call_guest(work, endpoint, nonce, identity, "install-prior", plan_pin(prior_plan))
@@ -522,7 +609,32 @@ def forward_on_boot(work, endpoint, nonce, identity, rows):
     check_plan(candidate_plan, identity, rows["upgrade"], "upgrade")
     require(candidate_plan["dpkg_status_sha256"] == prior["dpkg_status_sha256"], "native upgrade plan has a different prior inventory")
     baseline = {key: prior[key] for key in ("prior_witness_sha256", "prior_database_sha256")}
-    candidate = call_guest(work, endpoint, nonce, identity, "upgrade", {"plan": plan_pin(candidate_plan), "baseline": baseline})
+    approval = {"plan": plan_pin(candidate_plan), "baseline": baseline}
+    recovery = {}
+    if dispatch_recovery:
+        import noble_stock_dispatch_recovery as journal
+
+        admitted = call_guest(work, endpoint, nonce, identity, "admit-async-upgrade", approval)
+        require(admitted["status"] == "prepared" and apt.SHA.fullmatch(admitted["admission_sha256"]) and
+                admitted["archive_set_sha256"] == journal.archive_set(identity["architecture"], rows),
+                "isolated async plan admission does not bind the six stock archives")
+        token = {"admission_sha256": admitted["admission_sha256"]}
+        before = call_guest(work, endpoint, nonce, identity, "observe-async-upgrade", token)
+        require(before["status"] == "prepared-only" and before["dispatch_state"] == "not-started" and
+                before["admission_sha256"] == token["admission_sha256"], "prepared source is not recoverable")
+        call_guest(work, endpoint, nonce, identity, "upgrade", {**approval, **token}, exit_code=journal.LOST_REPLY)
+        call_guest(work, endpoint, nonce, identity, "upgrade", {**approval, **token}, exit_code=journal.DUPLICATE)
+        reconciled = call_guest(work, endpoint, nonce, identity, "observe-async-upgrade", token)
+        require(reconciled["status"] == "candidate-observed" and reconciled["dispatch_state"] == "completed" and
+                reconciled["admission_sha256"] == token["admission_sha256"] and
+                reconciled["archive_set_sha256"] == admitted["archive_set_sha256"] and
+                reconciled["canonical_published"] is False and reconciled["boot_id"] == identity["boot_id"],
+                "interrupted upgrade could not be reconciled without executing again")
+        candidate = reconciled.pop("candidate")
+        recovery = {**reconciled, "prepared": before["status"], "missing_reply_exit": journal.LOST_REPLY,
+                    "duplicate_exit": journal.DUPLICATE}
+    else:
+        candidate = call_guest(work, endpoint, nonce, identity, "upgrade", approval)
     forward = candidate["transaction"]
     first, after = prior["runtime"], candidate["candidate_runtime"]
     require(forward["before_status_sha256"] == prior["dpkg_status_sha256"] and
@@ -536,7 +648,7 @@ def forward_on_boot(work, endpoint, nonce, identity, rows):
             set(first["processes"]) == set(after["processes"]) == set(daemon.DAEMON_NAMES) and
             len({(item["pid"], item["start_ticks"]) for phase in (first, after) for item in phase["processes"].values()}) == 4,
             "host could not verify exact stock transition and independent native database witness")
-    return prior_plan, prior, candidate_plan, candidate
+    return prior_plan, prior, candidate_plan, candidate, recovery
 
 
 def run_host(args):
@@ -592,7 +704,8 @@ def run_host(args):
                 qemu.guest(work, endpoint, [probe.guest_python, "-I", "-B", "-c", preparation,
                                            nonce, guest["machine_id"], guest["boot_id"]], action="prepare")
                 boot.load_guest_inputs(work, endpoint, probe.guest_python, nonce, guest, layout, media_rows)
-                prior_plan, prior, upgrade_plan, candidate = forward_on_boot(work, endpoint, nonce, before, approved)
+                prior_plan, prior, upgrade_plan, candidate, recovery = forward_on_boot(
+                    work, endpoint, nonce, before, approved, dispatch_recovery=args.dispatch_recovery)
                 reboot = qemu.guest(work, endpoint, ["/usr/bin/systemctl", "--no-block", "reboot"],
                                     action="reboot", timeout=30, check=False)
                 require(reboot.returncode in (0, 255), "guarded stock fixture did not accept reboot")
@@ -611,6 +724,15 @@ def run_host(args):
                         restored["masked_inactive"] == sorted(UNITS) and restored["canonical_published"] is False,
                         "second boot does not preserve exact installed state, fencing and old database bytes")
                 extra = {}
+                if args.dispatch_recovery:
+                    reload = call_guest(work, endpoint, nonce, after, "observe-async-upgrade",
+                                        {"admission_sha256": recovery["admission_sha256"]})
+                    require(reload.pop("candidate") == candidate and reload["status"] == "candidate-observed" and
+                            reload["boot_id"] == after["boot_id"] and all(
+                                reload[key] == recovery[key] for key in ("admission_sha256", "archive_set_sha256",
+                                                                        "dispatch_sha256", "completion_sha256")),
+                            "async dispatch reconciliation changed across the reboot")
+                    extra["dispatch_recovery"] = {**recovery, "reopened_boot_id": after["boot_id"]}
                 if args.reverse_recovery:
                     from noble_stock_reverse import run_reverse
 
@@ -641,6 +763,7 @@ def main():
     host.add_argument("--boot-timeout", type=int, default=450)
     host.add_argument("--reverse-recovery", action="store_true", help="run the guarded reverse fixture on the second boot")
     host.add_argument("--writer-fence", action="store_true", help="exercise only a newly attached private ext4 test volume")
+    host.add_argument("--dispatch-recovery", action="store_true", help="reconcile a lost reply inside the native fixture")
     guest = actions.add_parser("guest")
     guest.add_argument("phase", choices=GUARDED_PHASES)
     guest.add_argument("nonce")

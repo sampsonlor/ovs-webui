@@ -19,6 +19,10 @@ on:
         description: Run the private native TACACS+ TLS qualification
         type: boolean
         default: false
+      manager_compatibility:
+        description: Also exercise the exact Manager against the private pinned server
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -97,4 +101,31 @@ jobs:
           name: tacacs-tls-native-${{ matrix.arch }}
           path: ${{ runner.temp }}/tacacs-qualification/
           if-no-files-found: error
+          retention-days: 7
+      - name: Test exact Manager compatibility with the pinned private server
+        if: github.event_name == 'workflow_dispatch' && inputs.manager_compatibility
+        env:
+          CGO_ENABLED: '0'
+        shell: bash
+        run: |
+          manager="$RUNNER_TEMP/tacacs-compatibility-ovs-mgrd"
+          archive="$RUNNER_TEMP/tacacs-qualified-source.tar.gz"
+          report="$RUNNER_TEMP/tacacs-manager-compatibility"
+          mkdir -m 0700 "$report"
+          test "$(git rev-parse HEAD)" = "$FIXTURE_REVISION"
+          go build -trimpath -o "$manager" ./cmd/ovs-mgrd
+          manager_sha="$(sha256sum "$manager" | cut -d ' ' -f 1)"
+          jq -n --arg commit "$FIXTURE_REVISION" --arg manager_sha256 "$manager_sha" --arg arch "$FIXTURE_MACHINE" \
+            '{commit:$commit, manager_sha256:$manager_sha256, arch:$arch}' > "$report/source.json"
+          python3 -I -B tests/tacacs_qualification/native_qualification.py \
+            --archive "$archive" --manager-binary "$manager" --manager-sha256 "$manager_sha" \
+            > "$report/qualification.json"
+          test -s "$report/qualification.json"
+      - name: Retain the Manager qualification report
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.manager_compatibility
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: tacacs-manager-compatibility-${{ matrix.arch }}
+          path: ${{ runner.temp }}/tacacs-manager-compatibility/
+          if-no-files-found: warn
           retention-days: 7

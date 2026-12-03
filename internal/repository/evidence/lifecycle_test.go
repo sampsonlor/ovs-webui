@@ -1,49 +1,69 @@
 package evidence
 
 import (
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sampsonlor/ovs-webui/internal/apitypes"
 	"github.com/sampsonlor/ovs-webui/internal/lifecycle"
+	"github.com/sampsonlor/ovs-webui/internal/migrations"
 	"github.com/sampsonlor/ovs-webui/internal/repository"
 )
+
+func lifecycleFixtureJob(ctx context.Context, now time.Time, ownerID string) (context.Context, Job) {
+	jobID, correlation, epoch := repository.NewID(), repository.NewID(), repository.NewID()
+	ref := &apitypes.Ref{Kind: "job", ID: jobID}
+	plan := lifecycle.InspectionPlan{
+		Format: "ovs-webui.lifecycle-inspection.v1", PackageStatus: strings.Repeat("a", 64),
+		StageInputs: &lifecycle.InspectionStageInputs{
+			ArchiveSetSHA256: strings.Repeat("b", 64), TargetSchemaSHA256: strings.Repeat("c", 64),
+			SourceRelease: "3.3.0-1ubuntu3.2", TargetRelease: "3.3.9-0ubuntu0.24.04.1",
+			ManagementBackup: lifecycle.DurablePairIdentity{PairID: repository.NewID(), ManifestSHA256: strings.Repeat("d", 64)},
+		},
+	}
+	raw := []byte(`{"state":"missing-prerequisites","reason":"required-evidence-failed"}`)
+	request := Request{
+		Principal: ownerID, Operation: lifecycle.InspectionOperation, Capability: "ovs.lifecycle.manage",
+		ID: apitypes.RequestID(now), Epoch: epoch, Domain: "management", Correlation: correlation,
+	}
+	exact := WithRequest(ctx, request)
+	inspection := &LifecycleInspection{
+		Plan: plan,
+		Result: lifecycle.RecordedInspection{
+			Identity: lifecycle.InspectionJobIdentity{
+				Job: jobID, Owner: ownerID, Request: request.ID, Epoch: epoch,
+				Correlation: correlation, PlanSHA256: plan.SHA256(),
+			},
+			EvidenceJSON: raw, EvidenceSHA: fmt.Sprintf("%x", sha256.Sum256(raw)),
+		},
+	}
+	return exact, Job{
+		ID: jobID, Resource: ref, State: "succeeded", Business: "success", Commit: "not-applicable",
+		Reason: "lifecycle-assessment-recorded", LifecycleInspection: inspection, Created: now,
+	}
+}
 
 func TestLifecycleInspectionIsProjectedOnlyForTheAuthorizedJobDetail(t *testing.T) {
 	db := database(t)
 	owner := principal()
 	owner.Capabilities = append(owner.Capabilities, "ovs.lifecycle.manage", "state.read", "inventory.read")
 	now := time.Now().UTC()
-	jobID, correlation, epoch := repository.NewID(), repository.NewID(), repository.NewID()
-	ref := &apitypes.Ref{Kind: "job", ID: jobID}
-	plan := lifecycle.InspectionPlan{Format: "ovs-webui.lifecycle-inspection.v1", PackageStatus: strings.Repeat("a", 64)}
-	raw := []byte(`{"state":"missing-prerequisites","reason":"required-evidence-failed"}`)
-	request := Request{
-		Principal: owner.PrincipalID, Operation: lifecycle.InspectionOperation, Capability: "ovs.lifecycle.manage",
-		ID: apitypes.RequestID(now), Epoch: epoch, Domain: "management", Correlation: correlation,
-	}
-	exact := WithRequest(t.Context(), request)
-	inspection := &LifecycleInspection{
-		Plan: plan,
-		Result: lifecycle.RecordedInspection{
-			Identity: lifecycle.InspectionJobIdentity{
-				Job: jobID, Owner: owner.PrincipalID, Request: request.ID, Epoch: epoch,
-				Correlation: correlation, PlanSHA256: plan.SHA256(),
-			},
-			EvidenceJSON: raw, EvidenceSHA: fmt.Sprintf("%x", sha256.Sum256(raw)),
-		},
-	}
+	exact, job := lifecycleFixtureJob(t.Context(), now, owner.PrincipalID)
+	jobID := job.ID
+	plan, raw := job.LifecycleInspection.Plan, job.LifecycleInspection.Result.EvidenceJSON
 	write(t, db, func(tx *sql.Tx) error {
-		_, err := CreateJob(exact, tx, Job{
-			ID: jobID, Resource: ref, State: "succeeded", Business: "success", Commit: "not-applicable",
-			Reason: "lifecycle-assessment-recorded", LifecycleInspection: inspection, Created: now,
-		})
+		_, err := CreateJob(exact, tx, job)
 		return err
 	})
 	query := map[string]string{"job_id": jobID}
@@ -56,7 +76,8 @@ func TestLifecycleInspectionIsProjectedOnlyForTheAuthorizedJobDetail(t *testing.
 		t.Fatal("authorized job detail did not include the original report")
 	}
 	wire, err := json.Marshal(view)
-	if err != nil || strings.Contains(string(wire), "lifecycle_inspection") || strings.Contains(string(wire), plan.PackageStatus) {
+	if err != nil || strings.Contains(string(wire), "lifecycle_inspection") || strings.Contains(string(wire), plan.PackageStatus) ||
+		strings.Contains(string(wire), plan.StageInputs.ArchiveSetSHA256) {
 		t.Fatal("private plan reached the wire")
 	}
 	list, err := Read(t.Context(), db, owner, "listJobs", nil, url.Values{}, make([]byte, 32), now)
@@ -82,7 +103,7 @@ func TestLifecycleInspectionIsProjectedOnlyForTheAuthorizedJobDetail(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	saved.LifecycleInspection.Result.EvidenceSHA = strings.Repeat("b", 64)
+	saved.LifecycleInspection.Plan.StageInputs.ArchiveSetSHA256 = strings.Repeat("e", 64)
 	altered, _ := json.Marshal(saved)
 	if _, err = db.Exec("UPDATE evidence_jobs SET document=? WHERE id=?", altered, jobID); err != nil {
 		t.Fatal(err)
@@ -90,4 +111,104 @@ func TestLifecycleInspectionIsProjectedOnlyForTheAuthorizedJobDetail(t *testing.
 	if _, err = Read(t.Context(), db, owner, "readJob", query, nil, nil, now); err == nil {
 		t.Fatal("changed evidence was published")
 	}
+}
+
+func TestLifecycleStageSurvivesOnlyCommittedProcess(t *testing.T) {
+	for _, mode := range []string{"before-commit", "after-commit"} {
+		t.Run(mode, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "manager-evidence.db")
+			seed := openStageFixtureDB(t, path)
+			for _, migration := range migrations.For(repository.Manager) {
+				if _, err := seed.Exec(migration.SQL); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := seed.Close(); err != nil {
+				t.Fatal(err)
+			}
+			executable, err := os.Executable()
+			if err != nil {
+				t.Fatal(err)
+			}
+			bounded, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(bounded, executable, "-test.run=^TestLifecycleStageCrashChild$")
+			cmd.Env = append(os.Environ(), "OVS_LIFECYCLE_STAGE_CRASH="+mode, "OVS_LIFECYCLE_STAGE_DB="+path)
+			output, err := cmd.CombinedOutput()
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 42 || bounded.Err() != nil {
+				t.Fatalf("child did not reach its interruption point: %v %s", err, output)
+			}
+			db := openStageFixtureDB(t, path)
+			defer db.Close()
+			var jobs, events int
+			if err := db.QueryRow("SELECT count(*) FROM evidence_jobs").Scan(&jobs); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.QueryRow("SELECT count(*) FROM evidence_records").Scan(&events); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "before-commit":
+				if jobs != 0 || events != 0 {
+					t.Fatalf("uncommitted stage was recovered: jobs=%d events=%d", jobs, events)
+				}
+			case "after-commit":
+				if jobs != 1 || events != 1 {
+					t.Fatalf("committed stage was lost or duplicated: jobs=%d events=%d", jobs, events)
+				}
+				var id string
+				if err := db.QueryRow("SELECT id FROM evidence_jobs").Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				job, err := LoadJob(t.Context(), db, id)
+				if err != nil || job.LifecycleInspection == nil {
+					t.Fatalf("missing durable inspection: %v", err)
+				}
+				assessment, err := job.lifecycleAssessment()
+				inputs := job.LifecycleInspection.Plan.StageInputs
+				if err != nil || !strings.Contains(string(assessment), "missing-prerequisites") ||
+					inputs == nil || inputs.ArchiveSetSHA256 != strings.Repeat("b", 64) ||
+					job.Dispatch != "not-started" || job.Handler != "none" {
+					t.Fatalf("recorded stage was changed or became executable: %+v %v", job, err)
+				}
+			}
+		})
+	}
+}
+
+func TestLifecycleStageCrashChild(t *testing.T) {
+	mode, path := os.Getenv("OVS_LIFECYCLE_STAGE_CRASH"), os.Getenv("OVS_LIFECYCLE_STAGE_DB")
+	if !filepath.IsAbs(path) || filepath.Base(path) != "manager-evidence.db" || (mode != "before-commit" && mode != "after-commit") {
+		return
+	}
+	db := openStageFixtureDB(t, path)
+	exact, job := lifecycleFixtureJob(t.Context(), time.Now().UTC(), repository.NewID())
+	tx, err := db.BeginTx(exact, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = CreateJob(exact, tx, job); err != nil {
+		t.Fatal(err)
+	}
+	if mode == "after-commit" {
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Exit(42)
+}
+
+func openStageFixtureDB(t *testing.T, path string) *sql.DB {
+	t.Helper()
+	// The continued process uses the same isolated WAL and synchronizes writes.
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON"); err != nil {
+		t.Fatal(err)
+	}
+	return db
 }

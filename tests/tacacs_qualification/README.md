@@ -8,6 +8,48 @@ The server validates the client certificate chain. The fixture first authenticat
 
 [Applicable certificate requirements](https://www.rfc-editor.org/rfc/rfc9887.html#section-3.4) · [Pinned marker handling](https://github.com/tacplus-ng/event-driven-servers/blob/27afb13b003d2cf198124a81968f97481d846809/tac_plus-ng/main.c#L1050-L1170) · [Pinned TLS configuration](https://github.com/tacplus-ng/event-driven-servers/blob/27afb13b003d2cf198124a81968f97481d846809/tac_plus-ng/config.c#L2260-L2264)
 
+## Manager compatibility against pinned upstream
+
+Run the opt-in check on a disposable GitHub-hosted Ubuntu 24.04 amd64 or arm64
+runner with the same build prerequisites as the native qualification. Build
+Manager from the reviewed checkout, record its SHA-256 in the trusted build
+step, and use the independently reviewed upstream archive.
+
+```sh
+go build -trimpath -o "$RUNNER_TEMP/ovs-mgrd" ./cmd/ovs-mgrd
+manager="$RUNNER_TEMP/ovs-mgrd"
+manager_sha="$(sha256sum "$manager" | cut -d ' ' -f 1)"
+python3 -I -B tests/tacacs_qualification/native_qualification.py \
+  --archive "$approved_tacacs_archive" \
+  --manager-binary "$manager" --manager-sha256 "$manager_sha" \
+  > "$RUNNER_TEMP/manager-compatibility.json"
+```
+
+The check first runs the existing native qualification. The Manager check
+uses a fresh PID and network namespace with a single allowed listener at
+`127.0.0.1:1300`. It copies the digest-verified Manager executable into a
+root-owned private directory, initializes a disposable database and key store,
+and admits a client certificate signed for Manager's public CSR by the
+ephemeral fixture CA. Both certificate chains and their current full signed
+CRLs come from this fixture. The upstream server and standalone control client
+run with the unprivileged runner identity.
+
+The standalone client must receive PAP PASS and FAIL from the same upstream
+listener. The real Manager command must observe the bound TLS controls, accept
+the correct synthetic password, reject the wrong password, and leave all
+Manager session grants, authentication grants and API tokens empty. Manager
+receives each password through standard input. The JSON report contains only
+the build digests, stable outcomes and credential counts.
+
+Exit 0 requires all compatibility checks. Exit 3 preserves a valid report with
+compatibility withheld. An explicit missing post-handshake ticket, including
+one missing from the actual PAP connection, has its own outcome. A general
+timeout remains unclassified as to ticket receipt. Exit 1 indicates invalid
+input, fixture setup failure or invalid evidence. The optional hosted workflow
+runs both architectures when dispatched with `qualify` and
+`manager_compatibility` enabled. It preserves the JSON report on failure so
+the refusal reason can be reviewed.
+
 ## Staged server trust preflight
 
 An operator can review an independently approved snapshot of the server's
@@ -109,6 +151,40 @@ not enable AAA or impose a session resumption setting on future sign-in.
 The observations apply individually to the reviewed connections, including
 when one endpoint and certificate front several server processes.
 [TLS 1.3 post-handshake messages](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.6)
+
+## Stage an exact external principal mapping
+
+The Manager can retain a dormant binding while the production login chain
+continues to use Local. Review the external username and transport profile
+with the provider administrator. In Manager, obtain the existing account's
+ID, current revision and capabilities. Keep a separate enabled Local
+administrator for emergency recovery.
+
+Use a root-owned manifest with format `ovs-webui.tacacs-principal-binding.v1`.
+It contains `provider_manifest` as a pinned reference to the reviewed
+`ovs-webui.tacacs-live-tls.v1` transport manifest, the exact case-sensitive
+`external_subject`, the Manager `principal_id` and `principal_revision`,
+and the explicitly reviewed `capability_ceiling` array from that account's
+Manager permissions. A fully capable Local administrator cannot be the
+binding target. The operation records the hashed subject, exact provider
+approval and Manager authorization evidence, with an audit entry.
+
+Use the approved maintenance window and stop Manager before staging.
+
+```sh
+sudo /usr/libexec/ovs-mgrd --stage-tacacs-principal-binding /etc/ovs-webui/tacacs-binding.json \
+  --tacacs-principal-binding-sha256 "$reviewed_binding_manifest_sha256"
+```
+
+Invoke `--inspect-tacacs-principal-binding` with the same file and digest to
+verify the current staged record. Exact retries preserve the original ID.
+Principal, role and auth epoch changes invalidate the review. Changed
+subjects or targets cannot replace this staged record, and subjects that
+differ only by ASCII case cannot form separate bindings on one provider.
+The command writes
+no roles or grants and performs no provider connection. Provider activation
+still needs a durable trial, verified provider account and realm semantics,
+and a separate, verified Local emergency login.
 
 ## One-time provider login trial
 

@@ -147,6 +147,10 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
   Before reviewing a future TACACS+ provider, use the Manager's offline trust
   preflight to verify the approved server chain, exact peer name and signed
   revocation lists. [Offline TACACS+ trust preflight](../../tests/tacacs_qualification/README.md)
+  The offline mapping command can review a dormant binding from one
+  exact provider subject to an existing Manager principal. Review the local
+  authorization ceiling and preserve a separate emergency administrator.
+  [Staged principal mapping](../../tests/tacacs_qualification/README.md#stage-an-exact-external-principal-mapping)
   During an approved maintenance window, Manager can prepare the public
   client certificate request and retain its private key in the privileged
   SecretStore. [Manager client certificate request](../../tests/tacacs_qualification/README.md#manager-client-certificate-request)
