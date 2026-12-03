@@ -79,6 +79,31 @@ sets its TLS 1.3 ticket count to zero on OpenSSL, leaving the admitted-client
 receipt and the Manager PAP exchange unresolved. The patched binary is an
 isolated test fixture. [Pinned ticket handling](https://github.com/tacplus-ng/event-driven-servers/blob/27afb13b003d2cf198124a81968f97481d846809/tac_plus-ng/main.c#L2139-L2147)
 
+### Fixture-only receipt and Manager PAP proof
+
+Add `--prove-fixture-manager-pap` to the Manager qualification command to
+include a third build from the same pinned upstream archive. It runs only
+after the earlier client-certificate handshake comparison proves the two
+negative controls. The second patch sends one TLS 1.3 ticket from the exact
+private listener after its client certificate, SAN and revocation checks.
+Automatic tickets and server-side caching remain off. The patched connection
+uses OpenSSL's stateful ticket format and requires a full handshake on a
+returning client.
+
+The standalone transport control observes exactly one ticket on an accepted
+connection. It observes the same ticket identity in two fresh ClientHello
+messages, verifies a fresh certificate exchange with the authorized client,
+and verifies refusal when the client offers the ticket without a certificate.
+It also checks that a client with a fresh revocation marker receives no ticket.
+The control sends no application data and retains the ticket only in process
+memory. Receipt-enabled Manager PAP trials run only after this control passes.
+
+Exit 0 requires real Manager PAP acceptance and rejection with zero stored
+grants on the patched fixture. The report still records the stock and strict
+handshake-only results. An OpenSSL build that suppresses the ticket, a partial
+native flush, or any observed recovery of a session prevents the PAP trial.
+The test does not affect default provider behavior.
+
 ## Staged server trust preflight
 
 An operator can review an independently approved snapshot of the server's

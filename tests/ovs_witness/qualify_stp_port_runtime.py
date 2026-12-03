@@ -32,10 +32,13 @@ BINDING_DIAGNOSTICS = {
     "CAPTURE_PRECONDITIONS", "CAPTURE_PROVIDER_UNAVAILABLE", "CAPTURE_COST_MISMATCH",
     "DUPLICATE_PORT_RELATION", "INTERFACE_RELATION", "LIVE_PORT_RELATION",
     "PROVIDER_ENGINE_MISSING", "PROVIDER_NETDEV_ASSOCIATION", "PROVIDER_ENGINE_NO_INCARNATION",
-    "PROVIDER_NETDEV_UNAVAILABLE", "PROVIDER_ENGINE_OWNER", "PROVIDER_NETDEV_CHANGED",
-    "PROVIDER_UNAVAILABLE", "CAPTURE_EPOCH_MISMATCH", "CAPTURE_NETDEV_CHANGED",
+    "PROVIDER_NETDEV_UNAVAILABLE", "PROVIDER_ENGINE_OWNER", "PROVIDER_NETDEV_SEQ_CHANGED",
+    "PROVIDER_IFINDEX_CHANGED", "PROVIDER_UNAVAILABLE", "CAPTURE_EPOCH_MISMATCH",
+    "CAPTURE_IFINDEX_CHANGED", "CAPTURE_NETDEV_SEQ_CHANGED",
     "CAPTURE_ENGINE_CHANGED", "CAPTURE_IDENTITY_MISMATCH", "CAPTURE_NO_INCARNATION",
-    "POSTREAD_SOURCE_CHANGED", "POSTREAD_NETDEV_CHANGED", "DIAGNOSTIC_UNAVAILABLE",
+    "POSTREAD_SOURCE_CHANGED", "POSTREAD_NETDEV_SEQ_CHANGED", "POSTREAD_IFINDEX_CHANGED",
+    "DIAGNOSTIC_UNAVAILABLE", "ROTATION_INITIAL", "ROTATION_ATTACHMENT_CHANGED",
+    "ROTATION_IFINDEX_CHANGED", "ROTATION_ENGINE_CHANGED", "ROTATION_NETDEV_SEQ_CHANGED",
 }
 REPORTABLE_CHECKS = {
     "the existing Bridge witness did not settle",
@@ -394,7 +397,7 @@ def collect_port_samples(fixture, module, targets, diagnostics):
             except OSError:
                 diagnostics[name] = "DIAGNOSTIC_UNAVAILABLE"
         reply = port_reply(fixture, module, target[0]["ovs_uuid"])
-        if offset is not None and reply.get("reason") == "PORT_BINDING_UNPROVEN":
+        if offset is not None and (reply["state"] == "known" or reply.get("reason") == "PORT_BINDING_UNPROVEN"):
             diagnostics[name] = binding_diagnostic(log, offset)
         replies[name] = reply
     return replies
@@ -412,7 +415,7 @@ def sample_ports(fixture, module, before, targets, costs, expected_denial, diagn
         after = fence(settled_bridge(fixture))
         observed = check_sample_window(before, after, replies, targets, costs, expected_denial, diagnostics)
         if observed is not None:
-            return observed, retries, before, {name: replies[name] for name in observed}
+            return observed, retries, before, {name: replies[name] for name in observed}, diagnostics
         require(time.monotonic() < deadline, "no stable Bridge epoch covered the complete Port observation")
         before = after
         retries += 1
@@ -444,6 +447,21 @@ def reject_retired_port_proofs(previous, current, targets, costs):
         else:
             raise QualificationError("previous Port proof was accepted under a fresh source fence")
     return len(previous)
+
+
+def require_same_incarnation(name, observed, previous, diagnostics):
+    if observed[name] == previous[name]:
+        return
+    error = QualificationError(
+        "sibling runtime identity changed" if name == "owp-b" else "unchanged Port acquired a different runtime identity",
+    )
+    if diagnostics is not None:
+        code = diagnostics.get(name, "DIAGNOSTIC_MISSING")
+        error.binding_diagnostic = {
+            "slot": "target" if name == "owp-a" else "sibling",
+            "code": code if code.startswith("ROTATION_") else "DIAGNOSTIC_UNAVAILABLE",
+        }
+    raise error
 
 
 def expect_unregistered(fixture, module, command, args):
@@ -496,7 +514,7 @@ def run_fixture(args, module, cases):
                     "read_window_retries": 0}
             if args.mode == "port-witness":
                 args.checkpoint = "port-witness-overlap"
-                observed, retries, current_fence, proofs = sample_ports(
+                observed, retries, current_fence, proofs, diagnostics = sample_ports(
                     fixture, module, fence(witness), targets, costs, expected_denial,
                     diagnose=args.variant == "sanitized",
                 )
@@ -509,9 +527,9 @@ def run_fixture(args, module, cases):
                     case["sibling_runtime_id_rotated"] = observed["owp-b"] != initial["owp-b"]
                 elif initial:
                     args.checkpoint = "port-runtime-incarnations"
-                    require(observed["owp-b"] == initial["owp-b"], "sibling runtime identity changed")
+                    require_same_incarnation("owp-b", observed, initial, diagnostics)
                     if not expected_denial and label != "same_name_replacement" and "owp-a" in initial:
-                        require(observed["owp-a"] == initial["owp-a"], "unchanged Port acquired a different runtime identity")
+                        require_same_incarnation("owp-a", observed, initial, diagnostics)
                 incarnations.clear()
                 incarnations.update(observed)
                 previous_proofs.clear()

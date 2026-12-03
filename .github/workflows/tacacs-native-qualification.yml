@@ -27,6 +27,10 @@ on:
         description: Compare exact Manager results with the separate private fixture certificate requirement
         type: boolean
         default: false
+      fixture_manager_pap:
+        description: Qualify Manager PAP with the private single-receipt fixture and fresh certificate controls
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -111,6 +115,7 @@ jobs:
         env:
           CGO_ENABLED: '0'
           FIXTURE_CERTIFICATE_ASSERTION: ${{ inputs.fixture_certificate_assertion }}
+          FIXTURE_MANAGER_PAP: ${{ inputs.fixture_manager_pap }}
         shell: bash
         run: |
           manager="$RUNNER_TEMP/tacacs-compatibility-ovs-mgrd"
@@ -125,6 +130,9 @@ jobs:
           proof=()
           if [[ "$FIXTURE_CERTIFICATE_ASSERTION" == 'true' ]]; then
             proof+=(--prove-fixture-client-certificate)
+          fi
+          if [[ "$FIXTURE_MANAGER_PAP" == 'true' ]]; then
+            proof+=(--prove-fixture-manager-pap)
           fi
           python3 -I -B tests/tacacs_qualification/native_qualification.py \
             --archive "$archive" --manager-binary "$manager" --manager-sha256 "$manager_sha" \

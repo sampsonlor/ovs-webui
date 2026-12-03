@@ -35,7 +35,7 @@ diff --git a/configure.ac b/configure.ac
 diff --git a/lib/ovs-webui-witness.h b/lib/ovs-webui-witness.h
 --- a/lib/ovs-webui-witness.h
 +++ b/lib/ovs-webui-witness.h
-@@ -32,6 +32,32 @@
+@@ -32,6 +32,33 @@
  void rstp_webui_snapshot(const struct rstp *, struct webui_local *);
  int ofproto_webui_snapshot(struct ofproto *, struct webui_native *);
 
@@ -50,6 +50,7 @@ diff --git a/lib/ovs-webui-witness.h b/lib/ovs-webui-witness.h
 +    bool participating;
 +#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
 +    const char *diagnostic;  /* A static identifier, never runtime data. */
++    const char *last_rotation_diagnostic;
 +#endif
 +};
 +#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
@@ -162,7 +163,7 @@ diff --git a/ofproto/ofproto-dpif.c b/ofproto/ofproto-dpif.c
      }
 
      rstp_port_set(rp, s->port_num, s->priority, s->path_cost,
-@@ -3076,6 +3082,53 @@
+@@ -3076,6 +3082,56 @@
      /* Synchronize operational status. */
      rstp_port_set_mac_operational(rp, ofport->up.may_enable);
  }
@@ -202,9 +203,12 @@ diff --git a/ofproto/ofproto-dpif.c b/ofproto/ofproto-dpif.c
 +        WEBUI_RSTP_DIAG_SET(sample, PROVIDER_ENGINE_OWNER);
 +        return EAGAIN;
 +    }
-+    if (seq != netdev_get_change_seq(expected) ||
-+        ifindex != netdev_get_ifindex(expected)) {
-+        WEBUI_RSTP_DIAG_SET(sample, PROVIDER_NETDEV_CHANGED);
++    if (seq != netdev_get_change_seq(expected)) {
++        WEBUI_RSTP_DIAG_SET(sample, PROVIDER_NETDEV_SEQ_CHANGED);
++        return EAGAIN;
++    }
++    if (ifindex != netdev_get_ifindex(expected)) {
++        WEBUI_RSTP_DIAG_SET(sample, PROVIDER_IFINDEX_CHANGED);
 +        return EAGAIN;
 +    }
 +    sample->link_seq = seq;
@@ -216,7 +220,7 @@ diff --git a/ofproto/ofproto-dpif.c b/ofproto/ofproto-dpif.c
 
  static void
  get_rstp_port_status(struct ofport *ofport_,
-@@ -7026,6 +7079,9 @@
+@@ -7026,6 +7082,9 @@
      set_rstp,
  #ifdef ENABLE_OVS_WEBUI_WITNESS
      webui_snapshot,
@@ -302,7 +306,7 @@ diff --git a/vswitchd/ovs-webui-stp-port-witness.inc b/vswitchd/ovs-webui-stp-po
 new file mode 100644
 --- /dev/null
 +++ b/vswitchd/ovs-webui-stp-port-witness.inc
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,355 @@
 +/* SPDX-License-Identifier: Apache-2.0 */
 +/* Optional, main-thread read-only RSTP Port evidence. No write authority. */
 +
@@ -349,14 +353,23 @@ new file mode 100644
 +}
 +
 +static bool
-+webui_same_rstp_port(const struct webui_port_binding *old,
-+                   const struct bridge *br, const struct ovsrec_port *port,
-+                   const struct iface *iface, const struct webui_rstp_port *now)
++webui_same_rstp_attachment(const struct webui_port_binding *old,
++                           const struct bridge *br, const struct ovsrec_port *port,
++                           const struct iface *iface)
 +{
 +    return uuid_equals(&old->bridge, &br->cfg->header_.uuid) &&
 +        uuid_equals(&old->port, &port->header_.uuid) &&
 +        uuid_equals(&old->iface, &port->interfaces[0]->header_.uuid) &&
-+        old->ofport == iface->ofp_port && old->native.ifindex == now->ifindex &&
++        old->ofport == iface->ofp_port;
++}
++
++static bool
++webui_same_rstp_port(const struct webui_port_binding *old,
++                   const struct bridge *br, const struct ovsrec_port *port,
++                   const struct iface *iface, const struct webui_rstp_port *now)
++{
++    return webui_same_rstp_attachment(old, br, port, iface) &&
++        old->native.ifindex == now->ifindex &&
 +        old->native.link_seq == now->link_seq &&
 +        uuid_equals(&old->native.engine_instance, &now->engine_instance);
 +}
@@ -391,7 +404,24 @@ new file mode 100644
 +        WEBUI_RSTP_DIAG_SET(&old->native, CAPTURE_COST_MISMATCH);
 +        return;
 +    }
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
++    native.last_rotation_diagnostic = old->native.last_rotation_diagnostic;
++#endif
 +    if (!webui_same_rstp_port(old, br, port->cfg, iface, &native)) {
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
++        if (uuid_is_zero(&old->instance)) {
++            native.last_rotation_diagnostic = "ROTATION_INITIAL";
++        } else if (!webui_same_rstp_attachment(old, br, port->cfg, iface)) {
++            native.last_rotation_diagnostic = "ROTATION_ATTACHMENT_CHANGED";
++        } else if (old->native.ifindex != native.ifindex) {
++            native.last_rotation_diagnostic = "ROTATION_IFINDEX_CHANGED";
++        } else if (!uuid_equals(&old->native.engine_instance,
++                                &native.engine_instance)) {
++            native.last_rotation_diagnostic = "ROTATION_ENGINE_CHANGED";
++        } else {
++            native.last_rotation_diagnostic = "ROTATION_NETDEV_SEQ_CHANGED";
++        }
++#endif
 +        uuid_generate(&old->instance);
 +    }
 +    old->bridge = br->cfg->header_.uuid;
@@ -530,14 +560,15 @@ new file mode 100644
 +    }
 +    if (!webui_same_rstp_port(bound, br, cfg, iface, native)) {
 +#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
-+        if (bound->native.ifindex != native->ifindex ||
-+            bound->native.link_seq != native->link_seq) {
-+            WEBUI_RSTP_DIAG_LOG(CAPTURE_NETDEV_CHANGED);
++        if (!webui_same_rstp_attachment(bound, br, cfg, iface)) {
++            WEBUI_RSTP_DIAG_LOG(CAPTURE_IDENTITY_MISMATCH);
++        } else if (bound->native.ifindex != native->ifindex) {
++            WEBUI_RSTP_DIAG_LOG(CAPTURE_IFINDEX_CHANGED);
 +        } else if (!uuid_equals(&bound->native.engine_instance,
-+                               &native->engine_instance)) {
++                                &native->engine_instance)) {
 +            WEBUI_RSTP_DIAG_LOG(CAPTURE_ENGINE_CHANGED);
 +        } else {
-+            WEBUI_RSTP_DIAG_LOG(CAPTURE_IDENTITY_MISMATCH);
++            WEBUI_RSTP_DIAG_LOG(CAPTURE_NETDEV_SEQ_CHANGED);
 +        }
 +#endif
 +        return "PORT_BINDING_UNPROVEN";
@@ -580,9 +611,12 @@ new file mode 100644
 +            WEBUI_RSTP_DIAG_LOG(POSTREAD_SOURCE_CHANGED);
 +            reason = "PORT_BINDING_UNPROVEN";
 +        }
-+        if (!reason && (netdev_get_change_seq(iface->netdev) != native.link_seq ||
-+                        netdev_get_ifindex(iface->netdev) != native.ifindex)) {
-+            WEBUI_RSTP_DIAG_LOG(POSTREAD_NETDEV_CHANGED);
++        if (!reason && netdev_get_change_seq(iface->netdev) != native.link_seq) {
++            WEBUI_RSTP_DIAG_LOG(POSTREAD_NETDEV_SEQ_CHANGED);
++            reason = "PORT_BINDING_UNPROVEN";
++        }
++        if (!reason && netdev_get_ifindex(iface->netdev) != native.ifindex) {
++            WEBUI_RSTP_DIAG_LOG(POSTREAD_IFINDEX_CHANGED);
 +            reason = "PORT_BINDING_UNPROVEN";
 +        }
 +    }
@@ -596,6 +630,9 @@ new file mode 100644
 +    } else {
 +        const struct webui_bridge *b = &br->webui;
 +        const struct webui_port_binding *bound = &iface->webui_rstp;
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
++        webui_rstp_diagnostic(bound->native.last_rotation_diagnostic);
++#endif
 +        struct json *fence = json_object_create();
 +        struct json *port = json_object_create();
 +        json_object_put_string(reply, "state", "known");

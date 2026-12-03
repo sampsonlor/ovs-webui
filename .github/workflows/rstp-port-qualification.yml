@@ -13,6 +13,9 @@ on:
       - 'tests/ovs_witness/qualify_stp_port_runtime.py'
       - 'tests/ovs_witness/rstp_port_build.sh'
       - 'tests/ovs_witness/rstp_port_manifest.py'
+      - 'tests/ovs_witness/rstp_port_recovery_native.py'
+      - 'tests/ovs_witness/test_rstp_port_recovery.py'
+      - 'tests/ovs_witness/RSTP_PORT_RECOVERY_PROBE.md'
       - 'tests/ovs_witness/test_qualify_stp_port_runtime.py'
   workflow_dispatch:
     inputs:

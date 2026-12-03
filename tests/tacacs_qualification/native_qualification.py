@@ -24,6 +24,8 @@ SOURCE_COMMIT = "27afb13b003d2cf198124a81968f97481d846809"
 SOURCE_SHA256 = "124d9c99633e3c041cc2383cdf19e7c7fa1f8b7f43d6c19288437322fb876279"
 SOURCE_PREFIX = "event-driven-servers-" + SOURCE_COMMIT
 FIXTURE_HANDSHAKE_PATCH_SHA256 = "a7f6f933ff9bf2941e7c07e4b972120d1815e029fe328229e21b9b9724696543"
+FIXTURE_RECEIPT_PATCH_SHA256 = "e3f157bd99fbb14daf364608e2b7f66eb0a6b259716ef441e390009766abb485"
+FIXTURE_RECEIPT_PROVEN = "single-receipt-reoffered-full-reauthentication-proven"
 EMPTY_CERT_CONTROL_UNPROVEN = "upstream-missing-certificate-control-unproven"
 POSITIVE_RECEIPT_UNOBSERVED = "upstream-receipt-unobserved"
 PROTOTYPES = {
@@ -154,17 +156,22 @@ def build_pinned_daemon(source):
             raise ValueError("pinned upstream serial compilation failed")
 
 
-def build(work, archive, *, patch_handshake=False):
+def build(work, archive, *, patch_handshake=False, patch_receipt=False):
     source = extract_reviewed_source(small_file(archive, 8 << 20), work)
-    if patch_handshake:
-        patch = small_file(HERE / "require-client-certificate.fixture.patch", 16 << 10)
-        require(digest(patch) == FIXTURE_HANDSHAKE_PATCH_SHA256, "fixture client-certificate patch digest differs")
-        checked_patch = work / "reviewed-handshake.patch"
+    reviewed = []
+    if patch_handshake or patch_receipt:
+        reviewed.append(("require-client-certificate.fixture.patch", FIXTURE_HANDSHAKE_PATCH_SHA256))
+    if patch_receipt:
+        reviewed.append(("single-receipt.fixture.patch", FIXTURE_RECEIPT_PATCH_SHA256))
+    for name, pin in reviewed:
+        patch = small_file(HERE / name, 16 << 10)
+        require(digest(patch) == pin, "fixture upstream patch digest differs")
+        checked_patch = work / name
         checked_patch.write_bytes(patch)
         quiet(["git", "apply", "--whitespace=error", "--check", checked_patch], cwd=source, timeout=10,
-              stage="fixture client-certificate patch does not apply")
+              stage="reviewed fixture upstream patch does not apply")
         quiet(["git", "apply", "--whitespace=error", checked_patch], cwd=source, timeout=10,
-              stage="fixture client-certificate patch could not be applied")
+              stage="reviewed fixture upstream patch could not be applied")
     runtime_lib = work / "runtime-lib"
     runtime_lib.mkdir(mode=0o700)
     for tool in ("perl", "make", "cc", "pkg-config", "go"):
@@ -186,7 +193,7 @@ def build(work, archive, *, patch_handshake=False):
     (runtime_lib / library.name).write_bytes(small_file(library, 16 << 20))
     cdir = work / "client-source"
     cdir.mkdir(mode=0o700)
-    for name in ("client.go", "client_revocation.go", "client_test.go"):
+    for name in ("client.go", "client_receipt.go", "client_revocation.go", "client_test.go"):
         (cdir / name).write_bytes(small_file(HERE / "testdata" / name, 64 << 10))
     (cdir / "go.mod").write_text("module tacacsnativelab\n\ngo 1.27.4\n", encoding="ascii")
     for name in PROTOTYPES:
@@ -476,7 +483,7 @@ def manager_grant_counts(database):
     return counts
 
 
-def run_manager_interop(daemon, client, work, manager, manager_sha, owner, outer, require_client_certificate):
+def run_manager_interop(daemon, client, work, manager, manager_sha, owner, outer, mode):
     require(hosted() and os.getuid() == 0 and os.getpid() == 1 and all(0 < id < 2**32 - 1 for id in owner) and
             re.fullmatch(r"net:\[[0-9]+\]", outer) and HOST_NETNS.readlink().as_posix() != outer,
             "Manager interop requires the isolated hosted namespace")
@@ -541,8 +548,10 @@ def run_manager_interop(daemon, client, work, manager, manager_sha, owner, outer
         config = fixture / "tac_plus-ng.cfg"
         write_fixture_file(config, render_config(fixture, password.decode("ascii")).encode("ascii"), owner=owner)
         daemon_command = [*drop]
-        if require_client_certificate:
+        if mode in ("strict", "receipt"):
             daemon_command.append("OVS_TACACS_FIXTURE_REQUIRE_CLIENT_CERT=1")
+        if mode == "receipt":
+            daemon_command.append("OVS_TACACS_FIXTURE_SINGLE_RECEIPT=1")
         daemon_command.append(daemon)
         quiet([*daemon_command, "-D", "-P", config], timeout=10, stage="Manager fixture upstream profile rejected")
         with subprocess.Popen([*daemon_command, config], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -553,6 +562,13 @@ def run_manager_interop(daemon, client, work, manager, manager_sha, owner, outer
                     require(server.poll() is None and time.monotonic() < deadline,
                             "Manager fixture exact upstream listener unavailable")
                     time.sleep(0.05)
+                if mode == "receipt":
+                    marker = quiet([*drop, client, fixture, "client-crl-revoked"], timeout=7, capture=True,
+                                   stage="fixture receipt marker control failed").strip()
+                    require(marker == b"published", "fixture receipt marker control failed")
+                    receipt = quiet([*drop, client, fixture, "prove-fixture-receipt"], timeout=10, capture=True,
+                                    stage="fixture TLS receipt control failed").strip()
+                    require(receipt == FIXTURE_RECEIPT_PROVEN.encode("ascii"), "fixture TLS receipt control withheld")
                 reference = {}
                 for case, outcome in (("pass", "pap-pass"), ("fail", "pap-fail")):
                     actual = quiet([*drop, client, fixture, case], timeout=7, stage="Manager fixture upstream control failed",
@@ -588,7 +604,7 @@ def run_manager_interop(daemon, client, work, manager, manager_sha, owner, outer
                 "upstream_control": reference, "credential_counts": manager_grant_counts(database)}
 
 
-def manager_qualification(daemon, client, work, manager, manager_sha, outer, *, require_client_certificate=False):
+def manager_qualification(daemon, client, work, manager, manager_sha, outer, *, mode="default"):
     # Give sudo a stable script snapshot without reopening a file from the unprivileged checkout.
     script = HERE / "native_qualification.py"
     worker = "import sys\n__file__ = sys.argv.pop(1)\n" + exact_fixture_file(script, os.getuid(), 64 << 10).decode("utf-8")
@@ -597,7 +613,7 @@ def manager_qualification(daemon, client, work, manager, manager_sha, outer, *, 
             "RUNNER_ENVIRONMENT=github-hosted", "OVS_TACACS_OUTER_NETNS=" + outer,
             "/usr/bin/python3", "-I", "-B", "-c", worker, str(script),
             "--private-manager-worker", str(daemon), str(client), str(work), str(manager), manager_sha,
-            str(os.getuid()), str(os.getgid()), "strict" if require_client_certificate else "default"]
+            str(os.getuid()), str(os.getgid()), mode]
     result = subprocess.run(args, timeout=120, stdin=subprocess.DEVNULL, capture_output=True)
     require(result.returncode == 0, approved_worker_failure(result.stderr))
     report = json.loads(result.stdout)
@@ -612,7 +628,7 @@ def fixture_handshake_result(stock, patched_default, patched_explicit):
     return "unproven"
 
 
-def qualification(archive, manager=None, manager_sha=None, *, prove_fixture_handshake=False):
+def qualification(archive, manager=None, manager_sha=None, *, prove_fixture_handshake=False, prove_fixture_receipt=False):
     require(hosted() and os.getuid() > 0, "requires an unprivileged hosted Ubuntu 24.04 runner")
     outer = HOST_NETNS.readlink().as_posix()
     temporary = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
@@ -639,13 +655,13 @@ exec /usr/bin/setpriv --reuid "$2" --regid "$3" --clear-groups --no-new-privs \
         if manager is not None:
             compatibility = manager_qualification(daemon, client, work, manager, manager_sha, outer)
             evidence["manager_compatibility"] = compatibility
-            if prove_fixture_handshake:
+            if prove_fixture_handshake or prove_fixture_receipt:
                 patched = work / "patched-handshake"
                 patched.mkdir(mode=0o700)
                 hardened, control = build(patched, archive, patch_handshake=True)
                 default = manager_qualification(hardened, control, patched, manager, manager_sha, outer)
                 explicit = manager_qualification(hardened, control, patched, manager, manager_sha, outer,
-                                                 require_client_certificate=True)
+                                                 mode="strict")
                 evidence["fixture_handshake_proof"] = {
                     "status": fixture_handshake_result(compatibility, default, explicit),
                     "patch_sha256": FIXTURE_HANDSHAKE_PATCH_SHA256,
@@ -653,6 +669,19 @@ exec /usr/bin/setpriv --reuid "$2" --regid "$3" --clear-groups --no-new-privs \
                     "patched_mavis_sha256": digest(small_file(patched / "runtime-lib" / "libmavis.so", 16 << 20)),
                     "patched_default": default,
                     "patched_explicit": explicit,
+                }
+            if prove_fixture_receipt and evidence["fixture_handshake_proof"]["status"] == "missing-client-certificate-control-proven":
+                patched_receipt = work / "patched-receipt"
+                patched_receipt.mkdir(mode=0o700)
+                with_receipt, control = build(patched_receipt, archive, patch_receipt=True)
+                proof = manager_qualification(with_receipt, control, patched_receipt, manager, manager_sha, outer,
+                                              mode="receipt")
+                evidence["fixture_receipt_proof"] = {
+                    "transport": FIXTURE_RECEIPT_PROVEN,
+                    "patch_sha256": FIXTURE_RECEIPT_PATCH_SHA256,
+                    "daemon_sha256": digest(small_file(with_receipt, 32 << 20)),
+                    "mavis_sha256": digest(small_file(patched_receipt / "runtime-lib" / "libmavis.so", 16 << 20)),
+                    "manager": proof,
                 }
         return {"source_commit": SOURCE_COMMIT, "source_sha256": SOURCE_SHA256,
                 "daemon_sha256": digest(small_file(daemon, 32 << 20)),
@@ -677,6 +706,8 @@ def approved_worker_failure(stderr):
         return message
     safe.update(f"fixture client failed: {name}" for name in CASE_RESULTS.keys() | CLIENT_CRL_RESULTS.keys())
     safe.update(f"unexpected signed client CRL result for {name}" for name in CLIENT_CRL_RESULTS)
+    safe.update({"fixture receipt marker control failed", "fixture TLS receipt control failed",
+                 "fixture TLS receipt control withheld"})
     safe.update({
         "Manager interop requires the isolated hosted namespace", "unexpected Manager fixture namespace or paths",
         "unsafe Manager fixture input", "Manager fixture input changed", "Manager executable digest differs",
@@ -708,12 +739,14 @@ def main():
     parser.add_argument("--manager-sha256", help="independent SHA-256 of the reviewed Manager executable")
     parser.add_argument("--prove-fixture-client-certificate", action="store_true",
                         help="compare the stock daemon with an opt-in fixture-only handshake patch")
+    parser.add_argument("--prove-fixture-manager-pap", action="store_true",
+                        help="test the Manager with a verified non-resumable fixture-only TLS receipt")
     parser.add_argument("--private-worker", nargs=3, type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--private-manager-worker", nargs=8, help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
         require((args.manager_binary is None) == (args.manager_sha256 is None), "Manager binary and reviewed digest are both required")
-        require(not args.prove_fixture_client_certificate or args.manager_binary is not None,
+        require(not (args.prove_fixture_client_certificate or args.prove_fixture_manager_pap) or args.manager_binary is not None,
                 "fixture handshake proof requires the reviewed Manager executable")
         if args.manager_binary:
             require(args.archive and not args.private_worker and not args.private_manager_worker and
@@ -721,18 +754,22 @@ def main():
                     "invalid Manager fixture input path")
         if args.private_manager_worker and args.archive is None and not args.private_worker:
             daemon, client, work, manager, mgr_sha, uid, gid, mode = args.private_manager_worker
-            require(mode in ("default", "strict"), "unexpected Manager fixture handshake mode")
+            require(mode in ("default", "strict", "receipt"), "unexpected Manager fixture handshake mode")
             result = run_manager_interop(Path(daemon), Path(client), Path(work), Path(manager), mgr_sha,
-                                         (int(uid), int(gid)), os.getenv("OVS_TACACS_OUTER_NETNS", ""), mode == "strict")
+                                         (int(uid), int(gid)), os.getenv("OVS_TACACS_OUTER_NETNS", ""), mode)
         elif args.private_worker and args.archive is None:
             daemon, client, work = args.private_worker
             result = dispatch_fixture(daemon, client, work, os.getenv("OVS_TACACS_OUTER_NETNS", ""))
         elif args.archive and not args.private_worker and not args.private_manager_worker:
             result = qualification(args.archive, args.manager_binary, args.manager_sha256,
-                                   prove_fixture_handshake=args.prove_fixture_client_certificate)
+                                   prove_fixture_handshake=args.prove_fixture_client_certificate,
+                                   prove_fixture_receipt=args.prove_fixture_manager_pap)
         else:
             raise ValueError("one reviewed archive is required")
         print(json.dumps(result, sort_keys=True))
+        if args.prove_fixture_manager_pap:
+            receipt = result.get("fixture_receipt_proof")
+            return 0 if receipt and receipt["manager"]["status"] == "compatible" else 3
         if args.prove_fixture_client_certificate:
             return 0 if result["fixture_handshake_proof"]["status"] == "missing-client-certificate-control-proven" else 3
         return 3 if args.manager_binary and result["manager_compatibility"]["status"] != "compatible" else 0

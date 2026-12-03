@@ -22,7 +22,7 @@ baseline="$out/baseline-source"
 patched="$out/patched-source"
 archive="$out/upstream.tar.gz"
 patch="$extension/rstp-port-witness-3.3.9.patch"
-patch_digest='31374f412f74c0e8d706d0208ca408c299eaf6c5abc19b66509235d62f330082'
+patch_digest='a18bca7193e68bff1a3ea62595b14a5b9e4223e5f41722812a828dcde24dac00'
 export GIT_CEILING_DIRECTORIES="$out"
 
 stage=source-pins
@@ -59,7 +59,7 @@ python3 -I -B "$extension/apply-rstp-port-witness-3.3.9.py" --apply "$patched" "
 
 stage=portable-contract
 status started
-(cd "$tests" && python3 -B -m unittest -v test_qualify_stp_port_runtime)
+(cd "$tests" && python3 -B -m unittest -v test_qualify_stp_port_runtime test_rstp_port_recovery)
 CGO_ENABLED=0 go build -trimpath -o "$out/decoder" ./tests/ovs_witness/decoder
 
 for source in "$baseline" "$patched"; do
@@ -112,6 +112,17 @@ manifest_digest="$(sha256sum "$manifest" | cut -d ' ' -f 1)"
 stage=kernel-datapath
 status started
 sudo -- modprobe openvswitch
+stage=native-explicit-recovery
+status started
+recovery_failed=0
+if ! sudo -- env \
+  ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  unshare --net -- python3 -I -B "$tests/rstp_port_recovery_native.py" \
+  --disposable-vm --repo "$repo" --source "$patched" --build "$out/sanitized" \
+  --manifest "$manifest" --manifest-sha256 "$manifest_digest" --decoder "$out/decoder" \
+  --build-commit "$FIXTURE_REVISION" --report "$report/$stage.json" > "$out/$stage.log" 2>&1; then
+  recovery_failed=1
+fi
 for mode in baseline default legacy enabled sanitized; do
   stage="native-$mode"
   status started
@@ -136,5 +147,9 @@ for mode in baseline default legacy enabled sanitized; do
     false
   fi
 done
+if [[ "$recovery_failed" != 0 ]]; then
+  stage=native-explicit-recovery
+  false
+fi
 stage=completed
 status passed

@@ -7,6 +7,7 @@
   import Link from './Link.svelte';
   import LoadNotice from './LoadNotice.svelte';
   import { label, type Locale } from './preferences';
+  import { topologyOperationChoices } from './topology-operations';
   let {model, desktop, expert, locale}:{model:Model;desktop:boolean;expert:boolean;locale:Locale}=$props();
   const t = (en: string, zh: string) => label(locale, en, zh);
   const data=$derived(model.resource.value);
@@ -31,19 +32,7 @@
   const creatingBridge=$derived(operation==='bridge.create-isolated');
   const objectTable=$derived(operation.startsWith('interface.')?'Interface':operation==='port.create'||operation==='bond.create'||operation==='bridge.delete-tree'?'Bridge':'Port');
   const reason=$derived(!desktop?t('New topology changes require desktop. Tablet and mobile support review and existing Safe Apply recovery.', '准备新的拓扑变更需要桌面端。平板和手机可审阅并恢复已有的安全应用。'):!model.sessionReady?t('Current session is unavailable.', '当前会话不可用。'):!has(model.session,'workspace.write')?t('Workspace write permission is required.', '此操作需要候选配置写入权限。'):model.resource.status!=='ready'||data?.state!=='fresh'?t('Current provider evidence is unavailable or stale.', '当前提供方证据不可用或已过期。'):creatingBridge?(!has(model.session,'ovs.bridge.create')?t('Bridge creation permission is required.', '此操作需要网桥创建权限。'):''):data?.editable!==true?t('Current schema, provider, topology permission or root authority is unavailable.', '当前缺少受支持的 schema、提供方、拓扑权限或本机 root 授权。'):!current||current.binding.table!==objectTable?t('Select an existing immutable object.', '请选择一个身份已固定的现有对象。'):!authority[selected]?t('This object has no root topology authority, has foreign domain dependencies or uses an unsupported device type.', '此对象缺少本机拓扑授权、存在其他域的依赖，或设备类型不受支持。'):'');
-  const operations = $derived([
-    ['bridge.create-isolated', t('Create isolated Bridge', '创建独立网桥')],
-    ['port.create', t('Create Port + Interface', '创建端口和接口')],
-    ['bond.create', t('Create Bond Port + Interfaces', '创建聚合端口和成员接口')],
-    ['port.delete', t('Delete Port + member Interfaces', '删除端口和成员接口')],
-    ['bridge.delete-tree', t('Delete Bridge + its Ports and Interfaces', '删除网桥及其端口和接口')],
-    ['port.move', t('Move Port to another Bridge', '将端口移至另一网桥')],
-    ['bond.members.set', t('Change Bond members explicitly', '显式调整聚合成员')],
-    ['interface.ofport.set', t('Request OpenFlow port number', '申请 OpenFlow 端口号')],
-    ['interface.ofport.clear', t('Use automatic OpenFlow allocation', '自动分配 OpenFlow 端口号')],
-    ['interface.patch.connect', t('Convert two internal Interfaces to reciprocal Patch peers', '将两个内部接口转换为互为对端的 Patch 接口')],
-    ['interface.patch.disconnect', t('Convert reciprocal Patch peers to internal Interfaces', '将一对 Patch 接口转换为内部接口')],
-  ]);
+  const operations = $derived(topologyOperationChoices(locale));
   function binding(id:string):ObjectBinding {
     const n=nodes.find(n=>n.binding.management_id===id);if(!n || n.binding.table==='Mirror')throw new Error(t('Selected core object is no longer present. Refresh and review the topology.', '所选核心对象已不存在。请刷新并重新审阅拓扑。'));return n.binding;
   }

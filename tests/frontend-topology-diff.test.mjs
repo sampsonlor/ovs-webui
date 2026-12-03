@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { capturedTopologyName, topologyBindingKey, topologyTunnelFields } from '../frontend/src/topology-diff.ts';
+import { capturedTopologyName, topologyBindingKey, topologyMirrorFields, topologyTunnelFields } from '../frontend/src/topology-diff.ts';
+import { topologyOperationChoices, topologyReviewName } from '../frontend/src/topology-operations.ts';
 
 void test('topology tunnel Diff localizes labels and keeps explicit zero distinct from empty and unset', () => {
   const tunnel = { native_type: 'vxlan', options: { remote_ip: '192.0.2.10', key: '0' } };
@@ -79,4 +80,46 @@ void test('unchanged topology members use matching evidence only from their colu
   assert.equal(capturedTopologyName(binding, [current], [historical]), 'later-uplink');
   assert.equal(capturedTopologyName(binding, [], [node({ ...binding, ovs_uuid: otherIdentity }, historical.name)]), undefined);
   assert.equal(capturedTopologyName(binding, []), undefined);
+});
+
+void test('topology review uses the same localized action as the editor', () => {
+  for (const locale of ['en-US', 'zh-CN']) {
+    for (const [operation, name] of topologyOperationChoices(locale)) {
+      assert.equal(topologyReviewName(operation, locale), name);
+    }
+  }
+  assert.equal(topologyReviewName('mirror.session.configure', 'zh-CN'), '配置镜像会话');
+  assert.equal(topologyReviewName('tunnel.static.delete', 'en-US'), 'Delete tunnel');
+  assert.equal(topologyReviewName('future.machine.operation', 'zh-CN'), '拓扑变更');
+  assert.equal(topologyOperationChoices('en-US').some(([operation]) => operation.startsWith('mirror.')), false);
+});
+
+void test('Mirror Expert uses qualified OVSDB columns and captured names without losing zero', () => {
+  const sidePort = {...binding, management_id: otherIdentity};
+  const original = [node(binding, 'captured-source'), node(sidePort, 'captured-output')];
+  const settings = {
+    select_all: false,
+    source_port_ids: [binding.management_id],
+    destination_port_ids: [],
+    select_vlans: ['0', '110'],
+    output_port_id: sidePort.management_id,
+    output_vlan: null,
+    snaplen: null,
+  };
+  const standard = topologyMirrorFields(settings, original, 'zh-CN', false);
+  assert.equal(standard[0].name, '镜像选择器与输出');
+  assert.match(standard[0].value, /进入: captured-source.*VLAN 过滤: 0, 110.*输出: captured-output/);
+  assert.deepEqual(topologyMirrorFields(settings, original, 'zh-CN', true).map(({ name, value }) => [name, value]), [
+    ['select_all', 'false'], ['select_src_port', 'captured-source'], ['select_dst_port', '无'],
+    ['select_vlan', '0, 110'], ['output_port', 'captured-output'], ['output_vlan', '无'],
+    ['snaplen', '原生默认值（未设定）'],
+  ]);
+  const alternate = { ...settings, output_port_id: null, output_vlan: '400', snaplen: '96' };
+  assert.deepEqual(topologyMirrorFields(alternate, [], 'en-US', true).slice(4).map(({ value }) => value), [
+    'None', '400', '96 bytes',
+  ]);
+  const current = [node(binding, 'renamed-source')];
+  assert.equal(topologyMirrorFields(settings, current, 'en-US', true)[1].value, 'renamed-source');
+  assert.equal(topologyMirrorFields(settings, [], 'en-US', true)[1].value, 'Unavailable Port');
+  assert.deepEqual(topologyMirrorFields(null, original, 'en-US', true), []);
 });

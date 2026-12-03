@@ -533,6 +533,14 @@ func main() {
 		fmt.Println(importFixtureClientCRL(dir, input, time.Now()))
 		return
 	}
+	if os.Args[2] == "prove-fixture-receipt" {
+		if !proveFixtureReceipt(dir) {
+			fmt.Println("receipt-control-unproven")
+			return
+		}
+		fmt.Println("single-receipt-reoffered-full-reauthentication-proven")
+		return
+	}
 	c, ok := selectCase(os.Args[2])
 	if !ok {
 		fmt.Fprintln(os.Stderr, "TACACS_LAB_CASE_INVALID")

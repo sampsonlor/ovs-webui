@@ -37,23 +37,34 @@ class BindingDiagnosticLog(unittest.TestCase):
     def test_collects_only_one_fixed_code_after_the_rpc_offset(self):
         old = b"2026-12-03T00:00:00Z|00001|bridge|INFO|ovs-webui-rstp-port-diagnostic=LIVE_PORT_RELATION\n"
         ignored = b"2026-12-03T00:00:01Z|00002|bridge|INFO|ovs-webui-rstp-port-diagnostic=/private/path\n"
-        current = b"2026-12-03T00:00:01Z|00003|bridge|INFO|ovs-webui-rstp-port-diagnostic=CAPTURE_NETDEV_CHANGED\n"
+        current = b"2026-12-03T00:00:01Z|00003|bridge|INFO|ovs-webui-rstp-port-diagnostic=CAPTURE_NETDEV_SEQ_CHANGED\n"
         self.log.write_bytes(old + ignored + current)
-        self.assertEqual(qualification.binding_diagnostic(self.log, len(old)), "CAPTURE_NETDEV_CHANGED")
+        self.assertEqual(qualification.binding_diagnostic(self.log, len(old)), "CAPTURE_NETDEV_SEQ_CHANGED")
 
     def test_discards_truncated_and_unknown_entries_and_does_not_guess(self):
         prefix = b"2026-12-03T00:00:00Z|00001|bridge|INFO|ovs-webui-rstp-port-diagnostic="
-        self.log.write_bytes(prefix + b"CAPTURE_NETDEV_CHANGED")
+        self.log.write_bytes(prefix + b"CAPTURE_NETDEV_SEQ_CHANGED")
         self.assertEqual(qualification.binding_diagnostic(self.log, 0), "DIAGNOSTIC_MISSING")
         self.log.write_bytes(prefix + b"UNKNOWN_TOKEN\n")
         self.assertEqual(qualification.binding_diagnostic(self.log, 0), "DIAGNOSTIC_MISSING")
-        self.log.write_bytes((prefix + b"CAPTURE_NETDEV_CHANGED\n") * 2)
+        self.log.write_bytes((prefix + b"CAPTURE_NETDEV_SEQ_CHANGED\n") * 2)
         self.assertEqual(qualification.binding_diagnostic(self.log, 0), "DIAGNOSTIC_AMBIGUOUS")
 
     def test_caps_reads_and_missing_logs(self):
         self.assertEqual(qualification.binding_diagnostic(self.log, 0), "DIAGNOSTIC_UNAVAILABLE")
         self.log.write_bytes(b"x" * 8193)
         self.assertEqual(qualification.binding_diagnostic(self.log, 0), "DIAGNOSTIC_LOG_LIMIT")
+
+    def test_known_read_can_supply_an_incarnation_reason_without_accepting_rotation(self):
+        self.log.write_bytes(
+            b"2026-12-03T00:00:00Z|00001|bridge|INFO|ovs-webui-rstp-port-diagnostic=ROTATION_IFINDEX_CHANGED\n",
+        )
+        diagnostic = qualification.binding_diagnostic(self.log, 0)
+        with self.assertRaises(qualification.QualificationError) as raised:
+            qualification.require_same_incarnation(
+                "owp-a", {"owp-a": OTHER_UUID}, {"owp-a": RUNTIME_UUID}, {"owp-a": diagnostic},
+            )
+        self.assertEqual(raised.exception.binding_diagnostic, {"slot": "target", "code": "ROTATION_IFINDEX_CHANGED"})
 
 
 class RetiredPortProof(unittest.TestCase):
@@ -166,10 +177,10 @@ class PortWitnessSampleWindow(unittest.TestCase):
         with self.assertRaises(qualification.QualificationError) as raised:
             qualification.check_sample_window(
                 self.before, self.before, {"owp-a": parse(denied)}, self.targets, self.costs, None,
-                {"owp-a": "CAPTURE_NETDEV_CHANGED"},
+                {"owp-a": "CAPTURE_NETDEV_SEQ_CHANGED"},
             )
         self.assertEqual(raised.exception.withheld_reason, "PORT_BINDING_UNPROVEN")
-        self.assertEqual(raised.exception.binding_diagnostic, {"slot": "target", "code": "CAPTURE_NETDEV_CHANGED"})
+        self.assertEqual(raised.exception.binding_diagnostic, {"slot": "target", "code": "CAPTURE_NETDEV_SEQ_CHANGED"})
 
 
 class PortWitnessContract(unittest.TestCase):
