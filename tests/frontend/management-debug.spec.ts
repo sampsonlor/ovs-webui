@@ -47,7 +47,7 @@ async function verifyEvidence(page: Page, accepted: Accepted, result: string) {
   );
 }
 
-test('System Health enables and ends audited Debug under a current elevated grant', async ({
+test('System Health and Management Plane share audited Debug under a current elevated grant', async ({
   page,
 }) => {
   const account = 'browser-deadline';
@@ -92,6 +92,12 @@ test('System Health enables and ends audited Debug under a current elevated gran
     await enabledReply.json(),
     'debug-lease-authorized-300s',
   );
+
+  const managementPlane = fixture.origin + '/admin/management-plane';
+  expect((await page.goto(managementPlane))?.status()).toBe(200);
+  await expect(page.getByRole('heading', { name: 'Management Plane', exact: true })).toBeVisible();
+  await expect(row.getByRole('cell', { name: 'ready', exact: true })).toBeVisible();
+  await expect(end).toBeEnabled();
 
   const ended = post(page, '/health/debug');
   await end.click();

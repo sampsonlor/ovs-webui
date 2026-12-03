@@ -152,6 +152,72 @@ func (t liveServer) verifyPeer(state tls.ConnectionState) error {
 }
 
 func (t liveServer) observe(ctx context.Context, address netip.AddrPort, credential func() (*tls.Certificate, error), expect ClientAdmissionError) error {
+	var receipt *tlsReceipt
+	if expect == LiveReceiptUnknown {
+		receipt = &tlsReceipt{}
+	}
+	return t.withTLS(ctx, address, func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
+		cert, err := credential()
+		if err != nil {
+			return nil, err
+		}
+		// The unrelated control must actually offer its certificate. Apply
+		// normal selection checks only to the sealed production candidate.
+		if receipt != nil && info.SupportsCertificate(cert) != nil {
+			return nil, LiveReceiptUnknown
+		}
+		return cert, nil
+	}, receipt, func(conn *tls.Conn) error {
+		if receipt != nil {
+			return observeClientReceipt(ctx, conn, receipt)
+		}
+		// Read a bounded post-handshake TLS record or alert. A byte of
+		// application data is unexpected and is never parsed or returned.
+		var unexpected [1]byte
+		n, err := conn.Read(unexpected[:])
+		if ctx.Err() != nil {
+			return expect
+		}
+		if n != 0 {
+			return LiveUnexpectedData
+		}
+		switch expect {
+		case LiveMissingControl:
+			if authenticatedRemoteAlert(err, 116) {
+				return nil
+			}
+		case LiveUntrustedControl:
+			if authenticatedRemoteAlert(err, 42, 48) {
+				return nil
+			}
+		}
+		return expect
+	})
+}
+
+// A ticket confirms receipt on this connection. The cache discards the
+// session state and Get always declines resumption. Restore the read limit
+// after the observer's immediate wakeup so a caller may read on this socket.
+func observeClientReceipt(ctx context.Context, conn *tls.Conn, receipt *tlsReceipt) error {
+	var unexpected [1]byte
+	n, err := conn.Read(unexpected[:])
+	if ctx.Err() != nil {
+		return LiveReceiptUnknown
+	}
+	if n != 0 {
+		return LiveUnexpectedData
+	}
+	if !receipt.observed || !errors.Is(err, os.ErrDeadlineExceeded) {
+		return LiveReceiptUnknown
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok || conn.SetReadDeadline(deadline) != nil {
+		return LiveReceiptUnknown
+	}
+	return nil
+}
+
+func (t liveServer) withTLS(ctx context.Context, address netip.AddrPort, certificate func(*tls.CertificateRequestInfo) (*tls.Certificate, error), receipt *tlsReceipt, use func(*tls.Conn) error) error {
 	raw, err := (&net.Dialer{}).DialContext(ctx, "tcp", address.String())
 	if err != nil {
 		return LiveConnectionFailed
@@ -177,22 +243,12 @@ func (t liveServer) observe(ctx context.Context, address netip.AddrPort, credent
 				return nil, LiveServerUnproven
 			}
 			asked = true
-			cert, err := credential()
-			if err != nil {
-				return nil, err
-			}
-			// The unrelated control must actually offer its certificate. Apply
-			// normal selection checks only to the sealed production candidate.
-			if expect == LiveReceiptUnknown && info.SupportsCertificate(cert) != nil {
-				return nil, LiveReceiptUnknown
-			}
-			return cert, nil
+			return certificate(info)
 		},
 	}
-	var receipt tlsReceipt
-	if expect == LiveReceiptUnknown {
+	if receipt != nil {
 		receipt.conn = raw
-		cfg.ClientSessionCache = &receipt
+		cfg.ClientSessionCache = receipt
 	}
 	conn := tls.Client(raw, cfg)
 	if err := conn.HandshakeContext(ctx); err != nil {
@@ -210,31 +266,7 @@ func (t liveServer) observe(ctx context.Context, address netip.AddrPort, credent
 	if !verified || !asked {
 		return LiveClientNotRequested
 	}
-	// Read a bounded post-handshake TLS record or alert. A byte of application
-	// data is unexpected and is never parsed or returned.
-	var unexpected [1]byte
-	n, err := conn.Read(unexpected[:])
-	if ctx.Err() != nil {
-		return expect
-	}
-	if n != 0 {
-		return LiveUnexpectedData
-	}
-	switch expect {
-	case LiveMissingControl:
-		if authenticatedRemoteAlert(err, 116) {
-			return nil
-		}
-	case LiveUntrustedControl:
-		if authenticatedRemoteAlert(err, 42, 48) {
-			return nil
-		}
-	case LiveReceiptUnknown:
-		if receipt.observed && errors.Is(err, os.ErrDeadlineExceeded) {
-			return nil
-		}
-	}
-	return expect
+	return use(conn)
 }
 
 // crypto/tls's TCP connection exposes an authenticated peer alert inside a

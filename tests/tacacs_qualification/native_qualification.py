@@ -22,7 +22,7 @@ SOURCE_COMMIT = "27afb13b003d2cf198124a81968f97481d846809"
 SOURCE_SHA256 = "124d9c99633e3c041cc2383cdf19e7c7fa1f8b7f43d6c19288437322fb876279"
 SOURCE_PREFIX = "event-driven-servers-" + SOURCE_COMMIT
 PROTOTYPES = {
-    "pap.go": ("tacacspreview", "865866277b6af87c9bf856525d2a2d9fa8d0c65b0596120d23d44443d109f80c"),
+    "pap.go": ("tacacstrustpreview", "b4427d2ef109bb2ea38377b539f1c28bea787d6c9886a90a77f6d52bdf8ccf38"),
     "trust.go": ("tacacstrustpreview", "d8b100faab7f162cafac8048c9592cab48508acf9c1d6e6c761ac916fbae496e"),
 }
 CONFIG_REJECTED = "pinned tac_plus-ng TLS configuration rejected"
@@ -155,8 +155,7 @@ def build(work, archive):
     (cdir / "go.mod").write_text("module tacacsnativelab\n\ngo 1.27.4\n", encoding="ascii")
     for name in PROTOTYPES:
         shared = HERE.parent.parent / "internal" / "tacacstrustpreview" / name
-        source_path = shared if name == "trust.go" else HERE / "testdata" / name
-        (cdir / name).write_bytes(source_text(small_file(source_path, 64 << 10), name))
+        (cdir / name).write_bytes(source_text(small_file(shared, 64 << 10), name))
     client = work / "client"
     goenv = {**os.environ, "GOTOOLCHAIN": "local", "GOPROXY": "off", "GOSUMDB": "off", "CGO_ENABLED": "0"}
     version = quiet(["go", "env", "GOVERSION"], cwd=cdir, env=goenv, timeout=10, stage="reviewed Go version unavailable", capture=True)

@@ -79,7 +79,8 @@ test('native Port VLAN export and cross-generation mappings stage through Candid
   page,
 }) => {
   const { id, port } = fixture.vlanTransfer;
-  await page.goto(fixture.origin + '/admin/configuration-transfer');
+  const configuration = fixture.origin + '/admin/configuration';
+  expect((await page.goto(configuration))?.status()).toBe(200);
   await page.getByLabel('Username', { exact: true }).fill(account);
   await page
     .getByLabel('Password', { exact: true })
@@ -87,6 +88,7 @@ test('native Port VLAN export and cross-generation mappings stage through Candid
   const login = page.waitForResponse(apiReply('POST', '/sessions'));
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   expect((await login).status()).toBe(201);
+  await expect(page).toHaveURL(configuration);
   await expect(
     page.getByRole('heading', { name: 'Configuration Transfer', exact: true }),
   ).toBeVisible();

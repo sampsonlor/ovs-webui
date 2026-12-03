@@ -120,6 +120,11 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
   exact approved server endpoint. This checks the handshake only and leaves
   the active authentication chain unchanged.
   [Live TLS observation](../../tests/tacacs_qualification/README.md#bounded-live-mutual-tls-observation)
+  An approved root operator can also make a single sign-in trial with a
+  dedicated provider account. Record the result and retain the local
+  administrator session. The trial issues no Manager credential and leaves
+  the active chain in its current state.
+  [One-time provider login trial](../../tests/tacacs_qualification/README.md#one-time-provider-login-trial)
   The page shows when the current authorized administrator session signed in
   if Manager retains that session's Local sign-in evidence. Earlier sessions
   and pruned evidence can leave the result unverified. The sign-in uses the
