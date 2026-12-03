@@ -225,7 +225,10 @@ test('Management Plane reads live service evidence and limits controls by role a
   expect(healthEvidence.allowed_actions).toEqual([]);
   expect(healthEvidence.source.authority).toBe('management-plane-health');
   expect(healthEvidence.components?.map((component) => component.key)).toEqual(
-    expect.arrayContaining(['webd', 'manager', 'web-db', 'manager-db', 'manager-ipc']),
+    expect.arrayContaining([
+      'webd', 'manager', 'web-db', 'manager-db',
+      'ipc-auth', 'ipc-control', 'ipc-read', 'ipc-heavy', 'ipc-observation',
+    ]),
   );
   expect(healthEvidence.components).toEqual(expect.arrayContaining([
     expect.objectContaining({
