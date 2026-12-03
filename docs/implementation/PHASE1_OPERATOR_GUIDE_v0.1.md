@@ -139,6 +139,22 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
 | OutcomeUnknown or Rollback Conflict | Recover the original receipt and read its Transaction, Job, applied evidence, and Audit. On overlapping changes, verify the current touched fields and native identities. Keep the protective journal and use the authorized review or reconciliation path. An unresolved dispatch or rollback leaves the safety of further writes unproven. [Applied evidence and conflict handling](SAFE_APPLY_v0.1.md) |
 | New instance generation | Read the current OVS root, schema and generation. Reconcile through the documented review, reload inventory and retire old resource bindings. Re-stage from fresh objects or explicitly map a portable VLAN export. Old IDs, validation, receipts and checkpoints provide historical evidence under their original authority. [Restore reconciliation](MANAGEMENT_BACKUP_v0.1.md#reconcile-the-restored-manager-with-current-ovsdb) |
 
+### SQLite recovery files after stopping the WebUI units
+
+From the independent host console, inspect both units with
+`systemctl show --property=Id,ActiveState,SubState,Result ovs-mgrd.service ovs-webd.service`.
+Check the configured Manager and Web databases for a remaining `-wal`, `-shm`
+or `-journal` file. Treat the stopped-database snapshot as blocked while any of
+these files remain, even when systemd reports a successful stop. Record the
+affected database role, file type and stop result. Pause the package procedure
+and preserve the original databases, recovery files and owner keys. Keep the
+sealed backup available for review. Resume when the reviewed package procedure
+can verify a complete stopped pair. If recovery requires restoring an
+earlier pair, follow the paired restore procedure and reconcile with current
+OVSDB before reactivation.
+[SQLite failure handling](SQLITE_REPOSITORIES_v0.1.md)
+[Paired recovery](MANAGEMENT_BACKUP_v0.1.md)
+
 ## Public REST v1
 
 Start with `GET /api/v1/openapi.json`, `GET /api/v1/contract` and

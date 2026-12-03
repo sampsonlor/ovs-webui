@@ -34,18 +34,20 @@ export function mtuEditReason(
   item: Interface,
   session: Session | null,
   desktop: boolean,
+  locale: Locale = 'en-US',
 ): string {
-  if (!desktop) return 'Use a desktop to prepare a configuration change.';
+  const t = (en: string, zh: string) => label(locale, en, zh);
+  if (!desktop) return t('Use a desktop to prepare a configuration change.', '请使用桌面端准备配置变更。');
   if (
     !has(session, 'workspace.write') ||
     !has(session, 'ovs.interface.mtu.write')
   )
-    return 'Current permissions do not allow Interface MTU changes.';
+    return t('Current permissions do not allow Interface MTU changes.', '当前权限不允许更改接口 MTU。');
   if (
     item.source.freshness !== 'fresh' ||
     item.fields?.mtu_request?.availability !== 'known'
   )
-    return 'MTU configuration is stale, unavailable or withheld.';
+    return t('MTU configuration is stale, unavailable or withheld.', 'MTU 配置已过期、不可用或已隐藏。');
   if (
     Array.isArray(item.fields?.mtu_request?.value) &&
     item.fields.mtu_request.value.length === 0 &&
@@ -53,7 +55,8 @@ export function mtuEditReason(
     (item.fields?.mtu?.availability !== 'known' ||
       mtuNumber(item.fields?.mtu?.value) !== item.mtu_default)
   )
-    return 'Automatic MTU is not proven by the current device observation. Review the actual value and Bridge devices.';
+    return t('Automatic MTU is not proven by the current device observation. Review the actual value and Bridge devices.',
+      '当前设备观测尚未证实自动 MTU。请检查实际值和网桥设备。');
   if (
     item.mtu_editable !== true ||
     !item.allowed_operations?.includes('interface.mtu.set') ||
@@ -68,7 +71,8 @@ export function mtuEditReason(
         item.mtu_default <= 65535
       ))
   )
-    return 'MTU editing requires an explicitly authorized standalone internal Interface with a valid request or proven automatic MTU. Local interfaces, Bond members, other types and unproven defaults are read-only.';
+    return t('MTU editing requires an explicitly authorized standalone internal Interface with a valid request or proven automatic MTU. Local interfaces, Bond members, other types and unproven defaults are read-only.',
+      '编辑 MTU 需要明确授权的独立内部接口，并且请求值有效或自动 MTU 已证实。本地接口、Bond 成员、其他类型和未证实的默认值仅供查看。');
   return '';
 }
 export function vlanText(v: NativeVlan | null, locale: Locale = 'en-US'): string {
@@ -95,13 +99,15 @@ export function policingEditReason(
   item: Interface,
   session: Session | null,
   desktop: boolean,
+  locale: Locale = 'en-US',
 ): string {
-  if (!desktop) return 'Use a desktop to prepare a configuration change.';
+  const t = (en: string, zh: string) => label(locale, en, zh);
+  if (!desktop) return t('Use a desktop to prepare a configuration change.', '请使用桌面端准备配置变更。');
   if (
     !has(session, 'workspace.write') ||
     !has(session, 'ovs.interface.policing.write')
   )
-    return 'Current permissions do not allow Interface policing changes.';
+    return t('Current permissions do not allow Interface policing changes.', '当前权限不允许更改接口限速配置。');
   const names = [
     'ingress_policing_rate',
     'ingress_policing_burst',
@@ -112,7 +118,7 @@ export function policingEditReason(
     item.source.freshness !== 'fresh' ||
     names.some((name) => item.fields?.[name]?.availability !== 'known')
   )
-    return 'Policing configuration is stale, unavailable or withheld.';
+    return t('Policing configuration is stale, unavailable or withheld.', '限速配置已过期、不可用或已隐藏。');
   const values = names.map((name) =>
     policingNumber(item.fields?.[name]?.value),
   );
@@ -129,9 +135,11 @@ export function policingEditReason(
     values[2]! > 1000 ||
     (values[0] !== 0 && values[2] !== 0)
   )
-    return 'Editing requires exclusive ingress management on a standalone internal Interface with native default bursts. Other types, custom bursts, offload and external control remain read-only.';
+    return t('Editing requires exclusive ingress management on a standalone internal Interface with native default bursts. Other types, custom bursts, offload and external control remain read-only.',
+      '编辑需要对独立内部接口的入站限速拥有独占管理权，并使用原生默认突发量。其他类型、自定义突发量、卸载和外部控制仅供查看。');
   if (item.linux_ingress_policing?.availability !== 'known')
-    return 'Linux ingress observation is unavailable or partial. Refresh and review before preparing a change.';
+    return t('Linux ingress observation is unavailable or partial. Refresh and review before preparing a change.',
+      'Linux 入站观测不可用或不完整。请先刷新并审阅，再准备变更。');
   return '';
 }
 export function editReason(

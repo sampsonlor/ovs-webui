@@ -85,6 +85,7 @@ def _verify_frontend(repo, fixture, node, origin, password, call, get, vsctl, un
                        ('browser-page-search', 'Reader'),
                        ('browser-operator-guide', 'Reader'),
                        ('browser-port-label-owner', 'NetworkAdmin'), ('browser-port-label-reader', 'Reader'),
+                       ('browser-port-label-filter', 'NetworkAdmin'),
                        ('browser-management-network', 'Reader'), ('browser-management-backup', 'Administrator'),
                        ('browser-reader', 'Reader'), ('browser-auth-diagnostics', 'Reader'), ('browser-revoke', 'NetworkAdmin'),
                        ('browser-bridge', 'NetworkAdmin'), ('browser-bridge-delete', 'NetworkAdmin'),

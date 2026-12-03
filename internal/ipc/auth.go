@@ -143,6 +143,10 @@ func (h *Handler) authOperation(w http.ResponseWriter, r *http.Request) {
 		if !h.decode(w, r, &in) {
 			return
 		}
+		if in.PortLabelSelection != nil && op != "inventory.read" {
+			h.problem(w, r, 403, "OPERATION_DENIED")
+			return
+		}
 		out, err = h.auth.ReadAuth(r.Context(), credential, in)
 	case "security.execute":
 		var in authn.Command

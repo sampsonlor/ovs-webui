@@ -78,6 +78,18 @@ void test('local user creation persists only request identity and recovers loss 
   assert.equal(requests, 2);
 });
 
+void test('reviewed user keeps only a bounded capability projection for new sessions', () => {
+  const projection = { ...user, new_session_capabilities: ['inventory.read', 'ovs.bridge.spanning-tree.prepare'] };
+  const disabled = { ...user, disabled: true, new_session_capabilities: [] };
+  assert.deepEqual(checkedUser(projection, target), projection);
+  assert.deepEqual(checkedUser(disabled, target), disabled);
+  assert.equal(checkedUser({ ...projection, disabled: true }, target), null);
+  for (const value of [null, ['state.read', 'state.read'], ['Invalid scope'], ['state.read\n'],
+    ['a.' + 'x'.repeat(128)], Array.from({ length: 129 }, (_, i) => 'state.read' + i)]) {
+    assert.equal(checkedUser({ ...user, new_session_capabilities: value }, target), null);
+  }
+});
+
 void test('account status uses the reviewed ETag and exact role set, and rejects a different target', async () => {
   let request;
   const { api } = client(async (path, init) => {

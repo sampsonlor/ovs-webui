@@ -46,6 +46,9 @@ func (r *Repository) ReadAuth(ctx context.Context, credential string, input auth
 	if err = op.ValidateParameters(path, query, func(string) []string { return nil }); err != nil {
 		return out, err
 	}
+	if (input.PortLabelSelection != nil && op.ID != "listPorts") || query.Has("user_label") {
+		return out, apitypes.Fail(403, "OPERATION_DENIED")
+	}
 	if op.ID == "observeOpenFlowSnapshot" || op.ID == "readOpenFlowSnapshot" {
 		return r.readScopedOpenFlow(ctx, credential, op, path, query)
 	}
@@ -100,7 +103,7 @@ func (r *Repository) ReadAuth(ctx context.Context, credential string, input auth
 		case "listUsers", "listRoles", "listTokens", "listCertificates":
 			value, err = r.list(ctx, tx, c, op, query)
 		case "readUser":
-			value, err = r.user(ctx, tx, path["user_id"])
+			value, err = r.user(ctx, tx, path["user_id"], require(c, "role.read", false, 0) == nil)
 		case "readRole":
 			value, err = r.role(ctx, tx, path["role_id"])
 		case "readToken":
@@ -122,7 +125,15 @@ func (r *Repository) ReadAuth(ctx context.Context, credential string, input auth
 		case "listTransactions", "readTransaction":
 			value, err = executions.Read(ctx, tx, c, op.ID, path, query, r.key, r.now(), r.SafetyAvailable())
 		default:
-			if evidence.Operation(op.ID) {
+			if input.PortLabelSelection != nil {
+				reader, ok := r.inventory.(interface {
+					ReadUserLabelPorts(context.Context, url.Values, authn.Claims, authn.PortLabelSelection) (any, error)
+				})
+				if !ok {
+					return apitypes.Fail(503, "DOMAIN_SERVICE_UNAVAILABLE")
+				}
+				value, err = reader.ReadUserLabelPorts(ctx, query, c, *input.PortLabelSelection)
+			} else if evidence.Operation(op.ID) {
 				value, err = evidence.Read(ctx, tx, c, op.ID, path, query, r.key, r.now())
 			} else if inventory.Operation(op.ID) && r.inventory != nil {
 				value, err = r.inventory.Read(ctx, op.ID, path, query, c)
@@ -174,7 +185,7 @@ func sessionRoleNames(ctx context.Context, q querier, principal string) ([]strin
 	}
 	return names, rows.Err()
 }
-func (r *Repository) user(ctx context.Context, q querier, id string) (map[string]any, error) {
+func (r *Repository) user(ctx context.Context, q querier, id string, includeSessionCapabilities bool) (map[string]any, error) {
 	var name, revision string
 	var disabled bool
 	if err := q.QueryRowContext(ctx, "SELECT p.name,p.disabled,a.revision FROM principals p JOIN auth_principals a ON a.principal_id=p.id WHERE p.id=?", id).Scan(&name, &disabled, &revision); err != nil {
@@ -196,7 +207,18 @@ func (r *Repository) user(ctx context.Context, q querier, id string) (map[string
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	return map[string]any{"id": id, "username": name, "disabled": disabled, "revision": revision, "role_ids": roles}, nil
+	result := map[string]any{"id": id, "username": name, "disabled": disabled, "revision": revision, "role_ids": roles}
+	if includeSessionCapabilities {
+		caps := []string{}
+		if !disabled {
+			caps, err = capabilities(ctx, q, id)
+			if err != nil {
+				return nil, err
+			}
+		}
+		result["new_session_capabilities"] = caps
+	}
+	return result, nil
 }
 func (r *Repository) role(ctx context.Context, q querier, id string) (map[string]any, error) {
 	var name, revision string
@@ -289,7 +311,7 @@ func (r *Repository) list(ctx context.Context, tx *sql.Tx, c authn.Claims, op *a
 		var item map[string]any
 		switch op.ID {
 		case "listUsers":
-			item, err = r.user(ctx, tx, id)
+			item, err = r.user(ctx, tx, id, false)
 		case "listRoles":
 			item, err = r.role(ctx, tx, id)
 		case "listCertificates":

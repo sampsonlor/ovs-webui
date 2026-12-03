@@ -24,7 +24,7 @@ import (
 const (
 	portLabelPrefix       = "port-labels:v1:"
 	maxPortLabelLength    = 48
-	maxPortLabels         = 64
+	maxPortLabels         = authn.MaxPortLabelSelection
 	maxPortLabelDocuments = 4096
 	maxPortLabelDocument  = 32768
 )
@@ -72,8 +72,8 @@ func (w *Workspace) checkPortLabelAuthority(ctx context.Context, s publicapi.Sub
 	return nil
 }
 
-func (w *Workspace) readPortLabelInventory(ctx context.Context, s publicapi.Subject, uri string) (authn.Response, error) {
-	query := authn.Query{Method: "GET", URI: uri}
+func (w *Workspace) readPortLabelInventory(ctx context.Context, s publicapi.Subject, uri string, selection *authn.PortLabelSelection) (authn.Response, error) {
+	query := authn.Query{Method: "GET", URI: uri, PortLabelSelection: selection}
 	if reader, ok := w.auth.(interface {
 		ReadInventory(context.Context, string, authn.Query) (authn.Response, error)
 	}); ok {
@@ -83,7 +83,7 @@ func (w *Workspace) readPortLabelInventory(ctx context.Context, s publicapi.Subj
 }
 
 func (w *Workspace) currentPortLabelScope(ctx context.Context, s publicapi.Subject, port, capability string) (portLabelScope, error) {
-	result, err := w.readPortLabelInventory(ctx, s, "/api/v1/ports/"+port)
+	result, err := w.readPortLabelInventory(ctx, s, "/api/v1/ports/"+port, nil)
 	if err != nil {
 		return portLabelScope{}, err
 	}
@@ -185,16 +185,12 @@ func (w *Workspace) authorizePortLabelReceipt(ctx context.Context, s publicapi.S
 		}
 		return false, err
 	}
-	result, err := w.readPortLabelInventory(ctx, s, "/api/v1/inventory")
+	result, err := w.readPortLabelInventory(ctx, s, "/api/v1/inventory", nil)
 	if err != nil {
 		return false, err
 	}
-	body, err := ipc.ParseObject(result.Body)
-	currentGeneration, _ := body["instance_generation"].(string)
-	if err != nil || result.Status != 200 || body["resource_kind"] != "inventory" ||
-		body["availability"] != "complete" || body["reconciliation_state"] != "confirmed" ||
-		!apitypes.ManagementID(currentGeneration) || !freshPortLabelSource(body["source"]) {
-		return false, apitypes.Fail(503, "PORT_LABEL_SCOPE_UNAVAILABLE")
+	if _, err = portLabelInventoryGeneration(result); err != nil {
+		return false, err
 	}
 	if err = w.checkPortLabelAuthority(ctx, s, "", "workspace.read"); err != nil {
 		return false, err
@@ -265,7 +261,14 @@ func parsePortLabelCommand(body []byte, requestID, currentGeneration string) (st
 }
 
 func loadPortLabels(ctx context.Context, q portLabelQuerier, scope portLabelScope) (portLabelDocument, error) {
-	if !apitypes.ManagementID(scope.owner) || !apitypes.ManagementID(scope.port) || !apitypes.ManagementID(scope.generation) {
+	if !apitypes.ManagementID(scope.port) {
+		return portLabelDocument{}, apitypes.Fail(503, "PORT_LABEL_SCOPE_UNAVAILABLE")
+	}
+	return loadPortLabelDocument(ctx, q, scope.owner, scope.generation)
+}
+
+func loadPortLabelDocument(ctx context.Context, q portLabelQuerier, owner, generation string) (portLabelDocument, error) {
+	if !apitypes.ManagementID(owner) || !apitypes.ManagementID(generation) {
 		return portLabelDocument{}, apitypes.Fail(503, "PORT_LABEL_SCOPE_UNAVAILABLE")
 	}
 	var document portLabelDocument
@@ -273,7 +276,7 @@ func loadPortLabels(ctx context.Context, q portLabelQuerier, scope portLabelScop
 	err := q.QueryRowContext(ctx, `
 		SELECT CASE WHEN length(document) <= ? THEN document ELSE X'' END
 		FROM metadata WHERE kind='label' AND owner_id=? AND id=?
-	`, maxPortLabelDocument, scope.owner, portLabelPrefix+scope.generation).Scan(&body)
+	`, maxPortLabelDocument, owner, portLabelPrefix+generation).Scan(&body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return portLabelDocument{Labels: map[string]string{}}, nil
 	}

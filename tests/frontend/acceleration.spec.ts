@@ -57,6 +57,21 @@ test('DPDK and Offload keep native OVS configuration, reported runtime and Linux
   const hardware = runtime.getByText('Runtime hardware flows', { exact: true }).locator('xpath=following-sibling::dd[1]');
   await expect(hardware.getByText('unknown', { exact: true })).toBeVisible();
   await expect(hardware.getByText('HARDWARE_OFFLOAD_RUNTIME_UNOBSERVED', { exact: true })).toBeVisible();
+  await page.goto(fixture.origin + '/admin/settings');
+  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.goto(fixture.origin + '/visibility/dpdk');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  const runtimeZh = page.getByRole('region', { name: 'OVS 报告的运行态', exact: true });
+  const pmdZh = runtimeZh.getByText('运行时 PMD 线程', { exact: true }).locator('xpath=following-sibling::dd[1]');
+  await expect(pmdZh.getByText('未知', { exact: true })).toBeVisible();
+  await expect(pmdZh.getByText('DPDK_PMD_RUNTIME_UNOBSERVED', { exact: true })).toBeVisible();
+  await expect(runtimeZh.locator('time')).toHaveAttribute('datetime', /^\d{4}-\d{2}-\d{2}T/);
+  await expect(page.getByRole('region', { name: 'Linux 全局内存和 NUMA', exact: true })).toBeVisible();
+  const accelerationZh = page.getByRole('navigation', { name: '相关加速观测', exact: true });
+  await accelerationZh.getByRole('link', { name: '硬件卸载', exact: true }).click();
+  await expect(page).toHaveURL(fixture.origin + '/visibility/offload');
+  await expect(page.getByRole('heading', { name: '硬件卸载', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Linux 全局内存和 NUMA', exact: true })).toHaveCount(0);
   expect(writes).toEqual([]);
 });
 

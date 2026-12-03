@@ -70,6 +70,21 @@ test('native isolation review keeps read permission, depth and mobile responsibi
   await expect(page.getByRole('heading',{name:'iso-ui-data',exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Standard',exact:true}).click();
   await screen(page,'reader-expert');
+  await page.goto(fixture.origin+'/admin/settings');
+  await page.getByLabel('Language',{exact:true}).selectOption('zh-CN');
+  await expect(page.locator('html')).toHaveAttribute('lang','zh-CN');
+  await page.goto(href);
+  const localized=page.getByRole('region',{name:'原生端口隔离',exact:true});
+  await expect(localized.getByRole('heading',{name:'端口隔离',exact:true})).toBeVisible();
+  await expect(localized).toContainText('Port.protected');
+  await expect(localized.getByRole('link',{name:'端口审计',exact:true}))
+    .toHaveAttribute('href','/operations/audit?object_id='+fixture.isolation.management_id);
+  await expect(localized.getByRole('form',{name:'准备原生端口隔离变更',exact:true})).toHaveCount(0);
+  await screen(page,'reader-zh');
+  await page.goto(fixture.origin+'/admin/settings');
+  await page.getByLabel('语言',{exact:true}).selectOption('en-US');
+  await expect(page.locator('html')).toHaveAttribute('lang','en-US');
+  await page.goto(href);
   await page.getByRole('button',{name:'Toggle color theme',exact:true}).click();
   await screen(page,'reader-dark');
   for(const [width,height,label] of [[900,1100,'tablet'],[390,844,'mobile']] as const) {

@@ -85,6 +85,11 @@ s.Interface.properties.linux_ingress_policing = ref('LinuxIngressPolicing');
 
 s.Bond = open({ ...s.Port.properties, lacp: string(), bond_mode: string(), member_refs: array(ref('ResourceRef'), 128) });
 s.User = open({ id, revision, username: string(), disabled: bool, role_ids: array(id, 64) });
+s.User.properties.new_session_capabilities = {
+  ...array({ ...string(), pattern: '^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)+$' }),
+  uniqueItems: true,
+  description: 'Detail only, for callers with both user and role read authority. Manager role capabilities available at new Local sign-in. Empty for disabled accounts. An existing session or API token has its own grant limits.',
+};
 s.Role = open({ id, revision, name: string(), capabilities: array(string(), 128) });
 s.Token = open({ id, name: string(), scopes: array(string(), 128), expires_at: ref('DateTime'), revoked: bool });
 s.TokenCreated = open({ ...s.Token.properties, secret: { type: 'string', 'x-sensitive': true }, secret_available: bool });
@@ -823,7 +828,10 @@ for(const path of ['/statistics','/statistics/{statistic_id}']){
 api.paths['/statistics'].get.description += ' The optional limit defaults to 100 and accepts values from 1 to 500. Each returned page is bounded by 50 Interfaces or 40 KiB, with next_cursor for additional selected identities. Members retain independent observation timestamps.';
 s.Port.properties.spanning_tree = ref('SpanningTreePortObservation');
 s.Bond.properties.spanning_tree = ref('SpanningTreePortObservation');
-api.paths['/ports'].get.parameters.push(param('filter', 'query', string(1024)));
+api.paths['/ports'].get.parameters.push(param('filter', 'query', string(1024)), param('user_label', 'query', {
+ ...string(48),
+ description: 'Exact, case-sensitive match of the current principal’s private label. Requires workspace.read and a fresh confirmed OVS generation. Applies to the full authorized selection before native pagination.',
+}));
 add('/ports/{port_id}/user-label', 'get', 'readUserPortLabel', 'UserPortLabel', 'workspace.read', 54);
 add('/ports/{port_id}/user-label', 'patch', 'saveUserPortLabel', 'UserPortLabel', 'workspace.write', 54,
  {body:'UserPortLabelCommand', domain:'workspace', status:200, etag:true});

@@ -2,15 +2,17 @@
   import { onMount } from 'svelte';
   import { start, refPath } from './model';
   import { editReason, has, vlanText } from './policy';
-  import { bridgeListPath } from './interface-query';
+  import BridgeInventory from './BridgeInventory.svelte';
   import { observationNumber, observationStatus } from './visibility-observation';
   import type { OVSLifecyclePreflightEvidence, ResourceRef } from '../../clients/typescript/public-v1.generated';
   import Link from './Link.svelte';
   import Status from './Status.svelte';
   import LoadNotice from './LoadNotice.svelte';
+  import Dashboard from './Dashboard.svelte';
   import VlanEditor from './VlanEditor.svelte';
   import PortFavorites from './PortFavorites.svelte';
   import UserPortLabel from './UserPortLabel.svelte';
+  import PortLabelFilter from './PortLabelFilter.svelte';
   import Changes from './Changes.svelte';
   import Checkpoints from './Checkpoints.svelte';
   import WorkspaceDrift from './WorkspaceDrift.svelte';
@@ -551,6 +553,9 @@
               }}>{t('Refresh inventory', '刷新清单')}</button
             >
           </header>
+          {#key $model.session?.principal_id}
+            <PortLabelFilter model={$model} {locale} />
+          {/key}
           <LoadNotice load={$model.ports} {locale} />
           <PortFavorites model={$model} {tick} {locale} filter={search}>
             {#snippet children(favoriteAction)}
@@ -753,13 +758,13 @@
             {/if}
           {/if}
         {:else if path === '/switching/spanning-tree' || path.startsWith('/switching/spanning-tree/')}
-          <SpanningTree model={$model} {expert} {desktop} />
+          <SpanningTree model={$model} {expert} {desktop} {locale} />
         {:else if path === '/switching/mirrors' || path.startsWith('/switching/mirrors/')}
           <Mirrors model={$model} {expert} {desktop}/>
         {:else if path === '/switching/qos' || path.startsWith('/switching/qos/')}
           <QoS model={$model} {expert} {desktop} />
         {:else if accelerationView}
-          <Acceleration kind={accelerationView} load={$model.acceleration} {expert} />
+          <Acceleration kind={accelerationView} load={$model.acceleration} {expert} {locale} />
         {:else if path === '/visibility/telemetry' || path.startsWith('/visibility/telemetry/')}
           <Telemetry model={$model} {expert} {desktop} {locale} />
         {:else if path === '/visibility/statistics' || path.startsWith('/visibility/statistics/')}
@@ -775,17 +780,17 @@
         {:else if path === '/switching/tunnels' || path.startsWith('/switching/tunnels/')}
           <Tunnels model={$model} {expert} {desktop}/>
         {:else if path === '/switching/multicast' || path.startsWith('/switching/multicast/')}
- <Multicast model={$model} {expert} {desktop}/>
+ <Multicast model={$model} {expert} {desktop} {locale} />
  {:else if path === '/switching/isolation' || path.startsWith('/switching/isolation/')}
-          <Isolation model={$model} {expert} {desktop} />
+          <Isolation model={$model} {expert} {desktop} {locale} />
         {:else if path === '/interfaces'}
           <Interfaces model={$model} {expert} {locale} />
         {:else if path.startsWith('/interfaces/')}
           {#if path.endsWith('/mtu') && $model.interface.value}
-            {#key path}<MTUEditor item={$model.interface.value} model={$model} {desktop} />{/key}
+            {#key path}<MTUEditor item={$model.interface.value} model={$model} {desktop} {locale} />{/key}
           {:else if path.endsWith('/policing') && $model.interface.value}
-            {#key path}<PolicingEditor item={$model.interface.value} model={$model} {desktop} />{/key}
-          {:else}<InterfaceDetail model={$model} {expert} {desktop} />{/if}
+            {#key path}<PolicingEditor item={$model.interface.value} model={$model} {desktop} {locale} />{/key}
+          {:else}<InterfaceDetail model={$model} {expert} {desktop} {locale} />{/if}
         {:else if path === workspaceDriftRoute}
           <WorkspaceDrift model={$model} {expert} {tick} {locale} />
         {:else if checkpointLocation(path)}
@@ -806,7 +811,9 @@
           <Jobs model={$model} {locale} {tick} />
         {:else if path.startsWith('/operations/events') || path.startsWith('/operations/audit')}
           <Evidence model={$model} {expert} {desktop} {locale} {tick} />
-        {:else if path.startsWith('/operations/') || path === '/changes/transactions' || path === '/bridges' || path.startsWith('/bridges/')}
+        {:else if path === '/bridges' || path.startsWith('/bridges/')}
+          <BridgeInventory model={$model} {expert} {locale} />
+        {:else if path.startsWith('/operations/') || path === '/changes/transactions'}
           <header class="page-heading">
             <div>
               <p class="eyebrow">{jobDetail
@@ -822,15 +829,11 @@
                           string
                         >
                       )[path.split('/')[2]]
-                    : path === '/bridges' ? 'Bridges' : path.startsWith('/bridges/')
-                      ? 'Bridge'
-                      : 'Interface'}
+                    : 'Interface'}
               </h1>
             </div>
             <button onclick={() => controller.refresh()}>{jobDetail ? t('Refresh resource', '刷新资源') : 'Refresh resource'}</button>
           </header>
-          {#if path === '/bridges'}<p>Select a Bridge to review its Interfaces, or <Link href="/interfaces">review all Interfaces</Link>.</p>{/if}
-          {#if path.startsWith('/bridges/') && $model.resource.value}<p class="actions"><Link href={`/switching/spanning-tree/${String($model.resource.value.id)}`}>Review STP / RSTP</Link><Link href={`/visibility/telemetry/${String($model.resource.value.id)}`}>Review Telemetry</Link><Link href={`/visibility/statistics?bridge_id=${String($model.resource.value.id)}`}>Review Bridge statistics</Link><Link href={`/visibility/fdb?bridge=${String($model.resource.value.id)}`}>Review Bridge FDB</Link><Link href={`/visibility/endpoints?bridge=${encodeURIComponent(String($model.resource.value.id))}`}>Review Bridge endpoints</Link></p>{/if}
           <LoadNotice load={$model.resource} locale={jobDetail ? locale : 'en-US'} />
           {#if $model.resource.value}
             {@const resource = $model.resource.value}
@@ -862,18 +865,12 @@
                             )}
                           /></td
                         ><td
-                          >{#if path === '/bridges' && itemPath(record)}<Link href={`/interfaces?bridge_id=${String(record.id)}`}>Review Interfaces</Link>{:else}{text(
-                            record.summary ?? record.occurred_at ?? record.correlation_id,
-                          )}{/if}</td
-                        ></tr
-                      >{:else}<tr
-                        ><td colspan="3">No authorized records in this result.</td></tr
-                      >{/each}</tbody
+                          >{text(record.summary ?? record.occurred_at ?? record.correlation_id)}</td></tr
+                      >{:else}<tr><td colspan="3">No authorized records in this result.</td></tr>{/each}</tbody
                   >
                 </table>
               </div>
-              {#if path === '/bridges'}<div class="actions"><Link href={bridgeListPath($model.query)}>First Bridges page</Link>{#if typeof resource.next_cursor === 'string'}<Link href={bridgeListPath($model.query, resource.next_cursor)}>Next Bridges page</Link>{/if}<span>{resource.truncated ? 'More Bridges exist in this server snapshot.' : 'End of this Bridge snapshot.'}</span></div>
-              {:else if resource.truncated || resource.next_cursor}<p class="notice warning">
+              {#if resource.truncated || resource.next_cursor}<p class="notice warning">
                   This result is truncated. Additional records are available through the
                   public API; this page does not claim complete history.
                 </p>{/if}
@@ -894,7 +891,6 @@
                     </dt>
                     <dd class:mono={key.endsWith('id')}>{text(value)}</dd>{/each}
                 </dl>
-                {#if path.startsWith('/bridges/') && typeof resource.management_id === 'string' && refPath({kind: 'bridge', id: resource.management_id})}<p><Link href={`/interfaces?bridge_id=${resource.management_id}`}>Review Interfaces on this Bridge →</Link></p>{/if}
                 {#each ['resource_ref', 'job_ref', 'port_ref'] as key}{#if resource[key] && refPath(resource[key] as ResourceRef)}<p
                     >
                       <Link href={refPath(resource[key] as ResourceRef)!}
@@ -958,42 +954,7 @@
             {/if}
           {/if}
         {:else if path === '/overview'}
-          <header class="page-heading">
-            <div>
-              <p class="eyebrow">Overview</p>
-              <h1>Management overview</h1>
-              <p>Readiness and shared workflow entry points.</p>
-            </div>
-          </header>
-          <LoadNotice load={$model.resource} />
-          {#if $model.resource.value}<section class="panel">
-              <h2>Service readiness</h2>
-              <dl>
-                <dt>Runtime</dt>
-                <dd><Status value={String($model.resource.value.state)} /></dd>
-                <dt>Configuration capability</dt>
-                <dd>
-                  {$model.resource.value.configuration_ready === true
-                    ? 'Available, subject to validation'
-                    : 'Unavailable'}
-                </dd>
-              </dl>
-            </section>{/if}
-          <div class="columns">
-            <section class="panel">
-              <h2>Switching</h2>
-              <p>Review real Ports and their Bridge / Interface relationships.</p>
-              <Link href="/ports">Open Ports →</Link>
-            </section>
-            <section class="panel">
-              <h2>Change Control</h2>
-              <p>
-                Continue your durable workspace and inspect server-owned transaction
-                evidence.
-              </p>
-              <Link href="/changes/candidate">Open Candidate →</Link>
-            </section>
-          </div>
+          <Dashboard load={$model.resource} {locale} />
         {:else if path === ovsLifecycleRoute}
           {#await import('./OVSLifecycle.svelte')}
             <p class="notice" role="status">{t('Loading OVS Lifecycle…', '正在加载 OVS 生命周期…')}</p>

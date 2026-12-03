@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -17,10 +18,11 @@ import (
 )
 
 type Workspace struct {
-	store    *sqlite.Store
-	receipts *requests.Repository
-	auth     authn.Manager
-	manager  candidate.Manager
+	store              *sqlite.Store
+	receipts           *requests.Repository
+	auth               authn.Manager
+	manager            candidate.Manager
+	portLabelFilterKey [32]byte
 }
 
 func NewWorkspace(store *sqlite.Store, manager authn.Manager) (*Workspace, error) {
@@ -28,7 +30,11 @@ func NewWorkspace(store *sqlite.Store, manager authn.Manager) (*Workspace, error
 	if store.Kind() != repository.Web || !ok {
 		return nil, repository.ErrInvalid
 	}
-	return &Workspace{store: store, receipts: requests.New(store), auth: manager, manager: domain}, nil
+	w := &Workspace{store: store, receipts: requests.New(store), auth: manager, manager: domain}
+	if _, err := rand.Read(w.portLabelFilterKey[:]); err != nil {
+		return nil, err
+	}
+	return w, nil
 }
 func loadWorkspace(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row

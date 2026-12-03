@@ -388,7 +388,7 @@ jobs:
           go test -json -race -count=1 -timeout=180s "${runtime_packages[@]}" | tee test-results/go-tests.json
           go test -json -race -count=1 -timeout=180s "$web_package" | tee -a test-results/go-tests.json
           formal_validation='^TestFormalValidation'
-          account_and_runtime='^(TestAccountMutationRequiresAuthorityOverCurrentTargetCapabilities$|TestManagementDebug|TestRuntime)'
+          account_and_runtime='^(TestAccountMutationRequiresAuthorityOverCurrentTargetCapabilities$|TestCurrentPermissionsGrantCeilingAndRoleTemplates$|TestUserSessionCapabilityProjectionRequiresBothReadAuthorities$|TestManagementDebug|TestRuntime)'
           auth_services='^(TestShared|TestRunningCancellation|TestEvidence|TestLegacy|TestExecution|TestTLS|TestVerifiedAuth|TestLinkLACPDiagnostic|TestSupportBundle|TestAuthSupportBundle)'
           mirror_authority='^TestMirrorKeepsExplicitCapabilityCurrentCeilingAndRootAuthority$'
           switching_authority='^(TestIsolation|TestInterface|TestTopology|TestMulticast|TestSpanningTree|TestStaticTunnel)'

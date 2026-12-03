@@ -215,6 +215,14 @@ func (a *Authentication) Read(ctx context.Context, s publicapi.Subject, q public
 	switch q.Operation.ID {
 	case "readHealth", "listCapabilities", "readCapability":
 		return a.readRuntimeHealth(ctx, s, q)
+	case "listPorts":
+		if q.Values.Has("user_label") {
+			if a.workspace == nil {
+				return publicapi.Response{}, apitypes.Fail(503, "WORKSPACE_UNAVAILABLE")
+			}
+			out, err := a.workspace.readUserLabelPorts(ctx, s, q.Values)
+			return out, authError(err)
+		}
 	case "readUserPortLabel":
 		if a.workspace == nil {
 			return publicapi.Response{}, apitypes.Fail(503, "WORKSPACE_UNAVAILABLE")
