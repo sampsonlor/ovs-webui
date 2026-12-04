@@ -23,3 +23,18 @@ The baseline and enabled candidate also run upstream RSTP tests. Each native pro
 The per-architecture artifact contains source and executable hashes, build variants, case identifiers, synthetic path costs and the fixed stage at failure or completion. Raw sockets, process logs, workspace paths and runtime UUIDs stay in the ephemeral runner. The qualification writes no production build manifest or product capability. A successful workflow establishes this read-only evidence for the tested revision and architecture.
 
 Only the isolated sanitizer build enables the fixed-code Port binding diagnostics. A failed Port read still returns the original withheld response. The fixture may retain an allow-listed code and a synthetic target or sibling label from that read.
+
+The same build qualifies ownership at the daemon's own kernel attach. The
+fixture retains the original Linux descriptor through a fresh request and
+matched kernel reply. It then restarts the private daemon while the same
+kernel vport survives and expects a separate adoption result.
+[Daemon attach and adoption probe](../../../tests/ovs_witness/OWNED_VPORT_ATTACH_PROBE.md)
+
+The independent kernel probe covers vport recreation on the same Linux
+device and device recreation at the same ifindex. A retained product proof
+needs both lifetimes, paired with the exact Port and RSTP engine instance.
+The required evidence starts at the daemon's confirmed fresh attachment
+and expires on removal, ambiguity or a notification gap. Adoption keeps
+the attachment unproven. The existing strict qualification continues to
+govern the read-only Port witness.
+[Kernel vport lifetime probe](../../../tests/ovs_witness/OVS_VPORT_LIFETIME_PROBE.md)
