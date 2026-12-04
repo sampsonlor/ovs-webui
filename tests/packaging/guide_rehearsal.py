@@ -4,7 +4,10 @@ This module has no CLI. Call it from the existing disposable package harness
 after its root, fixture, installed package, and filesystem checks have passed.
 """
 
+from datetime import datetime, timedelta, timezone
 import hashlib
+import http.client
+import json
 import re
 import shlex
 import subprocess
@@ -22,6 +25,7 @@ GUIDES = (OPERATOR_GUIDE, BACKUP_GUIDE)
 MAX_GUIDE = 128 * 1024
 INITIALIZATION_PHASE = "prior-package-manual-initialization"
 FRESH_INITIALIZATION_PHASE = "candidate-package-fresh-initialization"
+FRESH_TOKEN_PHASE = "candidate-package-fresh-scoped-token"
 PREPARATION_PHASE = "candidate-package-sealed-restore-preparation"
 BOOTSTRAP = ("sudo", MGRD, "--bootstrap-admin", "admin", "<", "/secure/one-time-password-input")
 INIT = (
@@ -42,6 +46,23 @@ STAGING = (
 )
 UUID4 = r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
 FENCE = re.compile(r"^[ ]{0,3}```sh *\n(.*?)^[ ]{0,3}``` *$", re.M | re.S)
+
+
+UUID7 = UUID4.replace("-4[", "-7[")
+TOKEN_ROUTE = "/api/v1/tokens"
+REVOCATION_ROUTE = TOKEN_ROUTE + "/{token_id}/revocations"
+TOKEN_SCOPES = ["state.read", "inventory.read"]
+TOKEN_STEPS = {
+    "reauthenticate": 200,
+    "issue": 201,
+    "bearer_inventory": 200,
+    "bearer_candidate_denied": 403,
+    "issue_receipt": 200,
+    "revoke": 202,
+    "revocation_receipt": 200,
+    "revoked_bearer_denied": 401,
+    "session_retained": 200,
+}
 
 
 def require(condition, reason):
@@ -123,6 +144,118 @@ def initialize_from_guide(raw, package, password_input, run, milestone, *, phase
             if flag in command:
                 milestone(name)
     return report
+
+
+def post_example(text, route):
+    marker = f"<!-- example POST {route} -->"
+    matches = re.findall(r"^" + re.escape(marker) + r"\n```json\n(.*?)^``` *$", text, re.M | re.S)
+    require(len(matches) == text.count(marker) == 1, f"expected one reviewed guide example for {route}")
+    try:
+        value = json.loads(matches[0])
+    except ValueError:
+        raise RuntimeError(f"invalid guide JSON for {route}") from None
+    require(isinstance(value, dict), f"invalid guide JSON object for {route}")
+    return value
+
+
+def fresh_token_examples(raw):
+    text = source(raw)
+    issuance = post_example(text, TOKEN_ROUTE)
+    revocation = post_example(text, REVOCATION_ROUTE)
+    require(set(issuance) == {"request_id", "name", "scopes", "expires_at"} and
+            isinstance(issuance["name"], str) and re.fullmatch(r"synthetic-[a-z0-9-]{1,64}", issuance["name"]) and
+            issuance["scopes"] == TOKEN_SCOPES and isinstance(issuance["expires_at"], str) and
+            re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", issuance["expires_at"]),
+            "guide token issuance fields changed")
+    require(set(revocation) == {"request_id"} and
+            all(isinstance(command["request_id"], str) and re.fullmatch(UUID7, command["request_id"])
+                for command in (issuance, revocation)) and issuance["request_id"] != revocation["request_id"],
+            "guide token request identities changed")
+    recovery = re.findall(r"^GET (/api/v1/requests/)" + UUID7 + r"(\?domain=management&epoch=)" + UUID4 + "$", text, re.M)
+    require(len(recovery) == 1, "expected one reviewed management receipt example")
+    return issuance, revocation, recovery[0]
+
+
+def accept_fresh_token_evidence(sha256, package, observed):
+    require(isinstance(observed, dict), "invalid scoped token evidence")
+    ids = observed.get("identities")
+    fields = {"issue_request_id": UUID7, "revoke_request_id": UUID7, "token_id": UUID4, "revocation_job_id": UUID4}
+    require(isinstance(ids, dict) and set(ids) == set(fields) and
+            all(isinstance(ids[key], str) and re.fullmatch(pattern, ids[key]) for key, pattern in fields.items()) and
+            len(set(ids.values())) == len(ids), "invalid scoped token evidence identities")
+    expected = evidence(sha256, package, FRESH_TOKEN_PHASE)
+    expected["steps"] = [{"step": step, "http_status": status} for step, status in TOKEN_STEPS.items()]
+    expected.update({"scopes": TOKEN_SCOPES, "identities": ids})
+    require(observed == expected, "incomplete or noncanonical scoped token evidence")
+    return observed
+
+
+def exercise_fresh_token(raw, package, api, *, credentials, observed_port, request_id):
+    """Replay the reviewed token commands on the already discovered fixture."""
+    issuance, revocation, (receipt_prefix, receipt_query) = fresh_token_examples(raw)
+    issuance["request_id"], revocation["request_id"] = request_id(), request_id()
+    issuance["expires_at"] = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    cookie, password, session = credentials
+    epoch = session["request_epochs"]["management"]
+    require(re.fullmatch(UUID4, epoch), "invalid management request epoch")
+    report = evidence(hashlib.sha256(raw).hexdigest(), package, FRESH_TOKEN_PHASE)
+
+    def request(step, path, **options):
+        try:
+            status, body, _ = api(path, timeout=20, **options)
+        except (OSError, TypeError, ValueError, http.client.HTTPException):
+            raise RuntimeError(f"scoped token {step} transport or response failed") from None
+        require(status == TOKEN_STEPS[step] and isinstance(body, dict), f"scoped token {step} returned unexpected HTTP {status}")
+        report["steps"].append({"step": step, "http_status": status})
+        return body
+
+    elevated = request("reauthenticate", "/api/v1/session/reauthentication", method="POST", body={"password": password},
+                       cookie=cookie, csrf=session["csrf_token"])
+    csrf = elevated["csrf_token"]
+    require(elevated["request_epochs"]["management"] == epoch, "scoped token reauthentication changed the management epoch")
+
+    def command(step, path, body):
+        return request(step, path, method="POST", body=body, cookie=cookie, csrf=csrf,
+                       extra={"Idempotency-Key": body["request_id"], "X-OVS-Request-Epoch": epoch})
+
+    token = command("issue", TOKEN_ROUTE, issuance)
+    token_id, bearer = token.get("id", ""), token.get("secret")
+    require(isinstance(token_id, str) and re.fullmatch(UUID4, token_id) and isinstance(bearer, str) and
+            bearer and token.get("secret_available") is True and
+            sorted(token.get("scopes", [])) == sorted(TOKEN_SCOPES), "scoped token issuance differs from the guide")
+    inventory = "/api/v1/ports?limit=20"
+    page = request("bearer_inventory", inventory, bearer=bearer)
+    visible = [port for port in page["items"] if port["name"] == observed_port["name"]]
+    require(len(visible) == 1 and all(visible[0][key] == observed_port[key]
+            for key in ("management_id", "ovs_uuid", "instance_generation")) and
+            visible[0]["source"]["provider_id"] == "ovsdb" and visible[0]["source"]["freshness"] == "fresh" and
+            observed_port["vlan"]["native"] is not None and visible[0]["vlan"]["native"] is None,
+            "scoped bearer inventory identity or VLAN redaction differs")
+    request("bearer_candidate_denied", "/api/v1/candidate", bearer=bearer)
+
+    def check_receipt(response, body):
+        require(response.get("request_id") == body["request_id"] and response.get("request_domain") == "management" and
+                response.get("request_epoch") == epoch and response.get("resource_ref") == {"kind": "token", "id": token_id} and
+                bearer not in json.dumps(response), "scoped token recovery did not preserve its redacted receipt")
+
+    def recover(step, body):
+        reply = request(step, receipt_prefix + body["request_id"] + receipt_query + epoch, cookie=cookie)
+        check_receipt(reply, body)
+        return reply
+
+    recover("issue_receipt", issuance)
+    accepted = command("revoke", REVOCATION_ROUTE.replace("{token_id}", token_id), revocation)
+    check_receipt(accepted, revocation)
+    revoked = recover("revocation_receipt", revocation)
+    job_id = accepted.get("job_id", "")
+    require(isinstance(job_id, str) and re.fullmatch(UUID4, job_id) and
+            revoked.get("job_ref") == {"kind": "job", "id": job_id}, "scoped token revocation Job differs")
+    request("revoked_bearer_denied", inventory, bearer=bearer)
+    active = request("session_retained", "/api/v1/session", cookie=cookie)
+    require(active["principal_id"] == session["principal_id"], "scoped token revocation changed the Local session")
+    report.update({"scopes": issuance["scopes"], "identities": {"issue_request_id": issuance["request_id"],
+                   "revoke_request_id": revocation["request_id"], "token_id": token_id, "revocation_job_id": job_id}})
+    return accept_fresh_token_evidence(report["guide_sha256"], package, report)
 
 
 def verify_fresh_inventory(inventory, pages, native, expected_root):
