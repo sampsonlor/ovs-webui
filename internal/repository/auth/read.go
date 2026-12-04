@@ -16,6 +16,7 @@ import (
 	"github.com/sampsonlor/ovs-webui/internal/apitypes"
 	"github.com/sampsonlor/ovs-webui/internal/authn"
 	"github.com/sampsonlor/ovs-webui/internal/inventory"
+	"github.com/sampsonlor/ovs-webui/internal/lifecycle"
 	"github.com/sampsonlor/ovs-webui/internal/repository"
 	"github.com/sampsonlor/ovs-webui/internal/repository/evidence"
 	"github.com/sampsonlor/ovs-webui/internal/repository/executions"
@@ -377,7 +378,15 @@ func (r *Repository) receipt(ctx context.Context, q querier, c authn.Claims, id 
 	if operation == attachAccessVLANProfileBinding || operation == detachAccessVLANProfileBinding {
 		return r.readAccessVLANProfileBindingReceipt(ctx, q, c, receipt)
 	}
-	return receipt, r.allowPrior(ctx, q, c, operation, receipt.Resource)
+	if err := r.allowPrior(ctx, q, c, operation, receipt.Resource); err != nil {
+		return apitypes.Receipt{}, err
+	}
+	if operation == lifecycle.InspectionOperation {
+		if err := evidence.ValidateLifecycleReceipt(ctx, q, c.PrincipalID, id, values.Get("epoch"), receipt); err != nil {
+			return apitypes.Receipt{}, err
+		}
+	}
+	return receipt, nil
 }
 func (r *Repository) allowPrior(ctx context.Context, q querier, c authn.Claims, operation string, ref *apitypes.Ref) error {
 	for _, op := range r.contract.Operations {

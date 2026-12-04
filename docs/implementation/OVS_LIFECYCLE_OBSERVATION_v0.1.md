@@ -93,7 +93,11 @@ Manager 只读固定的 `/var/lib/dpkg/status`，最多读取 8 MiB，核对读�
 
 Manager 将一次有时限的观测、Job、请求回执和 Audit 共同提交。Job 成功表示只读评估已保存。若评估显示未知或缺少恢复前提，Job 详情会保留当时的状态。当前仍具备所需权限的作业所有者可通过 `GET /api/v1/jobs/{job_id}` 读取原始 `lifecycle_preflight`，其中包含观测时间。新的现场状态请从生命周期证据接口读取。
 
-具有相同身份、权限、请求 epoch 和请求 ID 的重试返回原 Job。计划摘要和底层绑定由 Manager 内部保存。生产 OVS 操作及包事务依然需要独立的执行准入。
+具有相同身份、权限、请求 epoch 和请求 ID 的重试返回原 Job。生产 OVS 操作及包事务依然需要独立的执行准入。
+
+重试和按请求 ID 恢复回执时，Manager 会核对已完成的回执、原 Job 标识、所属用户、请求 epoch、关联 ID
+以及存档的计划和结果摘要。若恢复后的存储缺少原 Job，或记录之间的关联不一致，接口返回
+`LIFECYCLE_PREFLIGHT_EVIDENCE_INVALID`。一致的历史记录可在 Manager 重启后读回。此过程无需重新观测 OVS。
 
 ### 软件升级材料记录
 

@@ -212,3 +212,80 @@ func openStageFixtureDB(t *testing.T, path string) *sql.DB {
 	}
 	return db
 }
+
+func TestLifecycleReceiptReopensTheOriginalSealedAssessment(t *testing.T) {
+	db := database(t)
+	owner := principal().PrincipalID
+	exact, seed := lifecycleFixtureJob(t.Context(), time.Now().UTC(), owner)
+	req := RequestFrom(exact)
+	receipt := apitypes.Receipt{
+		RequestID: req.ID, Domain: req.Domain, Epoch: req.Epoch, CorrelationID: req.Correlation,
+		State: "completed", Effect: "linked-resource", Resource: seed.Resource, Job: seed.Resource,
+	}
+	accepted := apitypes.Accepted{
+		RequestID: req.ID, Domain: req.Domain, Epoch: req.Epoch, CorrelationID: req.Correlation,
+		Resource: seed.Resource, JobID: seed.ID,
+	}
+	wire, err := json.Marshal(accepted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := apitypes.Result{Status: 202, Body: wire, Receipt: receipt, Replayed: true}
+	check := func(got apitypes.Result, actor string) error {
+		return ValidateLifecycleReplay(t.Context(), db, actor, req.ID, req.Epoch, got)
+	}
+	wantConflict := func(err error) {
+		t.Helper()
+		var invalid *apitypes.Problem
+		if !errors.As(err, &invalid) || invalid.Code != "LIFECYCLE_PREFLIGHT_EVIDENCE_INVALID" {
+			t.Fatalf("unavailable or changed durable evidence accepted: %v", err)
+		}
+	}
+	wantConflict(check(result, owner))
+	write(t, db, func(tx *sql.Tx) error {
+		_, err := CreateJob(exact, tx, seed)
+		return err
+	})
+	if err := check(result, owner); err != nil {
+		t.Fatalf("same committed read-only receipt was refused: %v", err)
+	}
+	wantConflict(check(result, repository.NewID()))
+	for _, test := range []struct {
+		name string
+		edit func(*apitypes.Result)
+	}{
+		{"wrong request", func(r *apitypes.Result) { r.Receipt.RequestID = apitypes.RequestID(time.Now().Add(-time.Hour)) }},
+		{"wrong epoch", func(r *apitypes.Result) { r.Receipt.Epoch = repository.NewID() }},
+		{"other correlation", func(r *apitypes.Result) { r.Receipt.CorrelationID = repository.NewID() }},
+		{"other resource", func(r *apitypes.Result) { r.Receipt.Resource = &apitypes.Ref{Kind: "job", ID: repository.NewID()} }},
+		{"dangling job", func(r *apitypes.Result) {
+			r.Receipt.Job = &apitypes.Ref{Kind: "job", ID: repository.NewID()}
+			r.Receipt.Resource = r.Receipt.Job
+		}},
+		{"not completed", func(r *apitypes.Result) { r.Receipt.State = "accepted" }},
+		{"response lost its binding", func(r *apitypes.Result) { r.Body = []byte("{}") }},
+		{"response contains unreviewed data", func(r *apitypes.Result) {
+			r.Body = append(append([]byte{}, wire[:len(wire)-1]...), `,"extra":"unreviewed"}`...)
+		}},
+		{"wrong HTTP result", func(r *apitypes.Result) { r.Status = 200 }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			changed := result
+			test.edit(&changed)
+			wantConflict(check(changed, owner))
+		})
+	}
+	saved, err := LoadJob(t.Context(), db, seed.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.LifecycleInspection.Plan.StageInputs.ArchiveSetSHA256 = strings.Repeat("f", 64)
+	corrupt, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec("UPDATE evidence_jobs SET document=? WHERE id=?", corrupt, seed.ID); err != nil {
+		t.Fatal(err)
+	}
+	wantConflict(check(result, owner))
+}

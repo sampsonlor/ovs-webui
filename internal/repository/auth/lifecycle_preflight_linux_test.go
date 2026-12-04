@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sampsonlor/ovs-webui/internal/authn"
 	"github.com/sampsonlor/ovs-webui/internal/lifecycle"
 	"github.com/sampsonlor/ovs-webui/internal/repository"
 	"github.com/sampsonlor/ovs-webui/internal/runtimehost"
@@ -184,5 +185,46 @@ func TestLifecyclePreflightRevokedDuringObservationCommitsNothing(t *testing.T) 
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLifecyclePreflightReceiptDoesNotRecoverAChangedJobBinding(t *testing.T) {
+	r, _ := fixture(t)
+	native := fixtureLifecycleCommand(t, r)
+	admin := login(t, r, "admin", true)
+	in := request(t, r, "POST", "/ovs-lifecycle/preflights", map[string]any{}, "")
+	out, err := r.ExecuteAuth(t.Context(), admin.Grant, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/requests/" + in.RequestID + "?domain=management&epoch=" + in.Epoch
+	if got := read(t, r, admin, path); got["correlation_id"] != out.Receipt.CorrelationID {
+		t.Fatalf("historical query did not return the original receipt: %+v", got)
+	}
+
+	altered := out.Receipt
+	altered.CorrelationID = repository.NewID()
+	raw, err := json.Marshal(altered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.store.Write(t.Context(), func(ctx context.Context, db *sql.Tx) error {
+		_, err := db.ExecContext(ctx, "UPDATE api_receipts SET receipt=? WHERE request_id=?", raw, in.RequestID)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.ExecuteAuth(t.Context(), admin.Grant, in); err == nil {
+		t.Fatal("the repeated preflight accepted a different persisted correlation")
+	} else {
+		wantCode(t, err, "LIFECYCLE_PREFLIGHT_EVIDENCE_INVALID")
+	}
+	if _, err := r.ReadAuth(t.Context(), admin.Grant, authn.Query{Method: "GET", URI: "/api/v1" + path}); err == nil {
+		t.Fatal("the recovery lookup accepted a different persisted correlation")
+	} else {
+		wantCode(t, err, "LIFECYCLE_PREFLIGHT_EVIDENCE_INVALID")
+	}
+	if native.calls != 1 {
+		t.Fatalf("a read-only recovery sampled the native host %d times", native.calls)
 	}
 }
