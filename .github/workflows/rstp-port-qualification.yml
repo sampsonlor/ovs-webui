@@ -19,6 +19,9 @@ on:
       - 'tests/ovs_witness/afpacket_link_lifetime_probe.py'
       - 'tests/ovs_witness/test_afpacket_link_lifetime_probe.py'
       - 'tests/ovs_witness/AFPACKET_LINK_LIFETIME_PROBE.md'
+      - 'tests/ovs_witness/ovs_vport_lifetime_probe.py'
+      - 'tests/ovs_witness/test_ovs_vport_lifetime_probe.py'
+      - 'tests/ovs_witness/OVS_VPORT_LIFETIME_PROBE.md'
       - 'tests/ovs_witness/test_qualify_stp_port_runtime.py'
   workflow_dispatch:
     inputs:
@@ -85,6 +88,16 @@ jobs:
           (cd tests/ovs_witness && python3 -B -m unittest -v test_afpacket_link_lifetime_probe)
           sudo -- /usr/bin/python3 -I -B tests/ovs_witness/afpacket_link_lifetime_probe.py \
             --disposable-vm --report test-results/rstp-port-qualification/kernel-link-lifetime.json
+      - name: Verify independent Linux device and OVS vport lifetimes
+        if: ${{ !cancelled() && steps.native_prerequisites.outcome == 'success' }}
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          test "$(git rev-parse HEAD)" = "$FIXTURE_REVISION"
+          (cd tests/ovs_witness && python3 -B -m unittest -v test_ovs_vport_lifetime_probe)
+          sudo -- modprobe openvswitch
+          sudo -- /usr/bin/python3 -I -B tests/ovs_witness/ovs_vport_lifetime_probe.py \
+            --disposable-vm --report test-results/rstp-port-qualification/kernel-vport-lifetime.json
       - name: Record setup failure before native qualification
         if: failure()
         run: |
