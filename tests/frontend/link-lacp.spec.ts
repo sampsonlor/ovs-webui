@@ -118,6 +118,9 @@ test('Link and LACP observes an exact native Port through one durable Job', asyn
     authority: 'ovsdb-structured',
     truncated: false,
   });
+  const jobDetails = page.getByRole('heading', { name: job.operation, exact: true }).locator('..');
+  await expectObservationTime(jobDetails.locator('time').first(), 'en-US', String(job.created_at));
+  await expectObservationTime(jobDetails.locator('time').last(), 'en-US', String(job.updated_at));
   expect(['complete', 'partial']).toContain(result.state);
   expect(result.observed_at).toBeTruthy();
   await expectObservationTime(panel.locator('time'), 'en-US', result.observed_at);

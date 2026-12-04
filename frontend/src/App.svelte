@@ -895,11 +895,18 @@
                   )}
                 </h2>
                 <dl>
-                  {#each Object.entries(resource).filter(([key, value]) => (expert || !['fields', 'config_revision', 'instance_generation', 'source'].includes(key)) && (typeof value !== 'object' || value === null)) as [key, value]}<dt
-                    >
-                      {resourceFieldName(key)}
-                    </dt>
-                    <dd class:mono={key.endsWith('id')}>{text(value)}</dd>{/each}
+                  {#each Object.entries(resource).filter(([key, value]) => (expert || !['fields', 'config_revision', 'instance_generation', 'source'].includes(key)) && (typeof value !== 'object' || value === null)) as [key, value]}
+                    {@const jobTime = jobDetail && (key === 'created_at' || key === 'updated_at') && typeof value === 'string'
+                      ? formatTime(locale, value) : null}
+                    <dt>{resourceFieldName(key)}</dt>
+                    <dd class:mono={key.endsWith('id')}>
+                      {#if jobTime && typeof value === 'string'}
+                        <time datetime={value}>{jobTime}</time>
+                      {:else}
+                        {text(value)}
+                      {/if}
+                    </dd>
+                  {/each}
                 </dl>
                 {#each ['resource_ref', 'job_ref', 'port_ref'] as key}{#if resource[key] && refPath(resource[key] as ResourceRef)}<p
                     >

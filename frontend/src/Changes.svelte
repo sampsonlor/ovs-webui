@@ -217,6 +217,7 @@
 {:else if page === 'validations'}
   <LoadNotice load={model.validation} {locale} />
   {#if v}
+    {@const expiry = formatTime(locale, v.expires_at)}
     <div class="summary">
       <Status value={v.state} /><span
         >{v.usable ? copy('Usable for this revision', '可用于当前版本') : copy('Not usable for execution', '无法用于执行')}</span
@@ -224,8 +225,15 @@
         href={`/operations/jobs/${v.job_ref.id}`}>{copy('Validation Job', '校验作业')}</Link
       >
     </div>
-    <p>{copy(`Expires at ${v.expires_at}. Validation success and Job completion do not mean that configuration has been applied.`,
-      `有效期至 ${v.expires_at}。请查看事务证据，确认配置是否已应用。`)}</p>
+    <p>
+      {#if expiry}
+        {copy('Expires at', '有效期至')} <time datetime={v.expires_at}>{expiry}</time>{copy('.', '。')}
+      {:else}
+        {copy('Validation expiry is unknown.', '校验有效期未知。')}
+      {/if}
+      {copy('Validation success and Job completion do not mean that configuration has been applied.',
+        '请查看事务证据，确认配置是否已应用。')}
+    </p>
     {#each validationGates as gate}<div
         class="notice"
         class:warning={gate.state !== 'allowed'}

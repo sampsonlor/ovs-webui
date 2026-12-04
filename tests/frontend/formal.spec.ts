@@ -1622,8 +1622,11 @@ test('native topology stages immutable creation, compares native images and reco
   const current = page.waitForResponse((reply) => reply.request().method() === 'GET' &&
     new URL(reply.url()).pathname === '/api/v1/validations/' + validation.id);
   expect((await page.goto(fixture.origin + canonical))?.status()).toBe(200);
-  expect((await current).status()).toBe(200);
+  const validationResponse = await current;
+  expect(validationResponse.status()).toBe(200);
+  const reviewedValidation: Validation = await validationResponse.json();
   await expect(page.getByRole('heading', { name: 'Diff & Validation', exact: true })).toBeVisible();
+  await expectObservationTime(page.getByRole('main').locator('time'), 'en-US', reviewedValidation.expires_at);
   await expect(bridgeCells.first()).toContainText(untouchedPort.name);
   await expect(validationJob).toHaveAttribute('href', expectedJob ?? '');
   await expect(page.getByText('Usable for this revision', { exact: true })).toBeVisible();
