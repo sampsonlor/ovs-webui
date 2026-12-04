@@ -47,6 +47,7 @@ void test('operator guide API and subscription examples match the public contrac
   assert.deepEqual(examples, new Set([
     'PATCH /candidate', 'POST /sessions', 'POST /tokens', 'POST /tokens/{token_id}/revocations',
     'POST /transactions', 'POST /transactions/{transaction_id}/decisions', 'POST /validations', 'WS /stream',
+    'POST /diagnostics/link-lacp', 'POST /support-bundles',
   ]));
 });
 

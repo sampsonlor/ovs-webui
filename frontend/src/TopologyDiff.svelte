@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { DiffField, TopologyMemberName, TopologyNode } from '../../clients/typescript/public-v1.generated';
   import { label, type Locale } from './preferences';
-  import { capturedTopologyName, topologyBindingKey } from './topology-diff';
+  import { capturedTopologyName, topologyBindingKey, topologyMirrorFields, topologyTunnelFields } from './topology-diff';
+  import { topologyReviewName } from './topology-operations';
 
   let { field, expert, locale }: { field: DiffField; expert: boolean; locale: Locale } = $props();
   const t = (en: string, zh: string) => label(locale, en, zh);
@@ -59,34 +60,11 @@
       return Object.entries(value).map(([key, entry]) => `${key}: ${displayValue(entry)}`).join(' · ');
     return value === null || value === undefined ? t('Unknown', '未知') : String(value);
   }
-  function mirrorSummary(value: unknown, side: TopologyNode[]) {
-    const unknown = t('Unknown', '未知');
-    if (!value || typeof value !== 'object') return t('Unknown native selectors', '原生选择器未知');
-    const configuration = value as Record<string, unknown>;
-    const port = (id: unknown) => typeof id === 'string'
-      ? side.find(node => node.binding.table === 'Port' && node.binding.management_id === id)?.name ?? t('Unavailable Port', '端口不可用')
-      : unknown;
-    const selected = (ids: unknown) => Array.isArray(ids) ? ids.length ? ids.map(port).join(', ') : t('None', '无') : unknown;
-    const all = t('All Bridge Ports', '网桥的所有端口');
-    const vlans = Array.isArray(configuration.select_vlans)
-      ? configuration.select_vlans.length ? configuration.select_vlans.join(', ') : t('All VLANs', '所有 VLAN')
-      : unknown;
-    const output = configuration.output_port_id ? port(configuration.output_port_id)
-      : configuration.output_vlan ? `RSPAN VLAN ${configuration.output_vlan}` : unknown;
-    const length = configuration.snaplen === null ? t('Native default (unset)', '原生默认值（未设定）')
-      : typeof configuration.snaplen === 'string' ? t(`${configuration.snaplen} bytes`, `${configuration.snaplen} 字节`) : unknown;
-    return [
-      `${t('Entering', '进入')}: ${configuration.select_all === true ? all : selected(configuration.source_port_ids)}`,
-      `${t('leaving', '离开')}: ${configuration.select_all === true ? all : selected(configuration.destination_port_ids)}`,
-      `${t('VLAN filter', 'VLAN 过滤')}: ${vlans}`,
-      `${t('output', '输出')}: ${output}`,
-      `${t('snap length', '抓取长度')}: ${length}`,
-    ].join(' · ');
-  }
 </script>
 
 <section class="panel" aria-label={t('Native topology Diff', '原生拓扑差异')}>
-  <h2>{t('Native topology', '原生拓扑')} · {field.operation}</h2>
+  <h2>{t('Native topology', '原生拓扑')} · {topologyReviewName(field.operation, locale)}</h2>
+  {#if expert && field.operation}<p><code>{field.operation}</code></p>{/if}
   <p class="notice warning">{t(
     "High-risk Safe Apply. Review the management path and sole uplink. Deletion retires identities. Recovery recreates deleted objects with fresh identities. Unknown configuration stays in the server's protected recovery image.",
     '此操作需要高风险安全应用。请审阅管理路径和唯一上行。删除会注销原身份，恢复会为重新创建的对象分配新身份。未知配置保存在服务端受保护的恢复镜像中。',
@@ -123,13 +101,25 @@
               {@const entry = side.nodes.find(node => topologyBindingKey(node.binding) === topologyBindingKey(object.binding))}
               <td>
                 {#if entry}
-                  <p>{entry.binding.table === 'Port' && entry.links.length > 1 ? t('Bond Port', 'Bond 端口') : objectName(entry.binding.table)}{entry.native_type ? ` · ${entry.native_type}` : ''}</p>
+                  <p>{entry.binding.table === 'Port' && entry.links.length > 1 ? t('Bond Port', 'Bond 端口') : objectName(entry.binding.table)}{entry.native_type && !entry.configuration_summary?.tunnel ? ` · ${entry.native_type}` : ''}</p>
                   {#if entry.links.length}<p>{t('Members', '成员')}: {membership(entry, side.nodes, side.names)}</p>{/if}
                   {#if entry.configuration_summary}
                     <dl>
                       {#each Object.entries(entry.configuration_summary) as [key, value]}
-                        <dt>{fieldName(key)}</dt>
-                        <dd>{key === 'mirror' ? mirrorSummary(value, side.nodes) : displayValue(value)}</dd>
+                        {#if key === 'tunnel' || key === 'mirror'}
+                          {@const settings = key === 'tunnel'
+                            ? topologyTunnelFields(value, entry.configuration_summary.tunnel_reason, locale, expert)
+                            : topologyMirrorFields(value, side.nodes, locale, expert)}
+                          {#each settings as setting (setting.field)}
+                            <dt>{#if expert}<code>{setting.name}</code>{:else}{setting.name}{/if}</dt>
+                            <dd>{setting.value}</dd>
+                          {:else}
+                            <dt>{fieldName(key)}</dt><dd>{t('Unknown', '未知')}</dd>
+                          {/each}
+                        {:else}
+                          <dt>{fieldName(key)}</dt>
+                          <dd>{displayValue(value)}</dd>
+                        {/if}
                       {/each}
                     </dl>
                   {/if}

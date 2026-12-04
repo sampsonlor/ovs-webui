@@ -16,8 +16,8 @@ func TestOpenFlowSnapshotAccessAndExpiryDoNotChangeOriginalEvidence(t *testing.T
 	at := time.Now().UTC()
 	published := ovsdb.OpenFlowSnapshot{BridgeID: repository.NewID(), InstanceGeneration: repository.NewID(),
 		ObservedAt: at, Source: "openflow-1.3-unix", Ownership: "unknown",
-		SourceFingerprint: "reviewed-local-source",
-		Rows:              []ovsdb.OpenFlowRow{{Priority: 100, Cookie: "18446744073709551615"}}}
+		SourceFingerprint: "reviewed-local-source", InventoryAuthority: "retained-private-inventory-authority",
+		Rows: []ovsdb.OpenFlowRow{{Priority: 100, Cookie: "18446744073709551615"}}}
 	ref, err := store.Put(at, scope, published)
 	if err != nil || ref.Rows != 1 || ref.BridgeID != published.BridgeID {
 		t.Fatalf("unable to retain original observation: %+v, %v", ref, err)
@@ -27,14 +27,16 @@ func TestOpenFlowSnapshotAccessAndExpiryDoNotChangeOriginalEvidence(t *testing.T
 		t.Helper()
 		metadata, got, err := store.Read(at, scope, ref.ID)
 		if err != nil || metadata != ref || len(got.Rows) != 1 || got.Rows[0].Priority != 100 ||
-			got.Rows[0].Cookie != "18446744073709551615" || got.SourceFingerprint != published.SourceFingerprint {
+			got.Rows[0].Cookie != "18446744073709551615" || got.SourceFingerprint != published.SourceFingerprint ||
+			got.InventoryAuthority != published.InventoryAuthority {
 			t.Fatalf("changed query evidence: %+v, %v", got, err)
 		}
 		return got
 	}
 	first := read()
 	wire, err := json.Marshal(first)
-	if err != nil || bytes.Contains(wire, []byte(published.SourceFingerprint)) {
+	if err != nil || bytes.Contains(wire, []byte(published.SourceFingerprint)) ||
+		bytes.Contains(wire, []byte(published.InventoryAuthority)) {
 		t.Fatalf("private source fingerprint was exposed: %v", err)
 	}
 	first.Rows[0].Priority = 5

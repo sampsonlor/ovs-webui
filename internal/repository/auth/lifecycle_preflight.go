@@ -54,8 +54,22 @@ func (r *Repository) preflightOVSLifecycle(ctx context.Context, credential strin
 		Epoch: input.Epoch, Domain: "management", ID: input.RequestID, Operation: op.ID,
 		Method: input.Method, URI: input.URI, Payload: body,
 	}
-	if prior, found, err := r.receipts.Replay(ctx, command, authorize); err != nil || found {
-		return prior, err
+	validateReplay := func(prior apitypes.Result) (apitypes.Result, error) {
+		if err := r.store.Read(ctx, func(ctx context.Context, conn *sql.Conn) error {
+			c, err := check(ctx, conn)
+			if err != nil {
+				return err
+			}
+			return evidence.ValidateLifecycleReplay(ctx, conn, c.PrincipalID, input.RequestID, input.Epoch, prior)
+		}); err != nil {
+			return apitypes.Result{}, err
+		}
+		return prior, nil
+	}
+	if prior, found, err := r.receipts.Replay(ctx, command, authorize); err != nil {
+		return apitypes.Result{}, err
+	} else if found {
+		return validateReplay(prior)
 	}
 
 	// Native observation is bounded and runs outside the Manager write lock.
@@ -74,7 +88,7 @@ func (r *Repository) preflightOVSLifecycle(ctx context.Context, credential strin
 	}
 	defer unlock()
 
-	return r.receipts.Execute(ctx, command, authorize, func(ctx context.Context, tx *sql.Tx) (requests.Mutation, error) {
+	result, err := r.receipts.Execute(ctx, command, authorize, func(ctx context.Context, tx *sql.Tx) (requests.Mutation, error) {
 		c, err := check(ctx, tx)
 		if err != nil {
 			return requests.Mutation{}, err
@@ -105,4 +119,8 @@ func (r *Repository) preflightOVSLifecycle(ctx context.Context, credential strin
 		}
 		return requests.Mutation{Status: 202, Resource: ref, Job: ref, Terminal: true, Body: json.RawMessage("{}")}, nil
 	})
+	if err == nil && result.Replayed {
+		return validateReplay(result)
+	}
+	return result, err
 }

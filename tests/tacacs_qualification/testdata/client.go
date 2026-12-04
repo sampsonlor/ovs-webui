@@ -139,7 +139,7 @@ func revocationMarkerPath(leaf, issuer *x509.Certificate) (string, error) {
 	return hex.EncodeToString(leaf.AuthorityKeyId) + "/" + hex.EncodeToString(leaf.SerialNumber.Bytes()), nil
 }
 
-func provision(dir string) error {
+func provision(dir string, manager bool) error {
 	now := time.Now().UTC().Truncate(time.Second)
 	serverCA, err := newIdentity(1, "Ephemeral server CA", nil, 0, now)
 	if err != nil {
@@ -180,6 +180,22 @@ func provision(dir string) error {
 	revoked, err := createList(serverCA, server.cert.SerialNumber, now)
 	if err != nil {
 		return err
+	}
+	if manager {
+		csr, err := readSmall(dir, "manager-client.csr")
+		if err != nil {
+			return err
+		}
+		leaf, err := issueManagerFixtureCertificate(csr, clientCA, now)
+		if err != nil {
+			return err
+		}
+		if err := writeSecret(dir, "manager-client.der", leaf); err != nil {
+			return err
+		}
+		if err := writeSecret(dir, "manager-server.der", server.der); err != nil {
+			return err
+		}
 	}
 
 	for name, id := range map[string]identity{
@@ -223,6 +239,32 @@ func provision(dir string) error {
 	defer clear(secret)
 	defer clear(value)
 	return writeSecret(dir, "fixture-password", value)
+}
+
+// The fixture authority signs Manager's public request only for the single
+// loopback address in the reviewed test profile. The Manager key stays sealed.
+func issueManagerFixtureCertificate(raw []byte, issuer identity, now time.Time) ([]byte, error) {
+	block, rest := pem.Decode(raw)
+	if block == nil || block.Type != "CERTIFICATE REQUEST" || len(rest) != 0 {
+		return nil, errors.New("invalid fixture CSR")
+	}
+	request, err := x509.ParseCertificateRequest(block.Bytes)
+	if err != nil || request.CheckSignature() != nil || request.Subject.CommonName != "127.0.0.1" ||
+		len(request.IPAddresses) != 1 || !request.IPAddresses[0].Equal(net.IPv4(127, 0, 0, 1)) ||
+		len(request.DNSNames) != 0 || len(request.EmailAddresses) != 0 || len(request.URIs) != 0 {
+		return nil, errors.New("out-of-scope fixture CSR")
+	}
+	public, ok := request.PublicKey.(*ecdsa.PublicKey)
+	if !ok || public.Curve != elliptic.P256() {
+		return nil, errors.New("invalid fixture CSR key")
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(16), IPAddresses: request.IPAddresses,
+		Subject:   pkix.Name{CommonName: request.Subject.CommonName},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	return x509.CreateCertificate(rand.Reader, template, issuer.cert, public, issuer.key)
 }
 
 func readSmall(dir, name string) ([]byte, error) {
@@ -480,8 +522,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "TACACS_LAB PRIVATE_INPUT_REQUIRED")
 		os.Exit(2)
 	}
-	if os.Args[2] == "provision" {
-		if err := provision(dir); err != nil {
+	if os.Args[2] == "provision" || os.Args[2] == "provision-manager" {
+		if err := provision(dir, os.Args[2] == "provision-manager"); err != nil {
 			fmt.Fprintln(os.Stderr, "TACACS_LAB_PROVISION_FAILED")
 			os.Exit(1)
 		}
@@ -489,6 +531,14 @@ func main() {
 	}
 	if input, ok := revocationInputs[os.Args[2]]; ok {
 		fmt.Println(importFixtureClientCRL(dir, input, time.Now()))
+		return
+	}
+	if os.Args[2] == "prove-fixture-receipt" {
+		if !proveFixtureReceipt(dir) {
+			fmt.Println("receipt-control-unproven")
+			return
+		}
+		fmt.Println("single-receipt-reoffered-full-reauthentication-proven")
 		return
 	}
 	c, ok := selectCase(os.Args[2])

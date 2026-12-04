@@ -8,13 +8,14 @@ from pathlib import Path
 import socket
 import struct
 import subprocess
+import tempfile
 import uuid
 
 from authentication import run
 from spanning_tree_prepare import reconfigure_draft_fixture, set_unit_option
 
 
-def verify_management_network_observation(call, vsctl, eventually, unit_path, unit, bridge):
+def verify_management_network_observation(call, vsctl, eventually, unit_path, unit, bridge, browser):
     route = '/management-network'
     code, initial, _ = call(route)
     assert code == 200 and initial['state'] == 'unconfigured' and 'interface_ref' not in initial
@@ -30,14 +31,18 @@ def verify_management_network_observation(call, vsctl, eventually, unit_path, un
     binding = eventually(interface_binding)
     interface, generation = binding['management_id'], binding['instance_generation']
     assert all(str(uuid.UUID(value)) == value for value in (interface, native, generation))
-    scope = ','.join((interface, native, generation))
     original = unit_path.read_text()
-    updated = set_unit_option(original, 'observe-management-network-interface',
-                              'MANAGEMENT_NETWORK_OBSERVE_INTERFACE', scope)
-    reconfigure_draft_fixture(unit_path, unit, updated)
+
+    def configure(native_id):
+        scope = ','.join((interface, native_id, generation))
+        updated = set_unit_option(original, 'observe-management-network-interface',
+                                  'MANAGEMENT_NETWORK_OBSERVE_INTERFACE', scope)
+        reconfigure_draft_fixture(unit_path, unit, updated)
+
+    configure(native)
     try:
         def observed():
-            # The existing Interface read schedules a scoped sysfs sample.
+            # Verify the same inventory binding while the native sampler refreshes.
             code, link, _ = call('/interfaces/' + interface)
             if code == 503:
                 return None
@@ -57,10 +62,42 @@ def verify_management_network_observation(call, vsctl, eventually, unit_path, un
         assert type(report['valid_for_ms']) is int and 0 < report['valid_for_ms'] <= 6000
         assert not {'ifindex', 'addresses', 'routes', 'gateway', 'native_uuid'} & report.keys()
         assert call(route + '?interface=' + interface)[0] in (400, 422)
+        reports = {'matched': browser('matched', interface, generation)}
+
+        unrelated = str(uuid.uuid4())
+        assert unrelated != native
+        configure(unrelated)
+
+        def withheld():
+            code, payload, _ = call(route)
+            if code != 200 or payload.get('reason') != 'MANAGEMENT_NETWORK_INTERFACE_UNPROVEN':
+                return None
+            return payload
+
+        refused = eventually(withheld)
+        assert refused['state'] == 'unbound' and refused['allowed_actions'] == []
+        assert refused['instance_generation'] is None and refused['linux_observed_at'] is None
+        assert 'interface_ref' not in refused
+        reports['mismatched'] = browser('mismatched', interface, generation)
     finally:
         reconfigure_draft_fixture(unit_path, unit, original)
     return {'configured_interface_verified': True, 'linux_association': 'observed',
-            'management_path': 'unbound', 'active_probe': False}
+            'management_path': 'unbound', 'active_probe': False, 'browser_reports': reports}
+
+
+def verify_management_network_browser(repo, fixture, node, origin, accounts, phase, interface, generation):
+    with tempfile.TemporaryDirectory(prefix='management-network-ui-', dir=fixture) as private:
+        metadata = Path(private) / 'fixture.json'
+        metadata.write_text(json.dumps({'origin': origin, 'username': 'browser-fdb-observer',
+                                        'password': accounts['browser-fdb-observer'],
+                                        'interface': interface, 'generation': generation, 'phase': phase}))
+        metadata.chmod(0o600)
+        result = subprocess.run([node, str(repo / 'node_modules/@playwright/test/cli.js'), 'test',
+                                 '--config', str(repo / 'tests/frontend/management-network.playwright.config.ts')],
+                                cwd=repo, env=dict(os.environ, OVS_MANAGEMENT_NETWORK_FIXTURE=str(metadata),
+                                                   OVS_MANAGEMENT_NETWORK_PHASE=phase), timeout=100)
+        assert result.returncode == 0, 'native management network browser acceptance failed'
+    return 'test-results/ovs-witness/management-network-' + phase + '.xml'
 
 
 def verify_controller_observation(call, vsctl, eventually, ovs, bridge, bridge_id, generation):
@@ -236,7 +273,11 @@ def verify_openflow_frontend(repo, fixture, node, origin, accounts, call, vsctl,
         assert vsctl('get', 'Bridge', bridge, '_uuid').strip() == binding['ovs_uuid']
         controllers = verify_controller_observation(call, vsctl, eventually, ovs, bridge, bridge_id,
                                                     binding['instance_generation'])
-        management_network = verify_management_network_observation(call, vsctl, eventually, unit_path, units['mgrd'], bridge)
+        def management_network_browser(phase, interface, generation):
+            return verify_management_network_browser(repo, fixture, node, origin, accounts, phase, interface, generation)
+
+        management_network = verify_management_network_observation(
+            call, vsctl, eventually, unit_path, units['mgrd'], bridge, management_network_browser)
         return {'verified': True, 'backend': 'qualified local OpenFlow 1.3 / HTTPS / Unix IPC',
                 'report': 'test-results/ovs-witness/openflow.xml',
                 'default_source_disabled': True, 'credentials_persisted_in_artifacts': False,

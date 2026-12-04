@@ -122,7 +122,8 @@ func TestNativeReviewedNoblePackagePair(t *testing.T) {
 	if verified.TargetArtifacts.State != lifecycle.ProofVerified || verified.TargetArtifacts.Value != builds[1].ManifestSHA256 {
 		t.Fatal("approved package input pair was not verified")
 	}
-	if verified.TransitionArchives.State != lifecycle.ProofVerified || verified.TransitionArchives.Value != builds[1].ManifestSHA256 {
+	if verified.TransitionArchives.State != lifecycle.ProofVerified || verified.TransitionArchives.Value != builds[1].ManifestSHA256 ||
+		verified.TransitionArchiveSetSHA256 != nobleArchiveSetSHA256(runtime.GOARCH, nobleBuilds[runtime.GOARCH]) {
 		t.Fatal("the approved three-package upgrade and rollback archives were not verified")
 	}
 	if verified.PreviousPackages.State == lifecycle.ProofVerified {
@@ -153,7 +154,7 @@ func TestNativeReviewedNoblePackagePair(t *testing.T) {
 	if err := os.Rename(python+".removed", python); err != nil {
 		t.Fatal(err)
 	}
-	if proof := olderReader(ctx, scope); proof.TransitionArchives.State != lifecycle.ProofUnknown {
+	if proof := olderReader(ctx, scope); proof.TransitionArchives.State != lifecycle.ProofUnknown || proof.TransitionArchiveSetSHA256 != "" {
 		t.Fatal("restaging a package at runtime must not record a new proof")
 	}
 	reader, err = Open(ctx, root, review(builds))

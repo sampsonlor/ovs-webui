@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { expectObservationTime } from './observation-time';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type {
@@ -202,13 +203,22 @@ test('Packet Capture starts only a reviewed native Interface Job and verifies it
   expect(pcap.readUInt32LE(0)).toBe(0xa1b2c3d4);
   expect(pcap.readUInt32LE(16)).toBe(14);
   expect(pcap.readUInt32LE(20)).toBe(1);
+  const timestamps = [artifact.started_at, artifact.ended_at, artifact.expires_at];
+  for (const [index, timestamp] of timestamps.entries()) {
+    await expectObservationTime(result.locator('time').nth(index), 'en-US', timestamp);
+  }
 
   await page.goto(fixture.origin + '/admin/settings');
   await page.locator('#settings-language').selectOption('zh-CN');
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(fixture.origin + `/operations/packet-capture?job_id=${jobID}`);
   const localized = page.getByRole('region', { name: '抓包结果', exact: true });
   await expect(localized.getByText('未观测到匹配的数据包。', { exact: true })).toBeVisible();
   await expect(localized.getByRole('link', { name: '查看接口', exact: true })).toHaveAttribute('href', `/interfaces/${targetRef.id}`);
   await expect(localized.getByRole('button', { name: '下载已校验的 PCAP', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '启动抓包', exact: true })).toHaveCount(0);
+  for (const [index, timestamp] of timestamps.entries()) {
+    await expectObservationTime(localized.locator('time').nth(index), 'zh-CN', timestamp);
+  }
   expect(posted).toBe(1);
 });

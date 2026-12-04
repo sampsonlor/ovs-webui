@@ -56,6 +56,7 @@ func Open(ctx context.Context, root string, review *lifecycle.ReviewedTransition
 		pin := pins[index].python
 		python[index], _, _ = runtimehost.VerifyOVSArtifact(ctx, filepath.Join(root, name, pin.name), pin.size, pin.hash, false)
 	}
+	archiveSetSHA256 := nobleArchiveSetSHA256(declaration.Platform.Architecture, pins)
 	return func(ctx context.Context, scope lifecycle.RecoveryEvidenceScope) lifecycle.RecoveryEvidence {
 		if scope.GenerationID != intent.ExpectedGenerationID || scope.SchemaSHA256 != declaration.From.SchemaSHA256 ||
 			scope.TargetManifestSHA256 != declaration.To.ManifestSHA256 {
@@ -73,6 +74,7 @@ func Open(ctx context.Context, root string, review *lifecycle.ReviewedTransition
 		}
 		if python[0].Current(ctx) && python[1].Current(ctx) {
 			result.TransitionArchives = result.TargetArtifacts
+			result.TransitionArchiveSetSHA256 = archiveSetSHA256
 		}
 		// Archive proofs cover the three reviewed OVS packages at each version.
 		// Package recovery also needs the dependency closure and a proven reversal

@@ -5,7 +5,7 @@
   import LoadNotice from './LoadNotice.svelte';
   import Status from './Status.svelte';
   import { controller, errorText, refPath, type Model } from './model';
-  import { label, type Locale } from './preferences';
+  import { formatTime, label, type Locale } from './preferences';
   import { has } from './policy';
   import { saveVerifiedArtifact } from './artifact-download';
   import { terminalDiagnosticJob } from './diagnostics';
@@ -18,6 +18,7 @@
     id: string; model: Model; expert: boolean; job?: Record<string, unknown>; locale: Locale;
   } = $props();
   const t = (en: string, zh: string) => label(locale, en, zh);
+  const numbers = $derived(new Intl.NumberFormat(locale));
   let expired = $state(false);
   let downloading = $state(false);
   let feedback = $state<{ state: 'downloaded' } | { state: 'stopped'; error: string } | null>(null);
@@ -68,6 +69,11 @@
   }
 </script>
 
+{#snippet timestamp(value: string)}
+  {@const display = formatTime(locale, value)}
+  {#if display}<time datetime={value}>{display}</time>{:else}{t('Unknown', '未知')}{/if}
+{/snippet}
+
 <section class="panel" aria-labelledby="capture-result-heading">
   <h2 id="capture-result-heading">{t('Packet Capture result', '抓包结果')}</h2>
   {#if job && !terminalDiagnosticJob(job.state)}
@@ -80,15 +86,16 @@
   {:else if artifact}
     {@const target = has(model.session, 'inventory.read') ? refPath(artifact.target_ref) : null}
     {@const profile = captureProfiles.find(({ id }) => id === artifact.profile)}
+    {@const byteSize = numbers.format(artifact.bytes)}
     <dl>
       <dt>{t('Capture result', '抓包结果')}</dt><dd><Status value={artifact.state} /></dd>
       <dt>{t('Interface', '接口')}</dt><dd>{#if target}<Link href={target}>{t('Review Interface', '查看接口')}</Link>{:else}{t('Approved capture target', '已批准的抓包目标')}{/if}{#if expert}<small class="mono">{artifact.target_ref.id}</small>{/if}</dd>
       <dt>{t('Profile', '抓包配置')}</dt><dd>{profile ? t(profile.label, profile.chinese) : artifact.profile}</dd>
-      <dt>{t('Captured packets', '已抓取数据包数')}</dt><dd>{artifact.packets}</dd>
-      <dt>{t('File size', '文件大小')}</dt><dd>{t(`${artifact.bytes.toLocaleString()} bytes`, `${artifact.bytes.toLocaleString('zh-CN')} 字节`)}</dd>
-      <dt>{t('Started', '开始时间')}</dt><dd><time datetime={artifact.started_at}>{artifact.started_at}</time></dd>
-      <dt>{t('Ended', '结束时间')}</dt><dd><time datetime={artifact.ended_at}>{artifact.ended_at}</time></dd>
-      <dt>{t('Expires', '过期时间')}</dt><dd><time datetime={artifact.expires_at}>{artifact.expires_at}</time></dd>
+      <dt>{t('Captured packets', '已抓取数据包数')}</dt><dd>{numbers.format(artifact.packets)}</dd>
+      <dt>{t('File size', '文件大小')}</dt><dd>{t(`${byteSize} bytes`, `${byteSize} 字节`)}</dd>
+      <dt>{t('Started', '开始时间')}</dt><dd>{@render timestamp(artifact.started_at)}</dd>
+      <dt>{t('Ended', '结束时间')}</dt><dd>{@render timestamp(artifact.ended_at)}</dd>
+      <dt>{t('Expires', '过期时间')}</dt><dd>{@render timestamp(artifact.expires_at)}</dd>
       {#if expert}
         <dt>SHA-256</dt><dd class="mono">{artifact.sha256}</dd>
         {#if artifact.reason_code}<dt>{t('Reason code', '原因代码')}</dt><dd class="mono">{artifact.reason_code}</dd>{/if}

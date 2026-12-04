@@ -15,3 +15,6 @@
 /clients/typescript/*generated.ts linguist-generated=true
 extensions/ovs-witness/3.3.9/lab-flow-cas.patch text eol=lf
 extensions/ovs-witness/3.3.9/lab-flow-cas-fixture-fence.patch text eol=lf
+extensions/ovs-witness/3.3.9/rstp-port-witness-3.3.9.patch text eol=lf
+/tests/tacacs_qualification/require-client-certificate.fixture.patch text eol=lf -whitespace
+/tests/tacacs_qualification/single-receipt.fixture.patch text eol=lf -whitespace

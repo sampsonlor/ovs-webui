@@ -40,10 +40,11 @@ type Reference struct {
 }
 
 type record struct {
-	scope             Scope
-	ref               Reference
-	data              []byte
-	sourceFingerprint string
+	scope              Scope
+	ref                Reference
+	data               []byte
+	sourceFingerprint  string
+	inventoryAuthority string
 }
 
 type Snapshots struct {
@@ -89,7 +90,8 @@ func (s *Snapshots) Put(now time.Time, scope Scope, snapshot ovsdb.OpenFlowSnaps
 	}
 	ref := Reference{ID: repository.NewID(), BridgeID: snapshot.BridgeID, Generation: snapshot.InstanceGeneration,
 		ObservedAt: snapshot.ObservedAt, ExpiresAt: snapshot.ObservedAt.Add(TTL), Rows: len(snapshot.Rows), Truncated: snapshot.Truncated}
-	s.entries[ref.ID] = record{scope: scope, ref: ref, data: data, sourceFingerprint: snapshot.SourceFingerprint}
+	s.entries[ref.ID] = record{scope: scope, ref: ref, data: data, sourceFingerprint: snapshot.SourceFingerprint,
+		inventoryAuthority: snapshot.InventoryAuthority}
 	return ref, nil
 }
 
@@ -115,5 +117,6 @@ func (s *Snapshots) Read(now time.Time, scope Scope, id string) (Reference, ovsd
 		return Reference{}, ovsdb.OpenFlowSnapshot{}, apitypes.Fail(503, "OPENFLOW_SNAPSHOT_UNPROVEN")
 	}
 	snapshot.SourceFingerprint = item.sourceFingerprint
+	snapshot.InventoryAuthority = item.inventoryAuthority
 	return item.ref, snapshot, nil
 }

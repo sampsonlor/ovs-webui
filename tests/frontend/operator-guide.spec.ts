@@ -11,20 +11,12 @@ import type {
   TokenCreated,
 } from '../../clients/typescript/public-v1.generated';
 import { requestID } from '../../frontend/src/api';
+import { postExample } from './operator-guide-examples';
 
 const fixturePath = process.env.OVS_FRONTEND_FIXTURE;
 if (!fixturePath) throw new Error('Requires the isolated native Go/OVS frontend fixture.');
 const fixture: { origin: string; accounts: Record<string, string> } =
   JSON.parse(readFileSync(fixturePath, 'utf8'));
-const guide = readFileSync('docs/implementation/PHASE1_OPERATOR_GUIDE_v0.1.md', 'utf8')
-  .replaceAll('\r\n', '\n');
-
-function postExample<T>(path: string): T {
-  const marker = '<!-- example POST ' + path + ' -->';
-  const example = guide.split(marker)[1]?.match(/^\s*```json\n([\s\S]*?)\n```/u)?.[1];
-  if (!example) throw new Error('Missing named operator guide example for ' + path);
-  return JSON.parse(example) as T;
-}
 
 test.use({ trace: 'off', video: 'off', screenshot: 'off' });
 

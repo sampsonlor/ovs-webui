@@ -1,0 +1,88 @@
+diff --git a/tac_plus-ng/main.c b/tac_plus-ng/main.c
+index 850dec4..ed0fb30 100644
+--- a/tac_plus-ng/main.c
++++ b/tac_plus-ng/main.c
+@@ -848,6 +848,10 @@ static int ASN1_TIME_to_tm(const ASN1_TIME *s, struct tm *tm)
+ #endif
+ 
+ static int cert_verify(struct context *ctx);
++#if OPENSSL_VERSION_NUMBER >= 0x30000000 && !defined(OPENSSL_IS_BORINGSSL)
++static int fixture_certificate_connection(struct context *ctx);
++static int fixture_receipt_requested(struct context *ctx);
++#endif
+ 
+ // SSL_accept() failed: keep what OpenSSL knows about the failure for the connection log
+ // before the error queue is consumed and the SSL object is freed by cleanup()
+@@ -1315,6 +1319,21 @@ static void accept_control_tls(struct context *ctx, int cur)
+ 	    complete_host_mavis_tls(ctx);
+ 	    return;
+ 	}
++#if OPENSSL_VERSION_NUMBER >= 0x30000000 && !defined(OPENSSL_IS_BORINGSSL)
++	if (fixture_receipt_requested(ctx)) {
++	    X509 *peer = SSL_get0_peer_certificate(ctx->tls);
++	    if (!peer || X509_check_ip_asc(peer, "127.0.0.1", 0) != 1 ||
++		SSL_get_verify_result(ctx->tls) != X509_V_OK || SSL_session_reused(ctx->tls) ||
++		!(SSL_get_options(ctx->tls) & SSL_OP_NO_TICKET) ||
++		SSL_CTX_get_session_cache_mode(SSL_get_SSL_CTX(ctx->tls)) != SSL_SESS_CACHE_OFF ||
++		SSL_get_max_early_data(ctx->tls) != 0 || SSL_get_early_data_status(ctx->tls) != SSL_EARLY_DATA_NOT_SENT ||
++		SSL_get_num_tickets(ctx->tls) != 0 || SSL_new_session_ticket(ctx->tls) != 1 ||
++		SSL_do_handshake(ctx->tls) != 1) {
++		reject_conn(ctx, "fixture TLS receipt unavailable", __func__, __LINE__);
++		return;
++	    }
++	}
++#endif
+ 	accept_control_final(ctx);
+ 	return;
+     }
+@@ -2087,7 +2106,7 @@ static void accept_control_check_tls(struct context *ctx, int cur __attribute__(
+  * Experimental OVS WebUI fixture only. Set the verification mode on the
+  * accepted connection. The realm's SSL_CTX also serves other listeners.
+  */
+-static void fixture_require_client_certificate(struct context *ctx)
++static int fixture_certificate_connection(struct context *ctx)
+ {
+     const char *opt_in = getenv("OVS_TACACS_FIXTURE_REQUIRE_CLIENT_CERT");
+     if (!opt_in || strcmp(opt_in, "1") || ctx->aaa_protocol != S_tacacs_tls ||
+@@ -2098,19 +2117,38 @@ static void fixture_require_client_certificate(struct context *ctx)
+ 	ctx->host->tls_peer_cert_validation != S_cert ||
+ 	ctx->host->tls_peer_cert_san_validation != TRISTATE_YES ||
+ 	ctx->host->tls_client_cert_type_len || ctx->host->tls_server_cert_type_len)
+-	return;
++	return 0;
+ 
+     sockaddr_union local = { 0 };
+     socklen_t length = sizeof(local);
+     if (getsockname(ctx->sock, &local.sa, &length))
+-	return;
++	return 0;
+     su_convert(&local, AF_INET);
+     if (local.sa.sa_family != AF_INET || local.sin.sin_port != htons(1300) ||
+ 	local.sin.sin_addr.s_addr != htonl(INADDR_LOOPBACK))
+-	return;
++	return 0;
+ 
++    return 1;
++}
++
++#if OPENSSL_VERSION_NUMBER >= 0x30000000 && !defined(OPENSSL_IS_BORINGSSL)
++static int fixture_receipt_requested(struct context *ctx)
++{
++    const char *opt_in = getenv("OVS_TACACS_FIXTURE_SINGLE_RECEIPT");
++    return opt_in && !strcmp(opt_in, "1") && fixture_certificate_connection(ctx);
++}
++#endif
++
++static void fixture_require_client_certificate(struct context *ctx)
++{
++    if (!fixture_certificate_connection(ctx))
++	return;
+     SSL_set_verify(ctx->tls, SSL_get_verify_mode(ctx->tls) | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+ 		   SSL_get_verify_callback(ctx->tls));
++#if OPENSSL_VERSION_NUMBER >= 0x30000000 && !defined(OPENSSL_IS_BORINGSSL)
++    if (fixture_receipt_requested(ctx))
++	SSL_set_options(ctx->tls, SSL_OP_NO_TICKET);
++#endif
+ }
+ 
+ static void accept_control_check_tls_final(struct context *ctx)

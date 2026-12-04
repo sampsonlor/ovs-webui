@@ -24,6 +24,7 @@ type InspectionPlan struct {
 	Generation, Schema, Root                      string
 	DatabaseProcess, SwitchProcess, PackageStatus string
 	MonitorLossEpoch                              uint64
+	StageInputs                                   *InspectionStageInputs `json:"stage_inputs,omitempty"`
 }
 
 // PrepareInspectionPlan seals a current identity even if the assessment lacks
@@ -57,17 +58,18 @@ func PrepareInspectionPlan(now time.Time, review *ReviewedTransition, report Pre
 		live.ProcessIdentity == report.native.Switch.ProcessIdentity {
 		return InspectionPlan{}, errInspectionScopeUnproven
 	}
+	stage := reviewedStageInputs(now, decl, live, report)
 	return InspectionPlan{
 		Format: "ovs-webui.lifecycle-inspection.v1", Platform: decl.Platform,
 		Review: decl.ReviewSHA256, SourceManifest: decl.From.ManifestSHA256, TargetManifest: decl.To.ManifestSHA256,
 		Generation: live.GenerationID, Schema: live.SchemaSHA256, Root: live.RootUUID,
 		DatabaseProcess: live.ProcessIdentity, SwitchProcess: report.native.Switch.ProcessIdentity,
-		PackageStatus: installed.Value, MonitorLossEpoch: live.MonitorLossEpoch,
+		PackageStatus: installed.Value, MonitorLossEpoch: live.MonitorLossEpoch, StageInputs: stage,
 	}, nil
 }
 
 func (p InspectionPlan) SHA256() string {
-	// This fixed struct contains strings, a uint64 and the scalar Platform.
+	// The optional private material set is omitted for existing plan records.
 	raw, _ := json.Marshal(p)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])

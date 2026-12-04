@@ -92,11 +92,11 @@ def image_name(arch):
     return f"ubuntu-24.04-server-cloudimg-{arch}.img"
 
 
-def fetch(url, destination, maximum):
+def fetch(url, destination, maximum, *, timeout=510):
     command(["curl", "-q", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
              "--proto-redir", "=https", "--connect-timeout", "15",
              "--max-time", "240", "--retry", "2", "--max-filesize", str(maximum), "--output", destination.name, url],
-            destination.parent, timeout=510)
+            destination.parent, timeout=timeout)
     require(0 < destination.stat().st_size <= maximum, "download outside the pilot size limit")
 
 
@@ -184,10 +184,11 @@ def package_metadata(output, name, expected_version, arch, distribution="ubuntu"
             "source": fields.get("Source", name)}
 
 
-def ubuntu_sources(arch):
+def ubuntu_sources(arch, *, firmware_only=False):
+    suites = "noble-updates" if firmware_only else "noble noble-updates"
     return f"""Types: deb
 URIs: {ARCHIVE}/
-Suites: noble noble-updates noble-security
+Suites: {suites}
 Components: main
 Architectures: {arch}
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
@@ -283,7 +284,8 @@ def prepare_dependencies(work, arch, distribution="ubuntu"):
         packages = download_archive_packages(work, arch, distribution, debian_sources(work, arch), DEBIAN_PACKAGE_VERSIONS)
         firmware = None
         if arch == "arm64":
-            assets = download_archive_packages(work, arch, "ubuntu", ubuntu_sources(arch), {FIRMWARE_PACKAGE: FIRMWARE_VERSION})
+            assets = download_archive_packages(work, arch, "ubuntu", ubuntu_sources(arch, firmware_only=True),
+                                               {FIRMWARE_PACKAGE: FIRMWARE_VERSION})
             firmware = assets[FIRMWARE_PACKAGE]
     else:
         versions = PACKAGE_VERSIONS if arch == "amd64" else {**PACKAGE_VERSIONS, FIRMWARE_PACKAGE: FIRMWARE_VERSION}

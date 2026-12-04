@@ -110,6 +110,28 @@ Core Gate 覆盖声明的 userspace 和内核环境。DPDK、实际 NIC offload�
 当前保留 Observe，缺少直接硬件证据的字段按 Unknown 或 Unavailable 显示。记录所用 NIC、驱动、固件、
 拓扑及测试证据后，再审阅对应能力是否进入支持矩阵。
 
+### 模板、VLAN 工作流与主线复验
+
+| 受测提交 | 正式检查 | 安装和恢复 |
+| --- | --- | --- |
+| [`b150e54` 主线](https://github.com/sampsonlor/ovs-webui/commit/b150e54ac531cdab8788105d4bf71b9bc1dde55e) | [独立 CI 19/19](https://github.com/sampsonlor/ovs-webui/actions/runs/47106764255)、[固定上游 TACACS+ 2/2](https://github.com/sampsonlor/ovs-webui/actions/runs/47106764236) | [独立安装包 10/10](https://github.com/sampsonlor/ovs-webui/actions/runs/47106764381)，包含 Ubuntu 24.04 amd64 DEB 托管 TLS 恢复 |
+| [`1507353` 合并前候选](https://github.com/sampsonlor/ovs-webui/commit/15073532d2749c032aec6332fd7d76d4e60da6e6) | [正式 CI 19/19](https://github.com/sampsonlor/ovs-webui/actions/runs/47116226743)，两种架构各通过 102 项正式浏览器用例；[固定上游 TACACS+ 2/2](https://github.com/sampsonlor/ovs-webui/actions/runs/47116633583) | [安装包 10/10](https://github.com/sampsonlor/ovs-webui/actions/runs/47116226987)，[独立托管 TLS 恢复归档](https://github.com/sampsonlor/ovs-webui/actions/runs/47116226987/artifacts/15732241960) |
+| [`6c28cf9` 主线](https://github.com/sampsonlor/ovs-webui/commit/6c28cf95aba3d2ec7cfb1b2429422ba55441ff53) | [独立 CI 19/19](https://github.com/sampsonlor/ovs-webui/actions/runs/47127264951)，代码树与上行候选一致 | 获取 Ubuntu 固定快照曾收到 HTTP 502 或 503。[独立安装包第三次运行 10/10](https://github.com/sampsonlor/ovs-webui/actions/runs/47127264693/attempts/3)，[托管 TLS 恢复归档](https://github.com/sampsonlor/ovs-webui/actions/runs/47127264693/artifacts/15795395761) |
+
+真实 OVS 浏览器验证了跨端口 VLAN 安全应用、模板绑定和覆盖、固定修订重新应用，以及原请求的审计回执。
+合并前的恢复归档含证书摘要、密钥权限、旧凭据失效、新 Local 管理员及原 OVSDB 转发。
+
+### 2026-12-04 PR #158 候选复验
+
+以下证据对应 `cab44c89d701912025f7c80eb590d3c67b6220ba`，保留为这个候选的历史归档。
+
+| 工作流 | 结论与范围 |
+| --- | --- |
+| [CI 第二次运行](https://github.com/sampsonlor/ovs-webui/actions/runs/47245208558/attempts/2) | 19 项通过，amd64、arm64 各 102 项正式浏览器用例通过。首次运行中 OVS 3.3.9 amd64 的 Entries/Endpoints 浏览器任务因网络状态变化失败。 |
+| [Linux 安装包](https://github.com/sampsonlor/ovs-webui/actions/runs/47245208544) | 首次运行 10 项通过。Ubuntu 24.04 amd64 DEB 的[托管 TLS 恢复归档](https://github.com/sampsonlor/ovs-webui/actions/runs/47245208544/artifacts/15803110030)包含十步恢复、证书指纹和密钥权限、新 Local 登录、旧凭据拒绝及真实转发。 |
+| [Noble 回复丢失与回退](https://github.com/sampsonlor/ovs-webui/actions/runs/47245210390) | 两种架构均完成一次性虚拟机内的已签名 OVS 包升级和回退。核对只派发一次、跨重启只读观察、恢复旧包和 OVSDB 原字节及真实转发。正式程序包执行器与物理管理接口迁移待 #49 验收。 |
+| [RSTP Port 专项](https://github.com/sampsonlor/ovs-webui/actions/runs/47245208563) | 两种架构的独立核对和 Linux 设备身份测试通过。两种架构的严格端口恢复运行均因相邻接口变化触发安全拒绝，端口级写入继续由 #43 跟踪。 |
+
 在 [#51](https://github.com/sampsonlor/ovs-webui/issues/51) 汇总上游 #42–#50、关联主单 #20–#28，
 以及 #52–#55 的处置。当前 #49 的生产写入与恢复尚待验收。#53 需完成条件处置，缺少权威证明时保留 Observe。
 逐页验收、管理员/API 手册演练及发布审阅完成后，再记录最终发布结论。

@@ -53,6 +53,7 @@ type PairUseObservation struct {
 // configuration and the Linux management path.
 type RecoveryEvidence struct {
 	TargetArtifacts, TransitionArchives, PreviousPackages, LiveManagementPath, RecoverablePath BoundObservation
+	TransitionArchiveSetSHA256                                                                 string
 	NativeConfiguration                                                                        NativeRecoveryObservation
 	PairIntegrity                                                                              PairIntegrityObservation
 	PairUse                                                                                    PairUseObservation
@@ -70,13 +71,14 @@ type RecoveryEvidenceReader func(context.Context, RecoveryEvidenceScope) Recover
 // PreflightReport is manager-private and advisory. Authentication, execution
 // reservations and revalidation belong to the operation entry point.
 type PreflightReport struct {
-	Assessment   Assessment
-	Observations Observations
-	OVSDBReason  string
-	observedAt   time.Time
-	DurablePair  DurablePairIdentity
-	native       runtimehost.OVSLifecycleEvidence
-	monitor      OVSDBObservation
+	Assessment                 Assessment
+	Observations               Observations
+	OVSDBReason                string
+	observedAt                 time.Time
+	DurablePair                DurablePairIdentity
+	transitionArchiveSetSHA256 string
+	native                     runtimehost.OVSLifecycleEvidence
+	monitor                    OVSDBObservation
 }
 
 type PreflightObserver struct {
@@ -180,6 +182,7 @@ func (o *PreflightObserver) check(ctx context.Context, policy *Policy, intent In
 	report.native = native
 	if reason == "monitor-binding-current" {
 		report.monitor = after
+		report.transitionArchiveSetSHA256 = recovery.TransitionArchiveSetSHA256
 	}
 	return report
 }

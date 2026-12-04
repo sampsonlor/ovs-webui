@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import unittest
@@ -18,6 +19,22 @@ ARCHIVE = STATE + "/restore-backup"
 SEALED = STATE + "/restore-sealed"
 PAIR = {"id": "00000000-0000-4000-8000-000000000004", "metadata": "private-pair-metadata"}
 STAGE = {"id": "00000000-0000-4000-8000-000000000005", "state": "sealed", "backup_pair": PAIR}
+
+
+ISSUE_REQUEST_ID = "01900a00-0000-7000-8000-000000000040"
+REVOKE_REQUEST_ID = "01900a00-0000-7000-8000-000000000041"
+TOKEN_ID = "00000000-0000-4000-8000-000000000042"
+JOB_ID = "00000000-0000-4000-8000-000000000043"
+
+
+def expected_scoped_token(sha256):
+    return {
+        "phase": rehearsal.FRESH_TOKEN_PHASE, "guide_sha256": sha256, "package": PACKAGE,
+        "steps": [{"step": step, "http_status": code} for step, code in rehearsal.TOKEN_STEPS.items()],
+        "scopes": ["state.read", "inventory.read"],
+        "identities": {"issue_request_id": ISSUE_REQUEST_ID, "revoke_request_id": REVOKE_REQUEST_ID,
+                       "token_id": TOKEN_ID, "revocation_job_id": JOB_ID},
+    }
 
 
 class GuideRehearsalTest(unittest.TestCase):
@@ -180,6 +197,86 @@ class GuideRehearsalTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, reason):
                 rehearsal.verify_fresh_inventory(inventory, changed, native, root)
 
+
+    def test_clean_package_token_uses_reviewed_examples_and_retains_only_sanitized_evidence(self):
+        epoch = STAGE["id"]
+        password, cookie, csrf, elevated_csrf, bearer = (
+            "private-password", "private-cookie", "private-csrf", "private-elevated-csrf", "private-bearer",
+        )
+        session = {"principal_id": "fixture-admin", "csrf_token": csrf, "request_epochs": {"management": epoch}}
+        scope = ["state.read", "inventory.read"]
+        port = {"name": "ci-pkg-in", "management_id": PAIR["id"], "ovs_uuid": TOKEN_ID,
+                "instance_generation": epoch, "source": {"provider_id": "ovsdb", "freshness": "fresh"},
+                "vlan": {"native": {"mode": "system"}}}
+        visible = {**port, "source": {**port["source"], "observed_at": "next-observation"}, "vlan": {"native": None}}
+        initial_receipt = {"request_id": ISSUE_REQUEST_ID, "request_domain": "management", "request_epoch": epoch,
+                           "resource_ref": {"kind": "token", "id": TOKEN_ID}}
+        revoked = {**initial_receipt, "request_id": REVOKE_REQUEST_ID}
+        canned = [
+            (200, {**session, "csrf_token": elevated_csrf}),
+            (201, {"id": TOKEN_ID, "secret": bearer, "secret_available": True, "scopes": scope}),
+            (200, {"items": [visible]}), (403, {}),
+            (200, initial_receipt), (202, {**revoked, "job_id": JOB_ID}),
+            (200, {**revoked, "job_ref": {"kind": "job", "id": JOB_ID}}), (401, {}), (200, session),
+        ]
+        modified_guide = OPERATOR.replace(b"synthetic-inventory-reader", b"synthetic-clean-package-reader")
+
+        def run(replies):
+            calls = []
+            replies = iter(replies)
+
+            def api(route, **kwargs):
+                calls.append((route, kwargs))
+                status, response = next(replies)
+                return status, response, {"private-header": password}
+
+            ids = iter((ISSUE_REQUEST_ID, REVOKE_REQUEST_ID))
+            report = rehearsal.exercise_fresh_token(modified_guide, PACKAGE, api, credentials=(cookie, password, session),
+                                                    observed_port=port, request_id=lambda: next(ids))
+            return report, calls
+
+        report, calls = run(canned)
+        self.assertEqual(report, expected_scoped_token(hashlib.sha256(modified_guide).hexdigest()))
+        self.assertEqual([route for route, _ in calls], [
+            "/api/v1/session/reauthentication", "/api/v1/tokens", "/api/v1/ports?limit=20", "/api/v1/candidate",
+            f"/api/v1/requests/{ISSUE_REQUEST_ID}?domain=management&epoch={epoch}",
+            f"/api/v1/tokens/{TOKEN_ID}/revocations",
+            f"/api/v1/requests/{REVOKE_REQUEST_ID}?domain=management&epoch={epoch}",
+            "/api/v1/ports?limit=20", "/api/v1/session",
+        ])
+        issuance, revocation = calls[1][1], calls[5][1]
+        self.assertEqual(issuance["body"]["name"], "synthetic-clean-package-reader")
+        self.assertEqual(issuance["body"]["scopes"], scope)
+        expires = datetime.fromisoformat(issuance["body"]["expires_at"])
+        now = datetime.now(timezone.utc)
+        self.assertTrue(now < expires <= now + timedelta(hours=1))
+        self.assertEqual(revocation["body"], {"request_id": REVOKE_REQUEST_ID})
+        for mutation, request_id in ((issuance, ISSUE_REQUEST_ID), (revocation, REVOKE_REQUEST_ID)):
+            self.assertEqual(mutation["csrf"], elevated_csrf)
+            self.assertEqual(mutation["extra"], {"Idempotency-Key": request_id, "X-OVS-Request-Epoch": epoch})
+        for index in (2, 3, 7):
+            self.assertEqual(calls[index][1], {"bearer": bearer, "timeout": 20})
+        for secret in (password, cookie, csrf, elevated_csrf, bearer):
+            self.assertNotIn(secret, json.dumps(report))
+
+        leaked = {**initial_receipt, "unexpected": bearer}
+        for replacements, failure in (
+            ({2: (200, {"items": [port]})}, "VLAN redaction differs"),
+            ({4: (200, leaked)}, "redacted receipt"),
+            ({7: (200, {})}, "revoked_bearer_denied returned unexpected HTTP 200"),
+        ):
+            broken = [replacements.get(i, original) for i, original in enumerate(canned)]
+            with self.subTest(failure=failure), self.assertRaisesRegex(RuntimeError, failure) as error:
+                run(broken)
+            self.assertNotIn(bearer, str(error.exception))
+
+    def test_changed_guide_token_scope_or_receipt_never_reaches_transport(self):
+        for doc, failure in (
+            (OPERATOR.replace(b'"inventory.read"]', b'"requests.read"]'), "issuance fields changed"),
+            (OPERATOR.replace(b"?domain=management&epoch=", b"?domain=invalid&epoch="), "receipt example"),
+        ):
+            with self.subTest(failure=failure), self.assertRaisesRegex(RuntimeError, failure):
+                rehearsal.exercise_fresh_token(doc, PACKAGE, self.fail, credentials=(), observed_port={}, request_id=self.fail)
     def test_fresh_trial_uploads_only_candidate_and_operator_guide_and_requires_candidate_phase(self):
         args = SimpleNamespace(
             operator_guide_fresh_install=True, distribution="ubuntu", release="24.04", arch="amd64", format="deb",
@@ -197,6 +294,7 @@ class GuideRehearsalTest(unittest.TestCase):
         )
         report = {
             "host": host, "format": "deb", "boot_id": "fixture-boot", "candidate": PACKAGE, "candidate_initialization": initialized,
+            "candidate_scoped_token": expected_scoped_token(digests[rehearsal.OPERATOR_GUIDE]),
             "package_absent_before_install": True, "tls_verified": True, "healthz": 200, "readyz": 200, "runtime": 200,
             "local_login": 201, "current_session": 200, "ovs_version": "ovs-vswitchd (Open vSwitch) 3.3.0",
             "ovs_config_sha256": "6" * 64, "forwarding_samples": 3,
@@ -211,6 +309,10 @@ class GuideRehearsalTest(unittest.TestCase):
             self.assertIn(launcher.GUEST_ROOT + "/artifacts/candidate.deb", targets)
             self.assertFalse(any("/artifacts/prior." in name or rehearsal.BACKUP_GUIDE in name for name in targets))
             self.assertEqual(guest.call_args.kwargs["action"], "candidate-fresh-install")
+            with patch.dict(report["candidate_scoped_token"], {"private_response": "unexpected"}):
+                guest.return_value.stdout = json.dumps(report).encode()
+                with self.assertRaisesRegex(RuntimeError, "noncanonical scoped token evidence"):
+                    launcher.fresh_candidate_trial(Path("work"), 15500, args, "5" * 32, before, None, digests)
             initialized["phase"] = rehearsal.INITIALIZATION_PHASE
             guest.return_value.stdout = json.dumps(report).encode()
             with self.assertRaisesRegex(RuntimeError, "candidate-package-fresh-initialization"):

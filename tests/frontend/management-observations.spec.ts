@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { expectObservationTime } from './observation-time';
 import { mkdirSync, readFileSync } from 'node:fs';
 import type {
   ManagementNetworkObservation,
@@ -77,6 +78,11 @@ test('Management pages render live readiness and read-only capability evidence',
   });
   const ovsdb = components.getByRole('row', { name: /OVSDB provider/ });
   await expect(ovsdb).toBeVisible();
+  const observationTime = page.getByRole('region', {
+    name: 'Management readiness',
+    exact: true,
+  }).locator('time');
+  await expect(observationTime).toHaveCount(0);
   await expect(
     components.getByRole('columnheader', { name: 'Source', exact: true }),
   ).toHaveCount(0);
@@ -96,6 +102,7 @@ test('Management pages render live readiness and read-only capability evidence',
   await expect(
     ovsdb.getByText(provider.source.authority, { exact: true }),
   ).toBeVisible();
+  await expectObservationTime(observationTime, 'en-US');
   await screenshot(page, 'health-expert');
   await page.getByRole('button', { name: 'Expert', exact: true }).click();
 
@@ -188,12 +195,22 @@ test('Management pages render live readiness and read-only capability evidence',
   await expect(localizedEvidence.getByText('OPENFLOW_PROVIDER_UNAVAILABLE', { exact: true })).toBeVisible();
   await expect(localizedEvidence.getByText('capability-registry', { exact: true })).toBeVisible();
   await expect(localizedEvidence.getByText('inventory.read', { exact: true })).toBeVisible();
+  await expect(localizedEvidence.getByText('尚未采样', { exact: true })).toBeVisible();
+  await expect(localizedEvidence.locator('time')).toHaveCount(0);
   await page.getByRole('button', { name: '专家', exact: true }).click();
 
   const healthEndpoint = fixture.origin + '/api/v1/health';
+  const observedAt = '2026-09-20T13:14:15.000Z';
   await page.route(healthEndpoint, route => route.fulfill({ json: {
     ...observed, state: 'degraded', configuration_ready: false,
-    source: { ...observed.source, freshness: 'stale' },
+    source: { ...observed.source, freshness: 'stale', observed_at: observedAt },
+    components: observed.components?.map(component => component.key === 'ovsdb' ? {
+      ...component,
+      source: { ...component.source, observed_at: observedAt },
+    } : component.key === 'ipc-read' ? {
+      ...component, active: 0, capacity: 12_345,
+      source: { ...component.source, observed_at: null },
+    } : component),
   } }));
   try {
     await page.goto(fixture.origin + health);
@@ -202,6 +219,17 @@ test('Management pages render live readiness and read-only capability evidence',
     await expect(readiness.getByText('已过期', { exact: true })).toBeVisible();
     await expect(readiness.getByText('尚未确认就绪', { exact: true }).last()).toBeVisible();
     await expect(page.getByRole('region', { name: '管理服务控制', exact: true })).toHaveCount(0);
+    const localizedComponents = page.getByRole('region', { name: '管理组件', exact: true });
+    const readQueue = localizedComponents.getByRole('row', { name: /读取队列/ });
+    await expect(readQueue.getByText('活动请求 0', { exact: true })).toBeVisible();
+    await expect(readQueue.getByText('容量 12,345', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: '标准', exact: true }).click();
+    await expectObservationTime(readiness.locator('time'), 'zh-CN', observedAt);
+    await expectObservationTime(localizedComponents.getByRole('row', {
+      name: /OVSDB 提供方/,
+    }).locator('time'), 'zh-CN', observedAt);
+    await expect(readQueue.getByText('尚未采样', { exact: true })).toBeVisible();
+    await expect(readQueue.locator('time')).toHaveCount(0);
   } finally {
     await page.unroute(healthEndpoint);
   }
