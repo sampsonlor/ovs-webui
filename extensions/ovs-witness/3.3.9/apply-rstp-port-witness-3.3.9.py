@@ -12,6 +12,8 @@ import subprocess
 ARCHIVE_SHA256 = "64e2d425eb34cafc405b641ca6ecacf2453ee37b9aa50b4b17dfb88aa9e7a52e"
 INPUT_FILES = {
     "configure.ac",
+    "lib/dpif-netlink.c",
+    "lib/dpif-netlink.h",
     "lib/ovs-webui-witness.h",
     "lib/rstp.c",
     "ofproto/ofproto-provider.h",

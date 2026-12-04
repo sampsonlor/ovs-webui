@@ -1,7 +1,7 @@
 diff --git a/configure.ac b/configure.ac
 --- a/configure.ac
 +++ b/configure.ac
-@@ -106,6 +106,30 @@
+@@ -106,6 +106,47 @@
          [AC_MSG_ERROR([OVS WebUI witness requires OpenSSL SHA-256])])
    AC_DEFINE([ENABLE_OVS_WEBUI_WITNESS], [1],
              [Build the optional read-only OVS WebUI witness])
@@ -29,6 +29,23 @@ diff --git a/configure.ac b/configure.ac
 +        [AC_MSG_ERROR([RSTP Port diagnostics require the Port witness])])
 +  AC_DEFINE([ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS], [1],
 +            [Build private fixed-code diagnostics for the RSTP Port witness])
++])
++AC_ARG_ENABLE([ovs-webui-owned-vport-diagnostics],
++  [AS_HELP_STRING([--enable-ovs-webui-owned-vport-diagnostics],
++                  [trace the daemon's own fresh Linux vport attach (default: no)])],
++  [], [enable_ovs_webui_owned_vport_diagnostics=no])
++AS_CASE([$enable_ovs_webui_owned_vport_diagnostics], [yes|no], [],
++        [AC_MSG_ERROR([invalid ovs-webui-owned-vport-diagnostics option])])
++AS_IF([test "$enable_ovs_webui_owned_vport_diagnostics" = yes], [
++  AS_IF([test "$enable_ovs_webui_stp_port_witness_diagnostics" != yes],
++        [AC_MSG_ERROR([owned vport diagnostics require RSTP Port diagnostics])])
++  AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
++#ifndef __linux__
++#error Linux is required
++#endif
++  ]], [[]])], [], [AC_MSG_ERROR([owned vport diagnostics require Linux])])
++  AC_DEFINE([ENABLE_OVS_WEBUI_OWNED_VPORT_DIAGNOSTICS], [1],
++            [Trace only the daemon-owned Linux vport creation transaction])
  ])
  OVS_CHECK_LIBCAPNG
  OVS_CHECK_LOGDIR
@@ -220,7 +237,20 @@ diff --git a/ofproto/ofproto-dpif.c b/ofproto/ofproto-dpif.c
 
  static void
  get_rstp_port_status(struct ofport *ofport_,
-@@ -7026,6 +7082,9 @@
+@@ -4013,6 +4069,12 @@
+     } else {
+         struct dpif *dpif = ofproto->backer->dpif;
+         const char *dpif_type_str = dpif_normalize_type(dpif_type(dpif));
++#ifdef ENABLE_OVS_WEBUI_OWNED_VPORT_DIAGNOSTICS
++        if (!strcmp(dpif_type_str, "system")
++            && !strcmp(netdev_get_type(netdev), "system")) {
++            VLOG_INFO("ovs-webui-owned-vport-diagnostic=ADOPTED_NO_OWNED_NEW");
++        }
++#endif
+         netdev_set_dpif_type(netdev, dpif_type_str);
+     }
+
+@@ -7026,6 +7088,9 @@
      set_rstp,
  #ifdef ENABLE_OVS_WEBUI_WITNESS
      webui_snapshot,
@@ -302,6 +332,163 @@ diff --git a/vswitchd/bridge.c b/vswitchd/bridge.c
 +#include "vswitchd/ovs-webui-stp-port-witness.inc"
  #endif
 +#endif
+diff --git a/lib/dpif-netlink.c b/lib/dpif-netlink.c
+--- a/lib/dpif-netlink.c
++++ b/lib/dpif-netlink.c
+@@ -25,6 +25,10 @@
+ #include <net/if.h>
+ #include <linux/types.h>
+ #include <linux/pkt_sched.h>
++#ifdef ENABLE_OVS_WEBUI_OWNED_VPORT_DIAGNOSTICS
++#include <linux/if_packet.h>
++#include <sys/socket.h>
++#endif
+ #include <poll.h>
+ #include <stdlib.h>
+ #include <strings.h>
+@@ -972,6 +976,79 @@
+     }
+ }
+
++#ifdef ENABLE_OVS_WEBUI_OWNED_VPORT_DIAGNOSTICS
++/* This descriptor observes a single already requested attach. It is never
++ * rebound, retained by ofproto, used for traffic, or exposed over RPC. */
++static int
++webui_owned_vport_open(const char *name, unsigned int *index)
++{
++    char canonical[IF_NAMESIZE];
++    *index = if_nametoindex(name);
++    if (!*index || !if_indextoname(*index, canonical) ||
++        strcmp(canonical, name)) {
++        return -1;
++    }
++    int fd = socket(AF_PACKET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++    if (fd < 0) {
++        return -1;
++    }
++    const struct sockaddr_ll address = {
++        .sll_family = AF_PACKET, .sll_ifindex = *index,
++    };
++    if (bind(fd, (const struct sockaddr *) &address, sizeof address)) {
++        close(fd);
++        return -1;
++    }
++    return fd;
++}
++
++static bool
++webui_owned_vport_live(int fd, unsigned int index)
++{
++    struct sockaddr_storage storage;
++    socklen_t length = sizeof storage;
++    if (getsockname(fd, (struct sockaddr *) &storage, &length)
++        || length < offsetof(struct sockaddr_ll, sll_addr)) {
++        return false;
++    }
++    const struct sockaddr_ll *address = (const struct sockaddr_ll *) &storage;
++    return address->sll_family == AF_PACKET && !address->sll_protocol
++        && address->sll_ifindex > 0
++        && (unsigned int) address->sll_ifindex == index
++        && address->sll_halen
++        && length >= offsetof(struct sockaddr_ll, sll_addr) + address->sll_halen;
++}
++
++static void
++webui_owned_vport_report(int fd, unsigned int index, int error, bool prechecked,
++                        const struct dpif_netlink_vport *reply,
++                        int dp_ifindex, odp_port_t port, const char *name)
++{
++    const char *code = "CREATE_FAILED";
++    if (!error) {
++        if (fd < 0 || !prechecked) {
++            code = "INITIAL_DEVICE_UNPROVEN";
++        } else if (reply->cmd != OVS_VPORT_CMD_NEW
++                   || reply->type != OVS_VPORT_TYPE_NETDEV
++                   || reply->dp_ifindex != dp_ifindex
++                   || reply->port_no != port || port == ODPP_NONE
++                   || !netnsid_is_local(reply->netnsid)
++                   || !reply->name || strcmp(reply->name, name)
++                   || reply->webui_ifindex != index) {
++            code = "CREATE_REPLY_UNPROVEN";
++        } else if (!webui_owned_vport_live(fd, index)) {
++            code = "DEVICE_CHANGED_DURING_CREATE";
++        } else {
++            code = "OWNED_NEW_HELD_LIVE";
++        }
++    }
++    if (fd >= 0) {
++        close(fd);
++    }
++    VLOG_INFO("ovs-webui-owned-vport-diagnostic=%s", code);
++}
++#endif
++
+ static int
+ dpif_netlink_port_add__(struct dpif_netlink *dpif, const char *name,
+                         enum ovs_vport_type type,
+@@ -1013,6 +1090,13 @@
+         request.options_len = options->size;
+     }
+
++#ifdef ENABLE_OVS_WEBUI_OWNED_VPORT_DIAGNOSTICS
++    unsigned int webui_index = 0;
++    int webui_fd = type == OVS_VPORT_TYPE_NETDEV
++        ? webui_owned_vport_open(name, &webui_index) : -1;
++    bool webui_prechecked = webui_fd >= 0
++        && webui_owned_vport_live(webui_fd, webui_index);
++#endif
+     error = dpif_netlink_vport_transact(&request, &reply, &buf);
+     if (!error) {
+         *port_nop = reply.port_no;
+@@ -1044,6 +1128,12 @@
+     }
+
+ exit:
++#ifdef ENABLE_OVS_WEBUI_OWNED_VPORT_DIAGNOSTICS
++    if (type == OVS_VPORT_TYPE_NETDEV) {
++        webui_owned_vport_report(webui_fd, webui_index, error, webui_prechecked,
++                                &reply, dpif->dp_ifindex, *port_nop, name);
++    }
++#endif
+     ofpbuf_delete(buf);
+
+     return error;
+@@ -4713,6 +4803,9 @@
+         [OVS_VPORT_ATTR_STATS] = { NL_POLICY_FOR(struct ovs_vport_stats),
+                                    .optional = true },
+         [OVS_VPORT_ATTR_OPTIONS] = { .type = NL_A_NESTED, .optional = true },
++#ifdef ENABLE_OVS_WEBUI_OWNED_VPORT_DIAGNOSTICS
++        [OVS_VPORT_ATTR_IFINDEX] = { .type = NL_A_UNSPEC, .optional = true },
++#endif
+         [OVS_VPORT_ATTR_NETNSID] = { .type = NL_A_U32, .optional = true },
+         [OVS_VPORT_ATTR_UPCALL_STATS] = { .type = NL_A_NESTED,
+                                           .optional = true },
+@@ -4738,6 +4831,12 @@
+     vport->port_no = nl_attr_get_odp_port(a[OVS_VPORT_ATTR_PORT_NO]);
+     vport->type = nl_attr_get_u32(a[OVS_VPORT_ATTR_TYPE]);
+     vport->name = nl_attr_get_string(a[OVS_VPORT_ATTR_NAME]);
++#ifdef ENABLE_OVS_WEBUI_OWNED_VPORT_DIAGNOSTICS
++    if (a[OVS_VPORT_ATTR_IFINDEX]
++        && nl_attr_get_size(a[OVS_VPORT_ATTR_IFINDEX]) == sizeof(uint32_t)) {
++        vport->webui_ifindex = nl_attr_get_u32(a[OVS_VPORT_ATTR_IFINDEX]);
++    }
++#endif
+     if (a[OVS_VPORT_ATTR_UPCALL_PID]) {
+         vport->n_upcall_pids = nl_attr_get_size(a[OVS_VPORT_ATTR_UPCALL_PID])
+                                / (sizeof *vport->upcall_pids);
+diff --git a/lib/dpif-netlink.h b/lib/dpif-netlink.h
+--- a/lib/dpif-netlink.h
++++ b/lib/dpif-netlink.h
+@@ -32,6 +32,9 @@
+     /* ovs_vport header. */
+     int dp_ifindex;
+     int netnsid;                           /* Network Namespace ID. */
++#ifdef ENABLE_OVS_WEBUI_OWNED_VPORT_DIAGNOSTICS
++    uint32_t webui_ifindex;                /* Echo device index, zero if absent. */
++#endif
+     odp_port_t port_no;                    /* ODPP_NONE if unknown. */
+     enum ovs_vport_type type;
+
 diff --git a/vswitchd/ovs-webui-stp-port-witness.inc b/vswitchd/ovs-webui-stp-port-witness.inc
 new file mode 100644
 --- /dev/null

@@ -22,7 +22,7 @@ baseline="$out/baseline-source"
 patched="$out/patched-source"
 archive="$out/upstream.tar.gz"
 patch="$extension/rstp-port-witness-3.3.9.patch"
-patch_digest='a18bca7193e68bff1a3ea62595b14a5b9e4223e5f41722812a828dcde24dac00'
+patch_digest='5d70da6ec3eb0d2368ecc83922b6a032af7979d4e81b69249fb72a28d5eb89fb'
 export GIT_CEILING_DIRECTORIES="$out"
 
 stage=source-pins
@@ -79,7 +79,7 @@ for mode in baseline default legacy enabled sanitized; do
     flags+=(--enable-ovs-webui-stp-port-witness)
   fi
   if [ "$mode" = sanitized ]; then
-    flags+=(--enable-ovs-webui-stp-port-witness-diagnostics)
+    flags+=(--enable-ovs-webui-stp-port-witness-diagnostics --enable-ovs-webui-owned-vport-diagnostics)
     cflags+=' -fsanitize=address,undefined -fno-omit-frame-pointer'
     ldflags='-fsanitize=address,undefined'
   fi
@@ -112,6 +112,17 @@ manifest_digest="$(sha256sum "$manifest" | cut -d ' ' -f 1)"
 stage=kernel-datapath
 status started
 sudo -- modprobe openvswitch
+stage=native-owned-vport-attach
+status started
+owned_attach_failed=0
+if ! sudo -- env \
+  ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+  unshare --net -- python3 -I -B "$tests/owned_vport_attach_probe.py" \
+  --disposable-vm --repo "$repo" --source "$patched" --build "$out/sanitized" \
+  --manifest "$manifest" --manifest-sha256 "$manifest_digest" --decoder "$out/decoder" \
+  --build-commit "$FIXTURE_REVISION" --report "$report/$stage.json" > "$out/$stage.log" 2>&1; then
+  owned_attach_failed=1
+fi
 stage=native-explicit-recovery
 status started
 recovery_failed=0
@@ -147,6 +158,10 @@ for mode in baseline default legacy enabled sanitized; do
     false
   fi
 done
+if [[ "$owned_attach_failed" != 0 ]]; then
+  stage=native-owned-vport-attach
+  false
+fi
 if [[ "$recovery_failed" != 0 ]]; then
   stage=native-explicit-recovery
   false

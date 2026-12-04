@@ -5,5 +5,7 @@
   "ofproto/ofproto-provider.h": "644cb297e87ed560aadb48b616a9b052c24400cf11f4f7701354c9bf3b8873ba",
   "ofproto/ofproto.c": "ba15a4efd6a22c438976b6d0803ba852f60e04b77e592442e99b0d75db009414",
   "ofproto/ofproto-dpif.c": "b58cae3354f435e588a627145b3b7d0e57c3426b7df0ef14940df473b82ce934",
-  "vswitchd/bridge.c": "70aef8d81d8e3455f3f1910b709e4b3b1d3006e91625ca76487e0c4bcb8ff45c"
+  "vswitchd/bridge.c": "70aef8d81d8e3455f3f1910b709e4b3b1d3006e91625ca76487e0c4bcb8ff45c",
+  "lib/dpif-netlink.c": "41121f4d08f3239d27fe9134e1da962ccea94296158bfd39bf70606e6123a1eb",
+  "lib/dpif-netlink.h": "25536fbbebb06ec2b969c57c66d0b7294f0afb9c5c8ab26820df5a6a9939051d"
 }

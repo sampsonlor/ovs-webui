@@ -22,6 +22,9 @@ on:
       - 'tests/ovs_witness/ovs_vport_lifetime_probe.py'
       - 'tests/ovs_witness/test_ovs_vport_lifetime_probe.py'
       - 'tests/ovs_witness/OVS_VPORT_LIFETIME_PROBE.md'
+      - 'tests/ovs_witness/owned_vport_attach_probe.py'
+      - 'tests/ovs_witness/test_owned_vport_attach_probe.py'
+      - 'tests/ovs_witness/OWNED_VPORT_ATTACH_PROBE.md'
       - 'tests/ovs_witness/test_qualify_stp_port_runtime.py'
   workflow_dispatch:
     inputs:
