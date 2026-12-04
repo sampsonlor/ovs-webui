@@ -1,8 +1,10 @@
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -17,6 +19,25 @@ def status(arch, version):
     packages.update({name: (row["architecture"], row["version"]) for name, row in forward.apt.extra_rows(arch).items()})
     return "".join(f"Package: {name}\nStatus: install ok installed\nArchitecture: {native}\nVersion: {release}\n\n"
                    for name, (native, release) in packages.items()).encode("ascii")
+
+
+class JournalPathTests(unittest.TestCase):
+    def test_journal_read_requires_a_root_owned_regular_file(self):
+        leaf = Path("/private/admission.json")
+        leaf_mode = stat.S_IFREG | 0o400
+
+        def metadata(path):
+            mode = leaf_mode if path == leaf else stat.S_IFDIR | 0o700
+            return SimpleNamespace(st_mode=mode, st_uid=0)
+
+        with patch.object(Path, "lstat", metadata), patch.object(recovery.apt, "read_bounded", return_value=b"plan") as read:
+            self.assertEqual(recovery.read(leaf), b"plan")
+            read.assert_called_once_with(leaf, recovery.apt.MAX_OUTPUT)
+            read.reset_mock()
+            leaf_mode = stat.S_IFLNK | 0o777
+            with self.assertRaisesRegex(ValueError, "unsafe installed fixture path"):
+                recovery.read(leaf)
+            read.assert_not_called()
 
 
 class DispatchRecoveryTests(unittest.TestCase):

@@ -36,7 +36,7 @@ def save(path, document):
 
 
 def read(path, limit=apt.MAX_OUTPUT):
-    apt.trusted_path(path, stat.S_IFREG)
+    apt.trusted_path(path, stat.S_ISREG)
     return apt.read_bounded(path, limit)
 
 

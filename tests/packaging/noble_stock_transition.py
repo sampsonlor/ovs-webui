@@ -581,9 +581,15 @@ def call_guest(work, endpoint, nonce, identity, phase, payload=None, *, exit_cod
             "/usr/bin/python3", "-E", "-s", "-B", str(ROOT / "launcher/tests/packaging" / Path(__file__).name),
             "guest", phase, nonce, json.dumps(identity, separators=(",", ":")),
             json.dumps(payload or {}, separators=(",", ":"))]
-    result = qemu.guest(work, endpoint, args, action="stock-noble-transition", timeout=325, check=exit_code is None)
+    try:
+        result = qemu.guest(work, endpoint, args, action="stock-noble-transition", timeout=325, check=exit_code is None)
+    except RuntimeError:
+        print(f"Stock guest phase failed: {phase}", file=sys.stderr, flush=True)
+        raise
     if exit_code is not None:
-        require(result.returncode == exit_code and not result.stdout, "unexpected async stock dispatch exit")
+        if result.returncode != exit_code or result.stdout:
+            print(f"Stock guest phase failed: {phase} (unexpected exit or output)", file=sys.stderr, flush=True)
+            raise ValueError("unexpected async stock dispatch exit")
         return None
     require(0 < len(result.stdout) <= apt.MAX_OUTPUT, "native stock transition result size differs")
     return boot.load_json(result.stdout)
