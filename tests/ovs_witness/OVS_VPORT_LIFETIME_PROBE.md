@@ -6,6 +6,8 @@ The fresh attach holds a Linux device descriptor across a real `VPORT_NEW` echo 
 
 The second socket removes and recreates the same vport on the still-live Linux device with the same ODP number. The old device descriptor must remain bound, and an independent query must return the same public vport fields. The old vport proof must still be rejected after the delete/create events. Fresh owner-controlled attachment can establish a new proof. The probe then deletes and recreates the Linux device at the same ifindex and confirms that the old descriptor stays detached, and that only a new descriptor plus a new attachment can produce a current proof. [OVS vport UAPI](https://github.com/openvswitch/ovs/blob/1a3fefbcd0b0f70ced621b92e286fef3dffaac09/include/linux/openvswitch.h)
 
+The final fixture case destroys the private datapath through its independent request socket and validates the exact datapath DEL echo and notification. That teardown removes contained vports. The fresh device descriptor must remain live while the monitor invalidates the original attachment. [Linux datapath destruction and notification](https://github.com/torvalds/linux/blob/v7.0/net/openvswitch/datapath.c#L1917-L1978)
+
 Run on each native architecture in a disposable Linux VM with root, Python 3.12+, iproute2, veth support and a preloaded kernel Open vSwitch module. The probe refuses a missing module before contacting its Generic Netlink family. It issues no commands in the original namespace and creates no named namespace. All links, datapath state and sockets are private to the process's network namespace. Process exit releases them.
 
 ```sh

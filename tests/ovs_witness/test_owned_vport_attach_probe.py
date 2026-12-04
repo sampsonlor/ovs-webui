@@ -1,6 +1,8 @@
 from pathlib import Path
+import errno
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 import owned_vport_attach_probe as probe
 
@@ -37,6 +39,13 @@ class OwnedAttachReceipt(unittest.TestCase):
             self.path.write_bytes(raw)
             with self.assertRaisesRegex(probe.qual.QualificationError, "ATTACH_OWNERSHIP_NOT_PROVEN"):
                 probe.require_phase(probe.attach_codes(self.path, 0), "OWNED_NEW_HELD_LIVE")
+
+    def test_only_an_exact_missing_vport_proves_the_initial_fixture_state(self):
+        probe.require_vport_absent(Mock(side_effect=OSError(errno.ENODEV, "no device")))
+        with self.assertRaisesRegex(probe.qual.QualificationError, "PRIVATE_VPORT_ABSENCE_UNPROVEN"):
+            probe.require_vport_absent(Mock(side_effect=OSError(errno.ENOBUFS, "lost evidence")))
+        with self.assertRaisesRegex(probe.qual.QualificationError, "FIXTURE_PORT_ALREADY_ATTACHED"):
+            probe.require_vport_absent(Mock(return_value=object()))
 
 
 if __name__ == "__main__":

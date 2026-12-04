@@ -195,6 +195,15 @@ def decode_vport(message, command):
     return Vport(datapath, unpack_word(one(fields, 1)), name, ifindex)
 
 
+def decode_datapath(message, command, name):
+    raw = genl(message, 2, command)
+    link.require(len(raw) >= SIGNED.size, "TRUNCATED_OVS_DATAPATH_HEADER")
+    datapath = SIGNED.unpack_from(raw)[0]
+    fields = attributes(raw[SIGNED.size:])
+    link.require(datapath > 0 and one(fields, 1) == name + b"\0", "DATAPATH_NOT_PRIVATE")
+    return datapath
+
+
 class VportScope:
     """Local generation for a private, continuously observed vport attachment."""
 
@@ -251,17 +260,36 @@ class VportScope:
                                         mutate=command != OVS_GET)
         return decode_vport(response, command)
 
+    def confirm_new(self, handles, held, expected, read, origin=None):
+        link.require(self.active is None, "DEVICE_OR_ATTACHMENT_ALREADY_UNPROVEN")
+        self.next_event(OVS_NEW, expected, origin)
+        try:
+            link.require(read() == expected and handles.index(held) == expected.ifindex,
+                         "VPORT_OR_DEVICE_CHANGED_DURING_ATTACHMENT")
+            self.quiet()
+        except (OSError, link.ProbeError):
+            self.broken = True
+            raise
+        self.active = Attachment(expected, self.revision, held)
+        return self.active
+
     def create(self, requests, handles, held, expected):
         link.require(handles.index(held) == expected.ifindex and self.active is None,
                      "DEVICE_OR_ATTACHMENT_ALREADY_UNPROVEN")
         self.quiet()
         link.require(self.request(requests, OVS_NEW) == expected, "NEW_VPORT_ECHO_MISMATCH")
-        self.next_event(OVS_NEW, expected, (requests.portid, requests.seq))
-        link.require(self.request(requests, OVS_GET) == expected and handles.index(held) == expected.ifindex,
-                     "VPORT_OR_DEVICE_CHANGED_DURING_ATTACHMENT")
-        self.quiet()
-        self.active = Attachment(expected, self.revision, held)
-        return self.active
+        return self.confirm_new(handles, held, expected, lambda: self.request(requests, OVS_GET),
+                                (requests.portid, requests.seq))
+
+    def datapath_destroyed(self, family_id, name, origin):
+        self.active = None
+        self.broken = True
+        events = self.pending or receive(self.socket, 5)
+        link.require(len(events) == 1, "AMBIGUOUS_DATAPATH_DELETE_NOTIFICATION")
+        message = events[0]
+        link.require(message.family == family_id and (message.portid, message.seq) == origin
+                     and decode_datapath(message, OVS_DEL, name) == self.datapath,
+                     "UNEXPECTED_DATAPATH_DELETE_NOTIFICATION")
 
     def assert_current(self, proof, handles, held, current_vport):
         self.quiet()
@@ -289,18 +317,16 @@ def run_probe(report):
     with ExitStack() as stack:
         owner = Requests(open_socket(stack))
         other = Requests(open_socket(stack))
-        datapath_family, _ = family(owner, b"ovs_datapath")
+        datapath_family, datapath_group = family(owner, b"ovs_datapath", multicast=True)
         vport_family, group = family(owner, b"ovs_vport", multicast=True)
         report["phase"] = "private-datapath"
         new = owner.transaction(datapath_family, 2, OVS_NEW,
                                 SIGNED.pack(0) + attr(1, DP_NAME + b"\0") + number(2, 0) + number(5, 0),
                                 mutate=True)
-        raw = genl(new, 2, OVS_NEW)
-        datapath = SIGNED.unpack_from(raw)[0]
-        link.require(datapath > 0 and one(attributes(raw[SIGNED.size:]), 1) == DP_NAME + b"\0",
-                     "DATAPATH_NOT_PRIVATE")
+        datapath = decode_datapath(new, OVS_NEW, DP_NAME)
         monitor = open_socket(stack)
         monitor.setsockopt(SOL_NETLINK, ADD_MEMBERSHIP, WORD.pack(group))
+        monitor.setsockopt(SOL_NETLINK, ADD_MEMBERSHIP, WORD.pack(datapath_group))
         scope = VportScope(monitor, vport_family, datapath)
         handles = link.PacketBinding()
         index = link.add_veth()
@@ -351,6 +377,15 @@ def run_probe(report):
                 link.require(handles.index(held) == link.DETACHED, "OLD_DEVICE_HANDLE_REATTACHED")
                 scope.quiet()
                 report["cases"].append("same_netdev_ifindex_and_vport_numbers_required_both_fresh_proofs")
+
+                report["phase"] = "datapath-teardown"
+                deleted = other.transaction(datapath_family, 2, OVS_DEL, SIGNED.pack(datapath), mutate=True)
+                link.require(decode_datapath(deleted, OVS_DEL, DP_NAME) == datapath, "DATAPATH_DELETE_ECHO_MISMATCH")
+                scope.datapath_destroyed(datapath_family, DP_NAME, (other.portid, other.seq))
+                link.require(handles.index(new_handle) == index, "DATAPATH_TEARDOWN_CHANGED_DEVICE")
+                require_rejected(lambda: scope.assert_current(current, handles, new_handle, wanted),
+                                 "VPORT_NOTIFICATION_STREAM_UNPROVEN")
+                report["cases"].append("datapath_delete_retired_held_live_device_and_vport_proof")
     report["phase"] = "completed"
 
 

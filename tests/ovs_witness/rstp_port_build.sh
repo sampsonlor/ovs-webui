@@ -59,7 +59,7 @@ python3 -I -B "$extension/apply-rstp-port-witness-3.3.9.py" --apply "$patched" "
 
 stage=portable-contract
 status started
-(cd "$tests" && python3 -B -m unittest -v test_qualify_stp_port_runtime test_rstp_port_recovery)
+(cd "$tests" && python3 -B -m unittest -v test_qualify_stp_port_runtime test_rstp_port_recovery test_owned_vport_attach_probe)
 CGO_ENABLED=0 go build -trimpath -o "$out/decoder" ./tests/ovs_witness/decoder
 
 for source in "$baseline" "$patched"; do

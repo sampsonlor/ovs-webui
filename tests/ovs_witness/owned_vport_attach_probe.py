@@ -2,14 +2,15 @@
 """Check transaction ownership for a fresh vswitchd attach and a private restart."""
 
 import argparse
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stdout
+import errno
 import io
 import json
 import os
 from pathlib import Path
 import platform
 import re
-import subprocess
+import socket
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -25,22 +26,43 @@ CODES = {
 INNER_SHA256 = "5d70da6ec3eb0d2368ecc83922b6a032af7979d4e81b69249fb72a28d5eb89fb"
 
 
-def kernel_record():
-    # A call from the private fixture. Send only a targeted read, no mutation.
+def read_vport(client, family):
+    reply = client.transaction(family, 1, kernel.OVS_GET,
+                               kernel.SIGNED.pack(0) + kernel.attr(3, link.SUBJECT.encode() + b"\0"))
+    return kernel.decode_vport(reply, kernel.OVS_GET)
+
+
+@contextmanager
+def private_monitor(fixture):
+    fixture.attest()
     with ExitStack() as stack:
-        client = kernel.Requests(kernel.open_socket(stack))
-        family, _ = kernel.family(client, b"ovs_vport")
-        reply = client.transaction(family, 1, kernel.OVS_GET,
-                                   kernel.SIGNED.pack(0) + kernel.attr(3, link.SUBJECT.encode() + b"\0"))
-        found = kernel.decode_vport(reply, kernel.OVS_GET)
-        print(json.dumps([found.datapath, found.port, found.ifindex]))
+        original = stack.enter_context(open("/proc/self/ns/net", "rb"))
+        private = stack.enter_context(open(f"/proc/{fixture.vswitchd.pid}/ns/net", "rb"))
+        status = os.fstat(private.fileno())
+        qual.require((status.st_dev, status.st_ino) not in {link.namespace("self"), link.namespace(1)},
+                     "DAEMON_NAMESPACE_NOT_PRIVATE")
+        os.setns(private.fileno(), os.CLONE_NEWNET)
+        try:
+            client = kernel.Requests(kernel.open_socket(stack))
+            family, group = kernel.family(client, b"ovs_vport", multicast=True)
+            _, dp_group = kernel.family(client, b"ovs_datapath", multicast=True)
+            monitor = kernel.open_socket(stack)
+            for member in (group, dp_group):
+                monitor.setsockopt(kernel.SOL_NETLINK, kernel.ADD_MEMBERSHIP, kernel.WORD.pack(member))
+            handles = link.PacketBinding()
+            held = stack.enter_context(handles.attach(socket.if_nametoindex(link.SUBJECT)))
+        finally:
+            os.setns(original.fileno(), os.CLONE_NEWNET)
+        yield client, family, monitor, handles, held
 
 
-def read_kernel_record(fixture):
-    return json.loads(subprocess.check_output(
-        ["ip", "netns", "exec", fixture.ns, sys.executable, "-I", "-B",
-         str(Path(__file__).resolve()), "--private-kernel-record"], timeout=8,
-    ))
+def require_vport_absent(read):
+    try:
+        read()
+    except OSError as error:
+        qual.require(error.errno == errno.ENODEV, "PRIVATE_VPORT_ABSENCE_UNPROVEN")
+    else:
+        raise qual.QualificationError("FIXTURE_PORT_ALREADY_ATTACHED")
 
 
 def attach_codes(path, offset):
@@ -67,33 +89,55 @@ def require_phase(codes, expected):
     qual.require(codes == [expected], "ATTACH_OWNERSHIP_NOT_PROVEN")
 
 
-def run_probe(args, fixture_module, report):
-    with fixture_module.Fixture(args.build, args.source, decoder=str(args.decoder)) as fixture:
-        fixture.vsctl("set", "Bridge", qual.BRIDGE, "stp_enable=false", "rstp_enable=true")
-        fixture.network("link", "add", "name", link.SUBJECT, "type", "veth", "peer", "name", link.PEER)
-        fixture.network("link", "set", "dev", link.SUBJECT, "up")
-        fixture.network("link", "set", "dev", link.PEER, "up")
-        log = fixture.root / "ovs-vswitchd.log"
+def watch_daemon_attachment(fixture, fixture_module, report, log):
+    report["phase"] = "open-private-monitor"
+    with private_monitor(fixture) as (client, family, monitor, handles, held):
+        def read():
+            return read_vport(client, family)
 
         report["phase"] = "daemon-owned-kernel-new"
+        require_vport_absent(read)
         fixture.attest()
         offset = log.stat().st_size
         fixture.vsctl("add-port", qual.BRIDGE, link.SUBJECT, "--", "set", "Interface", link.SUBJECT, "type=system")
         initial = qual.settled_bridge(fixture)
         target = qual.tuple_for(fixture, fixture_module, link.SUBJECT)[0]
-        kernel_record_before = read_kernel_record(fixture)
-        qual.require(target["ifindex"] == kernel_record_before[2], "FRESH_KERNEL_INTERFACE_MISMATCH")
+        kernel_record_before = read()
+        qual.require(target["ifindex"] == kernel_record_before.ifindex, "FRESH_KERNEL_INTERFACE_MISMATCH")
         fixture.attest()
         report["fresh_codes"] = attach_codes(log, offset)
         require_phase(report["fresh_codes"], "OWNED_NEW_HELD_LIVE")
+        # This isolated fixture is the sole mutator. Use a separate socket
+        # retained from before the one controlled vport creation, with both
+        # multicast groups subscribed. Any unexpected event withholds.
+        scope = kernel.VportScope(monitor, family, kernel_record_before.datapath)
+        proof = scope.confirm_new(handles, held, kernel_record_before, read)
         report["cases"].append("actual_attested_daemon_created_fresh_kernel_vport_with_held_device")
+
+        report["phase"] = "serial-address-change"
+        for action in ("add", "del"):
+            fixture.network("address", action, link.ADDRESS, "dev", link.SUBJECT)
+            addresses = json.loads(fixture.network("-j", "-4", "address", "show", "dev", link.SUBJECT))
+            present = any(record.get("local") == "192.0.2.1" and record.get("prefixlen") == 32
+                          for device in addresses for record in device.get("addr_info", []))
+            qual.require(present == (action == "add"), "PRIVATE_ADDRESS_CHANGE_UNPROVEN")
+            scope.assert_current(proof, handles, held, read())
+            qual.require(qual.tuple_for(fixture, fixture_module, link.SUBJECT)[0] == target,
+                         "SERIAL_ADDRESS_CHANGED_PORT_IDENTITY")
+        fixture.attest()
+        report["cases"].append("serial_address_change_preserved_the_attested_attachment")
 
         report["phase"] = "surviving_private_datapath"
         # Known fixture child only. Preserve the real kernel datapath across
         # restart, and prove that it still exists while no daemon is running.
         fixture.vswitchd.kill()
         fixture.vswitchd.wait(timeout=5)
-        qual.require(read_kernel_record(fixture) == kernel_record_before, "KERNEL_VPORT_DID_NOT_SURVIVE_RESTART")
+        scope.assert_current(proof, handles, held, read())
+        # The kernel tuple and descriptor can outlive the creating daemon.
+        # Retire the old fixture capability as soon as its issuer exits.
+        scope.active = None
+        kernel.require_rejected(lambda: scope.assert_current(proof, handles, held, read()),
+                                "STALE_OVS_VPORT_LIFETIME")
         (fixture.root / "vsd.ctl").unlink(missing_ok=True)
         offset = log.stat().st_size
 
@@ -106,7 +150,7 @@ def run_probe(args, fixture_module, report):
         fixture.attest()
         qual.require(initial["daemon_instance_id"] != updated["daemon_instance_id"],
                      "RESTART_DID_NOT_CHANGE_DAEMON_IDENTITY")
-        qual.require(read_kernel_record(fixture) == kernel_record_before
+        qual.require(read() == kernel_record_before
                      and qual.tuple_for(fixture, fixture_module, link.SUBJECT)[0] == target,
                      "KERNEL_OR_OVS_PORT_IDENTITY_CHANGED")
         report["restart_codes"] = attach_codes(log, offset)
@@ -115,17 +159,22 @@ def run_probe(args, fixture_module, report):
         report["phase"] = "fixture-cleanup"
 
 
+def run_probe(args, fixture_module, report):
+    with fixture_module.Fixture(args.build, args.source, decoder=str(args.decoder)) as fixture:
+        fixture.vsctl("set", "Bridge", qual.BRIDGE, "stp_enable=false", "rstp_enable=true")
+        fixture.network("link", "add", "name", link.SUBJECT, "type", "veth", "peer", "name", link.PEER)
+        fixture.network("link", "set", "dev", link.SUBJECT, "up")
+        fixture.network("link", "set", "dev", link.PEER, "up")
+        watch_daemon_attachment(fixture, fixture_module, report, fixture.root / "ovs-vswitchd.log")
+
+
 def isolated_linux():
     return (__debug__ and sys.platform == "linux" and os.geteuid() == 0
-            and platform.machine() in {"x86_64", "aarch64"}
+            and platform.machine() in {"x86_64", "aarch64"} and hasattr(os, "setns")
             and os.stat("/proc/self/ns/net").st_ino != os.stat("/proc/1/ns/net").st_ino)
 
 
 def main():
-    if sys.argv[1:] == ["--private-kernel-record"]:
-        qual.require(isolated_linux(), "PRIVATE_KERNEL_READ_REQUIRES_NETWORK_NAMESPACE")
-        kernel_record()
-        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disposable-vm", required=True, action="store_true")
     for name in ("repo", "source", "build", "manifest", "decoder", "report"):
@@ -153,7 +202,7 @@ def main():
         report.update(result="owned_new_and_adoption_differentiated_in_fixture", phase="completed")
     except Exception as error:
         report["failure"] = {"type": type(error).__name__}
-        if isinstance(error, qual.QualificationError) and re.fullmatch(r"[A-Z_]{1,80}", str(error)):
+        if isinstance(error, (qual.QualificationError, link.ProbeError)) and re.fullmatch(r"[A-Z_]{1,80}", str(error)):
             report["failure"]["assertion"] = str(error)
     with args.report.open("x", encoding="utf-8") as output:
         json.dump(report, output, indent=2)

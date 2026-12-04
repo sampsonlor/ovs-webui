@@ -7,6 +7,7 @@ import ovs_vport_lifetime_probe as probe
 
 VPORT = probe.Vport(5, probe.PORT_NUMBER, b"owl-a\0", 2)
 FAMILY = 36
+DATAPATH_FAMILY = 35
 
 
 def envelope(command, *, seq=1, portid=50, ifindex=True, extra=b""):
@@ -14,6 +15,12 @@ def envelope(command, *, seq=1, portid=50, ifindex=True, extra=b""):
             + probe.number(1, VPORT.port) + probe.number(2, 1) + probe.attr(3, VPORT.name)
             + (probe.number(8, VPORT.ifindex) if ifindex else b"") + extra)
     return probe.Message(FAMILY, seq, portid, body)
+
+
+def datapath_delete(*, seq=1, name=probe.DP_NAME):
+    body = (probe.GENL_HEADER.pack(probe.OVS_DEL, 2, 0) + probe.SIGNED.pack(VPORT.datapath)
+            + probe.attr(1, name + b"\0"))
+    return probe.Message(DATAPATH_FAMILY, seq, 50, body)
 
 
 class VportLifetimeProbe(unittest.TestCase):
@@ -71,6 +78,33 @@ class VportLifetimeProbe(unittest.TestCase):
             with self.assertRaisesRegex(probe.link.ProbeError, "VPORT_NOTIFICATION_ORIGIN_MISMATCH"):
                 self.scope.next_event(probe.OVS_NEW, VPORT, (50, 1))
         self.assertIsNone(self.scope.active)
+
+    def test_out_of_order_events_cannot_establish_a_daemon_attachment(self):
+        self.scope.active = None
+        get = Mock(return_value=VPORT)
+        with patch.object(probe, "receive", return_value=[envelope(probe.OVS_DEL), envelope(probe.OVS_NEW, seq=2)]):
+            with self.assertRaisesRegex(probe.link.ProbeError, "UNEXPECTED_GENERIC_NETLINK_COMMAND"):
+                self.scope.confirm_new(self.handles, self.device, VPORT, get)
+        get.assert_not_called()
+        self.assertTrue(self.scope.broken)
+        self.assertIsNone(self.scope.active)
+
+    def test_datapath_delete_retires_proof_without_a_vport_event(self):
+        deleted = datapath_delete()
+        with patch.object(probe, "receive", return_value=[deleted]):
+            self.scope.datapath_destroyed(DATAPATH_FAMILY, probe.DP_NAME, (50, 1))
+        with self.assertRaisesRegex(probe.link.ProbeError, "VPORT_NOTIFICATION_STREAM_UNPROVEN"):
+            self.scope.assert_current(self.proof, self.handles, self.device, VPORT)
+        self.assertIsNone(self.scope.active)
+
+    def test_unproven_datapath_delete_also_retires_the_proof(self):
+        for events in ([datapath_delete(seq=2)], [datapath_delete(name=b"foreign")], []):
+            self.scope.active, self.scope.broken = self.proof, False
+            with patch.object(probe, "receive", return_value=events):
+                with self.assertRaises(probe.link.ProbeError):
+                    self.scope.datapath_destroyed(DATAPATH_FAMILY, probe.DP_NAME, (50, 1))
+            self.assertIsNone(self.scope.active)
+            self.assertTrue(self.scope.broken)
 
     def test_successful_transaction_requires_kernel_echo_and_ack(self):
         endpoint = Mock()
