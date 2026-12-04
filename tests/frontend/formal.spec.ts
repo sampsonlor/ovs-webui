@@ -1624,12 +1624,15 @@ test('native topology stages immutable creation, compares native images and reco
   const validationJob = page.getByRole('link', { name: 'Validation Job', exact: true });
   const expectedJob = await validationJob.getAttribute('href');
   const canonical = '/changes/workspace/diff';
+  const validationPath = '/validations/' + validation.id;
+  // Read the immutable result separately. Chromium can render the response
+  // while Playwright's retrieval of the browser response body is still pending.
+  const reviewedValidation: Validation = await get(context, validationPath);
+  expect(reviewedValidation.id).toBe(validation.id);
   const current = page.waitForResponse((reply) => reply.request().method() === 'GET' &&
-    new URL(reply.url()).pathname === '/api/v1/validations/' + validation.id);
+    reply.url() === fixture.origin + '/api/v1' + validationPath);
   expect((await page.goto(fixture.origin + canonical))?.status()).toBe(200);
-  const validationResponse = await current;
-  expect(validationResponse.status()).toBe(200);
-  const reviewedValidation: Validation = await validationResponse.json();
+  expect((await current).status()).toBe(200);
   await expect(page.getByRole('heading', { name: 'Diff & Validation', exact: true })).toBeVisible();
   await expectObservationTime(page.getByRole('main').locator('time'), 'en-US', reviewedValidation.expires_at);
   await expect(bridgeCells.first()).toContainText(untouchedPort.name);
