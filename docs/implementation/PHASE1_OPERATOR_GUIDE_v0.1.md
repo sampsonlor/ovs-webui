@@ -144,6 +144,13 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
   read the active Local-only chain, Local administrator record status and
   explicit Local sign-in path. Verify emergency access by signing in through
   a separate browser profile or private window, then open AAA in that window.
+  In the emergency profile, **Verify Local emergency sign-in** should show
+  the time for that session. An unavailable TACACS+ attempt leaves the
+  emergency profile signed out. Select Local explicitly to recover access.
+  If the Local administrator is reported missing or the sign-in proof stays
+  unverified, keep the original administrator session open and use the
+  independent console to check the account and recovery path before any
+  authentication change.
   Before reviewing a future TACACS+ provider, use the Manager's offline trust
   preflight to verify the approved server chain, exact peer name and signed
   revocation lists. [Offline TACACS+ trust preflight](../../tests/tacacs_qualification/README.md)

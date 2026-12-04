@@ -64,16 +64,20 @@ func (r *Repository) auditLocalSignIn(ctx context.Context, tx *sql.Tx, c authn.C
 }
 
 func localAdminSignInAt(ctx context.Context, tx *sql.Tx, c authn.Claims, observedAt time.Time) (apidto.DateTime, error) {
-	var document []byte
+	var document, verifier []byte
 	err := tx.QueryRowContext(ctx, `
-		SELECT document FROM evidence_records
-		WHERE collection='audit' AND source='Manager' AND dedup_key=? AND operation='authenticate'
-	`, localSignInEvidenceKey(c.CredentialID)).Scan(&document)
+		SELECT e.document, p.password_verifier
+		FROM evidence_records e JOIN principals p ON p.id=? AND p.disabled=0
+		WHERE e.collection='audit' AND e.source='Manager' AND e.dedup_key=? AND e.operation='authenticate'
+	`, c.PrincipalID, localSignInEvidenceKey(c.CredentialID)).Scan(&document, &verifier)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", err
+	}
+	if _, _, valid := parsePasswordVerifier(verifier); !valid {
+		return "", nil
 	}
 	var record evidence.Record
 	if json.Unmarshal(document, &record) != nil || record.Collection != "audit" || record.Origin != "Manager" ||
