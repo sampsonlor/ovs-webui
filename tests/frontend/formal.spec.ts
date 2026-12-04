@@ -4617,10 +4617,10 @@ async function traceInterfaceEvidence(
     await evidenceTable.focus();
     await expect(evidenceTable).toBeFocused();
     const eventPath = `/operations/events/${event.id}?object_id=${identity}`;
-    const eventLink = evidenceTable.locator(`a[href="${eventPath}"]`);
+    const eventLink = page.locator(`a[href="${eventPath}"]`);
     const eventRow = evidenceTable.getByRole('row').filter({ has: eventLink });
     await expectObservationTime(eventRow.locator('time'), 'zh-CN', event.occurred_at);
-    await eventLink.focus();
+    await eventRow.locator(eventLink).focus();
     await page.keyboard.press('Enter');
     await expect(page).toHaveURL(fixture.origin + eventPath);
     await expect(page.getByRole('heading', { name: '事件记录', exact: true })).toBeVisible();
