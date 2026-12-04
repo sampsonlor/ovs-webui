@@ -91,25 +91,21 @@ func openFlowInstalledBinding(ctx context.Context, database Options, service *in
 		!nativeWitnessBuildSchema(ctx, database, before.Evidence, w.buildSchema) {
 		return empty, errOpenFlowIdentity
 	}
+	authority := before.Authority()
 	after, err := service.OpenFlowSource(ctx, id)
-	if err != nil || openFlowInventoryAuthority(before) != openFlowInventoryAuthority(after) {
+	if err != nil || authority != after.Authority() {
 		return empty, errOpenFlowIdentity
 	}
 	binding := OpenFlowBinding{
 		BridgeID: id, NativeBridgeUUID: before.Bridge.UUID, InstanceGeneration: before.Generation,
 		DatapathID: before.DatapathID, Socket: path, SocketDevice: device, SocketInode: inode,
 		PeerUID: o.PeerUID, Daemon: daemon,
-		installedProof: inventory.Digest([]any{openFlowInventoryAuthority(after), w.Witness.Daemon, w.Witness.Bridge,
+		inventoryAuthority: authority,
+		installedProof: inventory.Digest([]any{authority, w.Witness.Daemon, w.Witness.Bridge,
 			w.Witness.Database.Authority, w.Witness.Configuration.Epoch, w.buildIdentity, w.buildSchema}),
 	}
 	if !openFlowSocketRecorded(binding) || ctx.Err() != nil {
 		return empty, errOpenFlowIdentity
 	}
 	return binding, nil
-}
-
-func openFlowInventoryAuthority(v inventory.OpenFlowBridgeSource) string {
-	e := v.Evidence
-	return inventory.Digest([]any{v.Bridge, v.Generation, v.Name, v.DatapathID, e.Endpoint, e.Database,
-		e.Root, e.Schema, e.Peer, e.Boot, e.File.Device, e.File.Inode})
 }

@@ -26,6 +26,7 @@ type OpenFlowBinding struct {
 	DatapathID, SocketDevice, SocketInode          uint64
 	Socket, Daemon                                 string
 	PeerUID                                        uint32
+	inventoryAuthority                             string
 	installedProof                                 string
 }
 
@@ -81,6 +82,7 @@ type OpenFlowRow struct {
 }
 
 type OpenFlowSnapshot struct {
+	InventoryAuthority   string                `json:"-"`
 	SourceFingerprint    string                `json:"-"`
 	BridgeID             string                `json:"bridge_id"`
 	InstanceGeneration   string                `json:"instance_generation"`
@@ -98,6 +100,12 @@ type OpenFlowSnapshot struct {
 	GroupMeterStatistics string                `json:"group_meter_statistics,omitempty"`
 	Rows                 []OpenFlowRow         `json:"rows"`
 	Truncated            bool                  `json:"truncated"`
+}
+
+// MatchesInventory checks the captured source against the Manager's final current inventory.
+func (s OpenFlowSnapshot) MatchesInventory(current inventory.OpenFlowBridgeSource) bool {
+	return s.BridgeID == current.Bridge.ManagementID && s.InstanceGeneration == current.Generation &&
+		s.InventoryAuthority != "" && s.InventoryAuthority == current.Authority()
 }
 
 type OpenFlowObserver struct {
@@ -168,8 +176,9 @@ func (o *OpenFlowObserver) ObserveFlows(ctx context.Context, query OpenFlowQuery
 		return OpenFlowSnapshot{}, openFlowFailure(bounded, bounded.Err())
 	}
 	result := OpenFlowSnapshot{
-		SourceFingerprint: openFlowSourceFingerprint(before),
-		BridgeID:          before.BridgeID, InstanceGeneration: before.InstanceGeneration,
+		InventoryAuthority: before.inventoryAuthority,
+		SourceFingerprint:  openFlowSourceFingerprint(before),
+		BridgeID:           before.BridgeID, InstanceGeneration: before.InstanceGeneration,
 		Query: OpenFlowCapturedQuery{Limit: frozen.limit}, ObservedAt: observed,
 		Source: "openflow-1.3-unix", Ownership: "unknown", FieldCoverage: "metadata-only",
 		Groups: "unavailable", Meters: "unavailable", Rows: rows, Truncated: limited,
