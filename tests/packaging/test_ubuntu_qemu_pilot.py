@@ -8,6 +8,18 @@ import ubuntu_qemu_pilot as pilot
 
 
 class UbuntuPilotInputTests(unittest.TestCase):
+    def test_archive_sources_use_only_the_reviewed_dependency_suites(self):
+        for arch, firmware_only, suites in (("amd64", False, "noble noble-updates"),
+                                            ("arm64", False, "noble noble-updates"),
+                                            ("arm64", True, "noble-updates")):
+            with self.subTest(arch=arch, firmware_only=firmware_only):
+                source = pilot.ubuntu_sources(arch, firmware_only=firmware_only)
+                fields = dict(line.split(": ", 1) for line in source.splitlines())
+                self.assertEqual(fields["Suites"], suites)
+                self.assertEqual(fields["URIs"], f"{pilot.ARCHIVE}/")
+                self.assertEqual(fields["Signed-By"], "/usr/share/keyrings/ubuntu-archive-keyring.gpg")
+                self.assertEqual(fields["Architectures"], arch)
+
     def test_cloud_signature_and_dated_image_digest_are_both_required(self):
         sums = "".join(f"{checksum} *{pilot.image_name(arch)}\n" for arch, checksum in pilot.IMAGE_SHA256.items())
         statuses = {arch: f"[GNUPG:] VALIDSIG {pilot.CLOUD_KEY} {day} 1792269190 0 4 0 1 10 00 {pilot.CLOUD_KEY}\n"

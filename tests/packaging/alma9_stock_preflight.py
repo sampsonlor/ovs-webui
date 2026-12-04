@@ -180,7 +180,8 @@ def prepare_firmware(work, arch):
     if arch != "arm64":
         return None
     name = firmware.FIRMWARE_PACKAGE
-    catalogs = firmware.download_archive_packages(work, arch, "ubuntu", firmware.ubuntu_sources(arch),
+    catalogs = firmware.download_archive_packages(work, arch, "ubuntu",
+                                                   firmware.ubuntu_sources(arch, firmware_only=True),
                                                    {name: firmware.FIRMWARE_VERSION})
     _, evidence = firmware.stage_firmware(work, catalogs[name])
     for kind, record in (("code", evidence["code"]), ("vars", evidence["vars"])):
