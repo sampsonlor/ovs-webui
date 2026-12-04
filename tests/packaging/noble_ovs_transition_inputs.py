@@ -48,6 +48,9 @@ STOCK_PYTHON_PINS = {
 MAX_RELEASE = 512 << 10
 MAX_INDEX = 12 << 20
 MAX_OPEN_INDEX = 32 << 20
+INDEX_FALLBACK_TIMEOUT = 60
+# curl connection, partial, HTTP, timeout, empty reply and stream errors.
+CURL_TRANSFER_ERRORS = frozenset((7, 18, 22, 28, 52, 55, 56, 92))
 
 
 def require_native_host(arch):
@@ -164,34 +167,67 @@ def inspect_payload(archive, package, arch):
     return files
 
 
+class SnapshotTransportError(RuntimeError):
+    """The fixed Ubuntu Snapshot object could not be transferred."""
+
+
+def snapshot_fetch(resource, destination, maximum, coordinate, *, timeout=510):
+    try:
+        fetch(f"{ARCHIVE}/{resource}", destination, maximum, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        raise SnapshotTransportError(f"{coordinate}: {resource} download timed out") from error
+    except RuntimeError as error:
+        if not isinstance(error.__cause__, subprocess.CalledProcessError):
+            raise
+        code = error.__cause__.returncode
+        message = f"{coordinate}: {resource} transfer failed (curl {code})"
+        if code not in CURL_TRANSFER_ERRORS:
+            raise RuntimeError(message) from error
+        raise SnapshotTransportError(message) from error
+
+
+def acquire_signed_index(directory, release, pocket, arch, coordinate):
+    index = release_index(release, pocket, arch)
+    package_path = f"main/binary-{arch}/Packages"
+    compressed, uncompressed = index[package_path + ".xz"], index[package_path]
+    packed = directory / "Packages.xz"
+    source = f"dists/{pocket}"
+    try:
+        snapshot_fetch(f"{source}/{package_path}.xz", packed, compressed["size"], coordinate)
+    except SnapshotTransportError as error:
+        if re.findall(r"(?m)^Acquire-By-Hash: ([^\r\n]+)$", release) != ["yes"]:
+            raise
+        packed.unlink(missing_ok=True)
+        alternative = f"{source}/main/binary-{arch}/by-hash/SHA256/{compressed['sha256']}"
+        print(f"Noble snapshot {error}. Trying the signed by-hash index.", file=sys.stderr, flush=True)
+        snapshot_fetch(alternative, packed, compressed["size"], coordinate, timeout=INDEX_FALLBACK_TIMEOUT)
+    require(packed.stat().st_size == compressed["size"] and digest(packed) == compressed["sha256"],
+            "signed compressed Packages differs")
+    with lzma.open(packed, "rb") as stream:
+        raw = stream.read(uncompressed["size"] + 1)
+    require(len(raw) == uncompressed["size"] and hashlib.sha256(raw).hexdigest() == uncompressed["sha256"],
+            "signed clear Packages differs")
+    return index, raw
+
+
 def acquire_slot(directory, pocket, version, arch, *, stock_apt=False):
-    source = f"{ARCHIVE}/dists/{pocket}"
+    coordinate = f"{arch}/{directory.name}/{pocket}"
     signed, body = directory / "InRelease", directory / "Release"
-    fetch(f"{source}/InRelease", signed, MAX_RELEASE)
+    snapshot_fetch(f"dists/{pocket}/InRelease", signed, MAX_RELEASE, coordinate)
     signed_digest = digest(signed)
     require(signed_digest == INRELEASE_SHA256[pocket], "reviewed exact InRelease bytes differ")
     status = command(["/usr/bin/gpgv", "--homedir", str(directory), "--status-fd", "1", "--keyring", str(KEYRING), "--output",
                       str(body), str(signed)], directory, timeout=20)
     signers = [line.split()[2] for line in status.splitlines() if line.startswith("[GNUPG:] VALIDSIG ")]
     require(signers == [SIGNER] and 0 < body.stat().st_size <= MAX_RELEASE, "reviewed Ubuntu archive signer differs")
-    index = release_index(body.read_text(encoding="utf-8"), pocket, arch)
-    package_path = f"main/binary-{arch}/Packages"
-    compressed = index[package_path + ".xz"]
-    packed = directory / "Packages.xz"
-    fetch(f"{source}/{package_path}.xz", packed, compressed["size"])
-    require(packed.stat().st_size == compressed["size"] and digest(packed) == compressed["sha256"], "signed compressed Packages differs")
-    uncompressed = index[package_path]
-    with lzma.open(packed, "rb") as stream:
-        raw = stream.read(uncompressed["size"] + 1)
-    require(len(raw) == uncompressed["size"] and hashlib.sha256(raw).hexdigest() == uncompressed["sha256"],
-            "signed clear Packages differs")
+    index, raw = acquire_signed_index(directory, body.read_text(encoding="utf-8"), pocket, arch, coordinate)
     packages = selected_packages(raw.decode("utf-8"), version, arch, stock_apt=stock_apt)
     if stock_apt:
         verify_stock_python_pin(arch, packages["python3-openvswitch"])
     stock = {}
     for name, package in packages.items():
         path = directory / (name + ".deb")
-        fetch(f"{ARCHIVE}/{package['archive_filename']}", path, min(MAX_DEB, package["size"]))
+        snapshot_fetch(package["archive_filename"], path, min(MAX_DEB, package["size"]), coordinate)
         require(path.stat().st_size == package["size"] and digest(path) == package["sha256"], "downloaded OVS DEB differs from signed index")
         if stock_apt:
             control = command(["/usr/bin/dpkg-deb", "--field", str(path)], directory, timeout=10)

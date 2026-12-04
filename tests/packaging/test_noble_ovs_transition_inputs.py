@@ -1,8 +1,14 @@
-from io import BytesIO
+from contextlib import redirect_stderr
+from io import BytesIO, StringIO
 import hashlib
 import json
+import lzma
+from pathlib import Path
+import subprocess
 import tarfile
+import tempfile
 import unittest
+from unittest.mock import patch
 
 import noble_ovs_transition_inputs as inputs
 from ubuntu_ovs_debs import BINARIES, SCHEMA
@@ -120,6 +126,100 @@ class NobleOVSTransitionInputTests(unittest.TestCase):
             inputs.inspect_payload(bundle, package, "arm64")
         self.assertEqual(result["bin/ovs-vswitchd"]["sha256"], hashlib.sha256(elf).hexdigest())
         self.assertEqual(result["vswitch.ovsschema"], {"sha256": hashlib.sha256(schema).hexdigest(), "size": len(schema), "version": "8.5.0"})
+
+
+class SnapshotIndexTransportTests(unittest.TestCase):
+    def index(self, pocket, arch, *, by_hash="Acquire-By-Hash: yes\n"):
+        plain = b"the complete signed Packages index\n"
+        packed = lzma.compress(plain)
+        digest = hashlib.sha256(packed).hexdigest()
+        document = release(pocket, arch).replace(
+            f"{'a' * 64} 256", f"{hashlib.sha256(plain).hexdigest()} {len(plain)}"
+        ).replace(f"{'b' * 64} 128", f"{digest} {len(packed)}")
+        return by_hash + document, plain, packed, digest
+
+    @staticmethod
+    def curl_failed(code=22):
+        try:
+            raise subprocess.CalledProcessError(code, ["curl"])
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(f"curl exited with status {code}") from error
+
+    def test_uses_same_snapshot_by_hash_only_on_transfer_failure(self):
+        for arch, roles in inputs.SLOTS.items():
+            for role, (pocket, _) in roles.items():
+                with self.subTest(arch=arch, role=role), tempfile.TemporaryDirectory() as work:
+                    document, plain, packed, pin = self.index(pocket, arch)
+                    coordinate = f"{arch}/{role}/{pocket}"
+                    url_root = f"{inputs.ARCHIVE}/dists/{pocket}/main/binary-{arch}"
+                    attempted = []
+
+                    def transfer(url, path, maximum, *, timeout):
+                        self.assertEqual(maximum, len(packed))
+                        attempted.append((url, timeout))
+                        self.assertFalse(path.exists())
+                        if url.endswith("Packages.xz"):
+                            path.write_bytes(b"incomplete")
+                            self.curl_failed()
+                        path.write_bytes(packed)
+
+                    with patch.object(inputs, "fetch", side_effect=transfer), redirect_stderr(StringIO()) as stderr:
+                        _, recovered = inputs.acquire_signed_index(Path(work), document, pocket, arch, coordinate)
+                    self.assertEqual(recovered, plain)
+                    self.assertEqual(attempted, [(f"{url_root}/Packages.xz", 510),
+                                                 (f"{url_root}/by-hash/SHA256/{pin}", 60)])
+                    self.assertIn(f"{coordinate}: dists/{pocket}/main/binary-{arch}/Packages.xz", stderr.getvalue())
+
+    def test_wrong_bytes_are_never_retried_and_absent_advertisement_disables_fallback(self):
+        document, _, packed, _ = self.index(POCKET, ARCH)
+        coordinate = f"{ARCH}/prior/{POCKET}"
+        with tempfile.TemporaryDirectory() as work:
+            def corrupt(url, path, maximum, *, timeout):
+                path.write_bytes(bytes(len(packed)))
+
+            with patch.object(inputs, "fetch", side_effect=corrupt) as transfer:
+                with self.assertRaisesRegex(RuntimeError, "signed compressed Packages differs"):
+                    inputs.acquire_signed_index(Path(work), document, POCKET, ARCH, coordinate)
+                transfer.assert_called_once()
+
+        for advertisement in ("", "Acquire-By-Hash: no\n", "Acquire-By-Hash: yes\nAcquire-By-Hash: yes\n"):
+            with self.subTest(advertisement=advertisement), tempfile.TemporaryDirectory() as work:
+                document, _, _, _ = self.index(POCKET, ARCH, by_hash=advertisement)
+                with patch.object(inputs, "fetch", side_effect=lambda *_args, **_kw: self.curl_failed()) as transfer:
+                    with self.assertRaisesRegex(inputs.SnapshotTransportError, f"{coordinate}: .*transfer failed"):
+                        inputs.acquire_signed_index(Path(work), document, POCKET, ARCH, coordinate)
+                    transfer.assert_called_once()
+
+    def test_tls_and_size_limit_failures_are_not_transport_fallbacks(self):
+        document, _, _, _ = self.index(POCKET, ARCH)
+        for code in (60, 63):
+            with self.subTest(curl=code), tempfile.TemporaryDirectory() as work:
+                with patch.object(inputs, "fetch", side_effect=lambda *_args, **_kw: self.curl_failed(code)) as fetch:
+                    with self.assertRaisesRegex(RuntimeError, rf"transfer failed \(curl {code}\)") as rejected:
+                        inputs.acquire_signed_index(Path(work), document, POCKET, ARCH, f"{ARCH}/prior/{POCKET}")
+                    self.assertNotIsInstance(rejected.exception, inputs.SnapshotTransportError)
+                    fetch.assert_called_once()
+
+    def test_hash_url_still_requires_exact_signed_compressed_bytes(self):
+        document, _, packed, _ = self.index(POCKET, ARCH)
+
+        def transfer(url, path, maximum, *, timeout):
+            if url.endswith("Packages.xz"):
+                raise subprocess.TimeoutExpired(["curl"], timeout=timeout)
+            path.write_bytes(bytes(len(packed)))
+
+        with tempfile.TemporaryDirectory() as work, patch.object(inputs, "fetch", side_effect=transfer) as fetch, redirect_stderr(StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "signed compressed Packages differs"):
+                inputs.acquire_signed_index(Path(work), document, POCKET, ARCH, f"{ARCH}/prior/{POCKET}")
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_release_download_names_exact_object_and_does_not_choose_another_source(self):
+        coordinate = f"{ARCH}/prior/{POCKET}"
+        resource = f"dists/{POCKET}/InRelease"
+        with patch.object(inputs, "fetch", side_effect=lambda *_args, **_kw: self.curl_failed()) as fetch:
+            with self.assertRaisesRegex(inputs.SnapshotTransportError, f"{coordinate}: {resource}"):
+                inputs.snapshot_fetch(resource, Path("InRelease"), inputs.MAX_RELEASE, coordinate)
+            fetch.assert_called_once_with(f"{inputs.ARCHIVE}/{resource}", Path("InRelease"), inputs.MAX_RELEASE, timeout=510)
 
 
 if __name__ == "__main__":

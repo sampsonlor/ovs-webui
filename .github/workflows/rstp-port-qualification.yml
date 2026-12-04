@@ -16,6 +16,9 @@ on:
       - 'tests/ovs_witness/rstp_port_recovery_native.py'
       - 'tests/ovs_witness/test_rstp_port_recovery.py'
       - 'tests/ovs_witness/RSTP_PORT_RECOVERY_PROBE.md'
+      - 'tests/ovs_witness/afpacket_link_lifetime_probe.py'
+      - 'tests/ovs_witness/test_afpacket_link_lifetime_probe.py'
+      - 'tests/ovs_witness/AFPACKET_LINK_LIFETIME_PROBE.md'
       - 'tests/ovs_witness/test_qualify_stp_port_runtime.py'
   workflow_dispatch:
     inputs:
@@ -63,6 +66,7 @@ jobs:
           go-version-file: go.mod
           cache: false
       - name: Install native build prerequisites
+        id: native_prerequisites
         run: |
           mkdir -p test-results/rstp-port-qualification
           printf '%s\n' '{"stage":"native-prerequisites","result":"started"}' > test-results/rstp-port-qualification/status.json
@@ -72,6 +76,15 @@ jobs:
             build-essential autoconf automake libtool pkg-config libssl-dev python3-six iproute2 util-linux kmod
       - name: Build and qualify native baseline and patched OVS
         run: bash tests/ovs_witness/rstp_port_build.sh
+      - name: Verify kernel device lifetime in private namespaces
+        if: ${{ !cancelled() && steps.native_prerequisites.outcome == 'success' }}
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          test "$(git rev-parse HEAD)" = "$FIXTURE_REVISION"
+          (cd tests/ovs_witness && python3 -B -m unittest -v test_afpacket_link_lifetime_probe)
+          sudo -- /usr/bin/python3 -I -B tests/ovs_witness/afpacket_link_lifetime_probe.py \
+            --disposable-vm --report test-results/rstp-port-qualification/kernel-link-lifetime.json
       - name: Record setup failure before native qualification
         if: failure()
         run: |

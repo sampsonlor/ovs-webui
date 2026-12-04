@@ -6,6 +6,7 @@ import type {
   LinkLACPDiagnosticCommand,
   LinkLACPDiagnosticResult,
 } from '../../clients/typescript/public-v1.generated';
+import { postExample } from './operator-guide-examples';
 
 const fixturePath = process.env.OVS_FRONTEND_FIXTURE;
 if (!fixturePath)
@@ -20,6 +21,7 @@ test('Link and LACP observes an exact native Port through one durable Job', asyn
   page,
 }) => {
   const diagnostic = '/api/v1/diagnostics/link-lacp';
+  const example = postExample<LinkLACPDiagnosticCommand>(diagnostic);
   const target = fixture.isolation;
   const account = 'browser-interfaces';
   expect(
@@ -51,10 +53,10 @@ test('Link and LACP observes an exact native Port through one durable Job', asyn
   await expect(page.getByLabel('Maximum ports', { exact: true })).toHaveValue(
     '10',
   );
-  await page.getByLabel('Maximum ports', { exact: true }).selectOption('1');
+  await page.getByLabel('Maximum ports', { exact: true }).selectOption(String(example.port_limit));
   await page
     .getByLabel('Observation budget', { exact: true })
-    .selectOption({ label: '10 seconds' });
+    .selectOption(String(example.sample_seconds));
 
   const posts: LinkLACPDiagnosticCommand[] = [];
   page.on('request', (request) => {
@@ -77,10 +79,9 @@ test('Link and LACP observes an exact native Port through one durable Job', asyn
   });
   expect(posts).toEqual([
     {
+      ...example,
       request_id: accepted.request_id,
-      target_ref: accepted.resource_ref,
-      sample_seconds: 10,
-      port_limit: 1,
+      target_ref: { ...example.target_ref, id: target.management_id },
     },
   ]);
   expect(await acceptedReply.request().headerValue('Idempotency-Key')).toBe(

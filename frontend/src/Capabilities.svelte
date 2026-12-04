@@ -5,7 +5,7 @@
   import Status from './Status.svelte';
   import { controller, type Model } from './model';
   import { has } from './policy';
-  import { label, type Locale } from './preferences';
+  import { formatTime, label, type Locale } from './preferences';
   import {
     capabilitiesRoute,
     capabilityName,
@@ -90,6 +90,7 @@
   </section>
 
   {#if expert}
+    {@const observedAt = formatTime(locale, item.source.observed_at)}
     <section class="panel" aria-labelledby="capability-evidence">
       <h2 id="capability-evidence">{t('Capability evidence', '能力证据')}</h2>
       <dl>
@@ -100,8 +101,8 @@
         <dt>{t('Confidence', '置信度')}</dt><dd>{item.source.confidence}</dd>
         <dt>{t('Observed', '观测时间')}</dt>
         <dd>
-          {#if item.source.observed_at}
-            <time datetime={item.source.observed_at}>{item.source.observed_at}</time>
+          {#if observedAt && item.source.observed_at}
+            <time datetime={item.source.observed_at}>{observedAt}</time>
           {:else}{t('Not sampled', '尚未采样')}{/if}
         </dd>
         {#if capability.reason}

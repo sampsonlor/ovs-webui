@@ -140,3 +140,11 @@ Each setup simulation uses the three signed native OVS candidate DEBs and four r
 A private guest mount exposes just the stock receipt and seven verified data files read-only. APT runs with an unprivileged UID in a private network namespace, with a temporary cache, empty sources and preferences, and a copy of the live dpkg status. Admission requires a settled native inventory with all seven package names absent. The plan must contain exactly one local archive install and configuration for each reviewed version. The raw live dpkg bytes, file identity, boot ID and mounted file identities are checked again after the simulation.
 
 The workflow publishes `candidate-apt-setup.json` with the exact plan, archive hashes, boot, input-medium and dpkg status digests. The existing two-boot artifact records the later daemon rehearsal. The candidate setup witness covers the APT resolver simulation only.
+
+### Ubuntu Snapshot transport
+
+A failed Snapshot transfer identifies the architecture, role, pocket, and resource. When the already
+authenticated InRelease advertises Acquire-By-Hash, a failed Packages.xz transfer gets one attempt at the
+same timestamp, pocket and architecture under the by-hash/SHA256 path derived from the signed index hash.
+That attempt has a 60-second process deadline. The same signed compressed and clear index checks apply.
+InRelease and DEB downloads retain their reviewed coordinates, and a digest or signature failure stops the acquisition.

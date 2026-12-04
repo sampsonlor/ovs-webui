@@ -92,11 +92,11 @@ def image_name(arch):
     return f"ubuntu-24.04-server-cloudimg-{arch}.img"
 
 
-def fetch(url, destination, maximum):
+def fetch(url, destination, maximum, *, timeout=510):
     command(["curl", "-q", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
              "--proto-redir", "=https", "--connect-timeout", "15",
              "--max-time", "240", "--retry", "2", "--max-filesize", str(maximum), "--output", destination.name, url],
-            destination.parent, timeout=510)
+            destination.parent, timeout=timeout)
     require(0 < destination.stat().st_size <= maximum, "download outside the pilot size limit")
 
 

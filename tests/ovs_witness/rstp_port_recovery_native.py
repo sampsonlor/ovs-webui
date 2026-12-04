@@ -154,6 +154,18 @@ def run_probe(args, module, report):
         report["phase"] = "fixture-cleanup"
 
 
+def describe_failure(error):
+    failure = {"type": type(error).__name__}
+    if isinstance(error, qual.QualificationError):
+        if str(error) in (PROBE_CHECKS | qual.REPORTABLE_CHECKS):
+            failure["assertion"] = str(error)
+        if error.withheld_reason in qual.PUBLIC_WITHHELD_REASONS:
+            failure["withheld_reason"] = error.withheld_reason
+        if error.binding_diagnostic is not None:
+            failure["binding_diagnostic"] = error.binding_diagnostic
+    return failure
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disposable-vm", action="store_true", required=True)
@@ -187,9 +199,7 @@ def main():
         report["phase"] = "completed"
         report["result"] = "explicit_read_only_recovery_proven"
     except Exception as error:
-        report["failure"] = {"type": type(error).__name__}
-        if isinstance(error, qual.QualificationError) and str(error) in PROBE_CHECKS:
-            report["failure"]["assertion"] = str(error)
+        report["failure"] = describe_failure(error)
     with args.report.open("x", encoding="utf-8") as output:
         json.dump(report, output, indent=2)
         output.write("\n")
