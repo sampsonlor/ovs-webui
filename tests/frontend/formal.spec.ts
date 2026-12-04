@@ -12,6 +12,7 @@ import type {
   TopologyNode,
   Transaction,
   TransactionCommand,
+  User,
   Validation,
   ValidationCommand,
 } from '../../clients/typescript/public-v1.generated';
@@ -4182,6 +4183,9 @@ test('reader depth never grants edit rights; revoked permissions fence an alread
   const peerContext = await browser.newContext({ ignoreHTTPSErrors: true });
   const peer = await peerContext.newPage();
   await login(peer, 'browser-revoke');
+  const { principal_id: peerID } = await get(peerContext, '/session');
+  const target: User = await get(adminContext, '/users/' + peerID);
+  expect(target).toMatchObject({ id: peerID, username: 'browser-revoke', disabled: false });
   let release!: () => void;
   const held = new Promise<void>((r) => {
     release = r;
@@ -4198,10 +4202,6 @@ test('reader depth never grants edit rights; revoked permissions fence an alread
   });
   await peer.getByRole('button', { name: 'Refresh inventory' }).click();
   await fetchedOnce;
-  const users = await get(adminContext, '/users');
-  const target = users.items.find(
-    (u: { username: string }) => u.username === 'browser-revoke',
-  );
   const adminSession = await get(adminContext, '/session');
   const elevated = await adminContext.request.post(
     fixture.origin + '/api/v1/session/reauthentication',
