@@ -56,13 +56,13 @@
       {/if}
       {#if view.linuxObservedAt}
         <dt>{t('Linux device sampled', 'Linux 设备采样时间')}</dt>
-        <dd>{formatTime(locale, view.linuxObservedAt)}</dd>
+        <dd><time datetime={view.linuxObservedAt}>{formatTime(locale, view.linuxObservedAt)}</time></dd>
       {/if}
-      {#if expert && view.generation}
+      {#if expert && view.generation && view.ovsObservedAt}
         <dt>{t('OVS instance generation', 'OVS 实例代际')}</dt>
         <dd class="mono">{view.generation}</dd>
         <dt>{t('OVS observed at', 'OVS 观测时间')}</dt>
-        <dd>{formatTime(locale, view.ovsObservedAt)}</dd>
+        <dd><time datetime={view.ovsObservedAt}>{formatTime(locale, view.ovsObservedAt)}</time></dd>
       {/if}
     </dl>
     <p role="status">{t(reasonText[0], reasonText[1])}</p>
