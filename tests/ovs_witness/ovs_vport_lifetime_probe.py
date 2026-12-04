@@ -309,6 +309,13 @@ def require_rejected(check, reason):
         raise link.ProbeError("FORMER_ATTACHMENT_PROOF_WAS_ACCEPTED")
 
 
+def create_fixture_datapath(owner, datapath_family):
+    new = owner.transaction(datapath_family, 2, OVS_NEW,
+                            SIGNED.pack(0) + attr(1, DP_NAME + b"\0") + number(2, 0) + number(5, 0),
+                            mutate=True)
+    return decode_datapath(new, OVS_NEW, DP_NAME)
+
+
 def run_probe(report):
     report["phase"] = "private-namespace"
     link.isolated_namespace()
@@ -320,10 +327,7 @@ def run_probe(report):
         datapath_family, datapath_group = family(owner, b"ovs_datapath", multicast=True)
         vport_family, group = family(owner, b"ovs_vport", multicast=True)
         report["phase"] = "private-datapath"
-        new = owner.transaction(datapath_family, 2, OVS_NEW,
-                                SIGNED.pack(0) + attr(1, DP_NAME + b"\0") + number(2, 0) + number(5, 0),
-                                mutate=True)
-        datapath = decode_datapath(new, OVS_NEW, DP_NAME)
+        datapath = create_fixture_datapath(owner, datapath_family)
         monitor = open_socket(stack)
         monitor.setsockopt(SOL_NETLINK, ADD_MEMBERSHIP, WORD.pack(group))
         monitor.setsockopt(SOL_NETLINK, ADD_MEMBERSHIP, WORD.pack(datapath_group))

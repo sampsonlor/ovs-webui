@@ -25,6 +25,9 @@ on:
       - 'tests/ovs_witness/owned_vport_attach_probe.py'
       - 'tests/ovs_witness/test_owned_vport_attach_probe.py'
       - 'tests/ovs_witness/OWNED_VPORT_ATTACH_PROBE.md'
+      - 'tests/ovs_witness/sysfs_vport_master_probe.py'
+      - 'tests/ovs_witness/test_sysfs_vport_master_probe.py'
+      - 'tests/ovs_witness/SYSFS_VPORT_MASTER_PROBE.md'
       - 'tests/ovs_witness/test_qualify_stp_port_runtime.py'
   workflow_dispatch:
     inputs:
@@ -101,6 +104,16 @@ jobs:
           sudo -- modprobe openvswitch
           sudo -- /usr/bin/python3 -I -B tests/ovs_witness/ovs_vport_lifetime_probe.py \
             --disposable-vm --report test-results/rstp-port-qualification/kernel-vport-lifetime.json
+      - name: Verify the sampled vport master link in a private sysfs mount
+        if: ${{ !cancelled() && steps.native_prerequisites.outcome == 'success' }}
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          test "$(git rev-parse HEAD)" = "$FIXTURE_REVISION"
+          (cd tests/ovs_witness && python3 -B -m unittest -v test_sysfs_vport_master_probe)
+          sudo -- modprobe openvswitch
+          sudo -- /usr/bin/python3 -I -B tests/ovs_witness/sysfs_vport_master_probe.py \
+            --disposable-vm --report test-results/rstp-port-qualification/sysfs-vport-master.json
       - name: Record setup failure before native qualification
         if: failure()
         run: |
