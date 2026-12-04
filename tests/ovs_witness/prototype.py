@@ -141,35 +141,36 @@ def static_tunnel_write(f, mode, report):
     out = Path('outputs/ovs-witness-ci').resolve()
     env = dict(f.env, PATH=str(f.bin)+os.pathsep+os.environ['PATH'], OVS_STATIC_TUNNEL_NATIVE_TEST='1',
                OVS_EXECUTION_SCHEMA=str(f.source/'vswitchd/vswitch.ovsschema'))
-    writer_ns = 'ow-tn-'+uuid.uuid4().hex[:8]
-    subprocess.run(['ip', 'netns', 'add', writer_ns], check=True, timeout=5)
     prefix = Path('test-results/ovs-witness/static-tunnel-execution-'+mode)
-    # Five sequential Safe Apply scenarios share this process deadline.
-    # The sanitizer build has a separate allowance.
+    ipv4 = ('vxlan_ipv4', 'geneve_ipv4', 'gre_ipv4')
+    ipv6 = ('vxlan_ipv6', 'geneve_ipv6')
+    expected = sorted(ipv4 + ipv6)
+    groups = (ipv4 + ipv6,) if mode == "sanitized" else (ipv4, ipv6)
     suite_timeout = 360 if mode == "sanitized" else 150
-    try:
-        # Reuse the full field-execution package binary, selecting only the new
-        # explicit kernel test. Both daemons come from these attested binaries.
-        result = subprocess.run([str(out/'test2json'), '-t', '-p', 'witness/static-tunnel-execution',
-                                 'ip', 'netns', 'exec', writer_ns, str(out/'multicast-execution.test'),
-                                 '-test.v=test2json', '-test.run=^TestNativeStaticTunnels$', f'-test.timeout={suite_timeout}s'],
-                                env=env, capture_output=True, timeout=suite_timeout + 30)
-    except subprocess.TimeoutExpired as failure:
-        prefix.with_suffix('.json').write_bytes(failure.stdout or b'')
-        prefix.with_suffix('.stderr').write_bytes(failure.stderr or b'')
-        raise
-    finally:
-        for pid in subprocess.check_output(['ip', 'netns', 'pids', writer_ns], timeout=5).split():
+    # Ordinary fixtures can finish their operation checks and still exhaust a
+    # shared process budget during the fifth fixture's bounded cleanup.
+    with prefix.with_suffix('.json').open('wb') as evidence, prefix.with_suffix('.stderr').open('wb') as diagnostic:
+        for cases in groups:
+            writer_ns = 'ow-tn-'+uuid.uuid4().hex[:8]
+            subprocess.run(['ip', 'netns', 'add', writer_ns], check=True, timeout=5)
+            selector = '^TestNativeStaticTunnels$'
+            if mode != "sanitized":
+                selector += '/^(' + '|'.join(cases) + ')$'
             try:
-                os.kill(int(pid), signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        subprocess.run(['ip', 'netns', 'del', writer_ns], check=True, timeout=5)
-    prefix.with_suffix('.json').write_bytes(result.stdout)
-    prefix.with_suffix('.stderr').write_bytes(result.stderr)
-    assert result.returncode == 0, result.stdout.decode()[-20000:]+result.stderr.decode()[-2000:]
-    events = [json.loads(line) for line in result.stdout.splitlines()]
-    expected = ['geneve_ipv4', 'geneve_ipv6', 'gre_ipv4', 'vxlan_ipv4', 'vxlan_ipv6']
+                result = subprocess.run([str(out/'test2json'), '-t', '-p', 'witness/static-tunnel-execution',
+                                         'ip', 'netns', 'exec', writer_ns, str(out/'multicast-execution.test'),
+                                         '-test.v=test2json', '-test.run='+selector, f'-test.timeout={suite_timeout}s'],
+                                        env=env, stdout=evidence, stderr=diagnostic, timeout=suite_timeout + 30)
+            finally:
+                for pid in subprocess.check_output(['ip', 'netns', 'pids', writer_ns], timeout=5).split():
+                    try:
+                        os.kill(int(pid), signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                subprocess.run(['ip', 'netns', 'del', writer_ns], check=True, timeout=5)
+            assert result.returncode == 0, (prefix.with_suffix('.json').read_text()[-20000:]
+                                            + prefix.with_suffix('.stderr').read_text()[-2000:])
+    events = [json.loads(line) for line in prefix.with_suffix('.json').read_bytes().splitlines()]
     passed = sorted(e['Test'].split('/', 1)[1] for e in events
                     if e.get('Action') == 'pass' and e.get('Test', '').startswith('TestNativeStaticTunnels/'))
     assert passed == expected and not any(e.get('Action') in ['fail', 'skip'] for e in events), passed

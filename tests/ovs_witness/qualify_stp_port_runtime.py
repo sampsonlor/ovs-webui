@@ -13,7 +13,7 @@ import sys
 import time
 import uuid
 
-FIXTURE_SHA256 = "a2e9c033686b9cf04ffedc79c15c6be1ec4194d8ed0aa9f0d0d41f2c02b02bd4"
+FIXTURE_SHA256 = "bf090f9fc1ec0a0df1a18e9a76163d1683708fa639a204f979e643464f40a92a"
 COMMAND = "ovs-webui/stp-port-witness-v1"
 SCHEMA = "ovs-webui.stp-port-witness.v1"
 BRIDGE = "br-witness"
