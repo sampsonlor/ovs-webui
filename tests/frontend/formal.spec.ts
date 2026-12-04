@@ -16,6 +16,7 @@ import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { requestID } from '../../frontend/src/api';
 import { AuthDiagnostics } from './auth-diagnostics';
+import { expectObservationTime } from './observation-time';
 
 type Fixture = {
   origin: string;
@@ -4363,12 +4364,11 @@ async function traceInterfaceEvidence(
     id: identity,
   });
   const events = await get(page.context(), `/events?object_id=${identity}`);
-  expect(
-    events.items.some(
-      (r: Record<string, unknown>) =>
-        r.transaction_id === transaction && r.operation === 'job-created',
-    ),
-  ).toBe(true);
+  const event = events.items.find(
+    (r: Record<string, unknown>) =>
+      r.transaction_id === transaction && r.operation === 'job-created',
+  );
+  expect(event).toBeTruthy();
   await page.goto(fixture.origin + `/interfaces/${identity}`);
   await expect(
     page.getByRole('heading', { name: target.name, exact: true }),
@@ -4506,7 +4506,10 @@ async function traceInterfaceEvidence(
       exact: true,
     }),
   ).toHaveAttribute('href', `/changes/transactions/${transaction}`);
-  if (review) await screen(page, 'interface-evidence-record');
+  if (review) {
+    await expectObservationTime(page.getByRole('main').locator('time'), 'en-US', record.occurred_at);
+    await screen(page, 'interface-evidence-record');
+  }
   await page.getByRole('link', { name: /^Open job · / }).click();
   await expect(
     page.getByRole('heading', { name: 'Jobs', exact: true }),
@@ -4529,10 +4532,22 @@ async function traceInterfaceEvidence(
     await expect(evidenceTable.getByRole('columnheader', { name: '结果 / 原因' })).toBeVisible();
     await evidenceTable.focus();
     await expect(evidenceTable).toBeFocused();
+    const eventPath = `/operations/events/${event.id}?object_id=${identity}`;
+    const eventLink = evidenceTable.locator(`a[href="${eventPath}"]`);
+    const eventRow = evidenceTable.getByRole('row').filter({ has: eventLink });
+    await expectObservationTime(eventRow.locator('time'), 'zh-CN', event.occurred_at);
+    await eventLink.focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(fixture.origin + eventPath);
+    await expect(page.getByRole('heading', { name: '事件记录', exact: true })).toBeVisible();
+    await expectObservationTime(page.getByRole('main').locator('time'), 'zh-CN', event.occurred_at);
+    await expect(page.getByRole('link', { name: '返回此对象的事件记录', exact: true }))
+      .toHaveAttribute('href', `/operations/events?object_id=${identity}`);
 
     await page.goto(fixture.origin + `/operations/audit/${record.id}?object_id=${identity}`);
     await expect(page.getByRole('heading', { name: '审计记录', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: record.operation, exact: true })).toBeVisible();
+    await expectObservationTime(page.getByRole('main').locator('time'), 'zh-CN', record.occurred_at);
     await expect(page.getByRole('link', { name: `打开事务 · ${transaction.slice(0, 8)}`, exact: true }))
       .toHaveAttribute('href', `/changes/transactions/${transaction}`);
     await page.getByRole('link', { name: /^打开作业 · / }).click();
@@ -6323,6 +6338,15 @@ test('Interface evidence keeps withheld permissions, empty history and retired i
         exact: true,
       }),
     ).toHaveCount(0);
+    await observer.goto(fixture.origin + '/admin/settings');
+    await observer.locator('#settings-language').selectOption('zh-CN');
+    await observer.setViewportSize({ width: 390, height: 844 });
+    await observer.goto(fixture.origin + `/operations/events?object_id=${item.management_id}`);
+    const eventDenial = observer.getByText('权限不足', { exact: true });
+    await expect(eventDenial).toBeVisible();
+    await observer.getByRole('button', { name: '专家', exact: true }).click();
+    await expect(eventDenial).toBeVisible();
+    await expect(observer.getByRole('region', { name: '共享证据记录' })).toHaveCount(0);
     await page.goto(
       fixture.origin + `/operations/audit?object_id=${item.management_id}`,
     );

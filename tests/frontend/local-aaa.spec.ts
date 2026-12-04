@@ -58,7 +58,7 @@ test('operator guide recovers from unavailable TACACS+ using a separate Local ad
       const reply = await fetch(sessions, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(attempt),
       });
-      const body = await reply.json();
+      const body = await reply.json() as { code?: string };
       const current = await fetch('/api/v1/session', { cache: 'no-store' });
       return { status: reply.status, code: body.code, sessionStatus: current.status };
     }, { sessions, attempt });

@@ -5,7 +5,7 @@
   import Status from './Status.svelte';
   import { refPath, type Load } from './model';
   import { diagnosticsRoute, terminalDiagnosticJob } from './diagnostics';
-  import { label, type Locale } from './preferences';
+  import { formatTime, label, type Locale } from './preferences';
 
   let { state, load, expert, locale }: {
     state?: unknown; load: Load<LinkLACPDiagnosticResult>; expert: boolean; locale: Locale;
@@ -43,11 +43,19 @@
     <p role="status">{t('The Job has not published a final observation yet.', '作业尚未发布最终观测。')}</p>
   {:else if result}
     {@const message = Object.hasOwn(messages, result.state) ? messages[result.state] : null}
+    {@const observed = formatTime(locale, result.observed_at)}
     <div class="actions"><Status value={result.state} /><span>{message ? t(...message) : ''}</span></div>
     {#if result.truncated && result.partial}<p>{t('Some retained evidence was also incomplete or withheld.', '部分已保留的证据也不完整，或因权限限制而未显示。')}</p>{/if}
     <dl>
       <dt>{t('Observed target', '观测目标')}</dt><dd>{@render reference(result.target_ref)}</dd>
-      {#if result.observed_at}<dt>{t('Observed at', '观测时间')}</dt><dd><time datetime={result.observed_at}>{result.observed_at}</time></dd>{/if}
+      <dt>{t('Observed at', '观测时间')}</dt>
+      <dd>
+        {#if observed && result.observed_at}
+          <time datetime={result.observed_at}>{observed}</time>
+        {:else}
+          {t('Not sampled', '尚未采样')}
+        {/if}
+      </dd>
       {#if expert}
         <dt>{t('Observation authority', '观测依据')}</dt><dd>{result.authority ?? t('Unknown', '未知')}</dd>
         {#if result.reason_code}<dt>{t('Reason code', '原因代码')}</dt><dd class="mono">{result.reason_code}</dd>{/if}

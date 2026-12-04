@@ -3,7 +3,7 @@
   import type { Model } from './model';
   import { navigate, refPath } from './model';
   import AuditPageDownload from './AuditPageDownload.svelte';
-  import { label, type Locale } from './preferences';
+  import { formatTime, label, type Locale } from './preferences';
   import Link from './Link.svelte';
   import LoadNotice from './LoadNotice.svelte';
   import Status from './Status.svelte';
@@ -48,17 +48,20 @@
 </script>
 
 {#snippet timestamp(value: unknown)}
-  {#if typeof value === 'string' && Number.isFinite(Date.parse(value))}
-    <time datetime={value}>{value}</time>
+  {@const display = typeof value === 'string' ? formatTime(locale, value) : null}
+  {#if typeof value === 'string' && display}
+    <time datetime={value}>{display}</time>
   {:else}
-    {text(value)}
+    {t('Unknown', '未知')}
   {/if}
 {/snippet}
 
 <header class="page-heading">
   <div>
     <p class="eyebrow">{t('Operations / Shared evidence', '运维 / 共享证据')}</p>
-    <h1>{detail ? t(`${englishTitle} record`, `${chineseTitle}记录`) : t(englishTitle, chineseTitle)}</h1>
+    <h1>{detail
+      ? collection === 'audit' ? t('Audit record', '审计记录') : t('Event record', '事件记录')
+      : t(englishTitle, chineseTitle)}</h1>
     <p>{t('Durable records shared by object details and Change Control.', '对象详情和变更控制共享的持久化记录。')}</p>
   </div>
   <button type="button" onclick={() => navigate(listURL())}>{t('Refresh retained records', '刷新保留记录')}</button>

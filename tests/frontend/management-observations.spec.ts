@@ -1,4 +1,5 @@
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+import { expectObservationTime } from './observation-time';
 import { mkdirSync, readFileSync } from 'node:fs';
 import type {
   ManagementNetworkObservation,
@@ -36,15 +37,6 @@ async function screenshot(page: Page, file: string) {
     path: 'test-results/frontend-evidence/management-' + file + '.png',
     fullPage: true,
   });
-}
-
-async function expectObservationTime(time: Locator, locale: 'en-US' | 'zh-CN', timestamp?: string) {
-  await expect(time).toHaveAttribute('datetime', timestamp ?? /^\d{4}-\d{2}-\d{2}T/);
-  const display = await time.evaluate((element, language) => new Intl.DateTimeFormat(language, {
-    year: 'numeric', month: 'short', day: 'numeric',
-    hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
-  }).format(new Date(element.getAttribute('datetime') ?? '')), locale);
-  await expect(time).toHaveText(display);
 }
 
 test('Management pages render live readiness and read-only capability evidence', async ({
