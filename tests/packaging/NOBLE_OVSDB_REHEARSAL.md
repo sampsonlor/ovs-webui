@@ -147,4 +147,7 @@ A failed Snapshot transfer identifies the architecture, role, pocket, and resour
 authenticated InRelease advertises Acquire-By-Hash, a failed Packages.xz transfer gets one attempt at the
 same timestamp, pocket and architecture under the by-hash/SHA256 path derived from the signed index hash.
 That attempt has a 60-second process deadline. The same signed compressed and clear index checks apply.
-InRelease and DEB downloads retain their reviewed coordinates, and a digest or signature failure stops the acquisition.
+If the snapshot cannot transfer a DEB, the runner tries the same package filename once through the Ubuntu archive pool
+for the matching architecture. That transfer has a 60-second process deadline. Both paths must match the size and
+SHA-256 in the authenticated snapshot index. The fixed InRelease is always obtained from the reviewed snapshot, and
+a digest or signature failure stops the acquisition.

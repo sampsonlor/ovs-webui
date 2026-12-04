@@ -19,6 +19,7 @@ from ubuntu_qemu_pilot import ARCHIVE, SNAPSHOT, command, digest, fetch, package
 
 
 NATIVE_MACHINE = {"amd64": "x86_64", "arm64": "aarch64"}
+DEB_ARCHIVE = {"amd64": "https://archive.ubuntu.com/ubuntu", "arm64": "https://ports.ubuntu.com/ubuntu-ports"}
 REVIEWED_SNAPSHOT = "20261126T000000Z"
 SIGNER = "F6ECB3762474EDA9D21B7022871920D1991BC93C"
 KEYRING = Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
@@ -210,6 +211,19 @@ def acquire_signed_index(directory, release, pocket, arch, coordinate):
     return index, raw
 
 
+def acquire_signed_deb(path, package, arch, coordinate):
+    resource = package["archive_filename"]
+    maximum = min(MAX_DEB, package["size"])
+    try:
+        snapshot_fetch(resource, path, maximum, coordinate)
+    except SnapshotTransportError as error:
+        path.unlink(missing_ok=True)
+        print(f"Noble snapshot {error}. Trying the same DEB in the Ubuntu archive pool.", file=sys.stderr, flush=True)
+        fetch(f"{DEB_ARCHIVE[arch]}/{resource}", path, maximum, timeout=60)
+    require(path.stat().st_size == package["size"] and digest(path) == package["sha256"],
+            "downloaded OVS DEB differs from signed index")
+
+
 def acquire_slot(directory, pocket, version, arch, *, stock_apt=False):
     coordinate = f"{arch}/{directory.name}/{pocket}"
     signed, body = directory / "InRelease", directory / "Release"
@@ -227,8 +241,7 @@ def acquire_slot(directory, pocket, version, arch, *, stock_apt=False):
     stock = {}
     for name, package in packages.items():
         path = directory / (name + ".deb")
-        snapshot_fetch(package["archive_filename"], path, min(MAX_DEB, package["size"]), coordinate)
-        require(path.stat().st_size == package["size"] and digest(path) == package["sha256"], "downloaded OVS DEB differs from signed index")
+        acquire_signed_deb(path, package, arch, coordinate)
         if stock_apt:
             control = command(["/usr/bin/dpkg-deb", "--field", str(path)], directory, timeout=10)
             stock[name] = stock_package_record(package, control)

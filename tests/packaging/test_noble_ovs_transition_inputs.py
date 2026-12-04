@@ -128,7 +128,7 @@ class NobleOVSTransitionInputTests(unittest.TestCase):
         self.assertEqual(result["vswitch.ovsschema"], {"sha256": hashlib.sha256(schema).hexdigest(), "size": len(schema), "version": "8.5.0"})
 
 
-class SnapshotIndexTransportTests(unittest.TestCase):
+class SnapshotTransportTests(unittest.TestCase):
     def index(self, pocket, arch, *, by_hash="Acquire-By-Hash: yes\n"):
         plain = b"the complete signed Packages index\n"
         packed = lzma.compress(plain)
@@ -220,6 +220,51 @@ class SnapshotIndexTransportTests(unittest.TestCase):
             with self.assertRaisesRegex(inputs.SnapshotTransportError, f"{coordinate}: {resource}"):
                 inputs.snapshot_fetch(resource, Path("InRelease"), inputs.MAX_RELEASE, coordinate)
             fetch.assert_called_once_with(f"{inputs.ARCHIVE}/{resource}", Path("InRelease"), inputs.MAX_RELEASE, timeout=510)
+
+    def test_deb_transfer_falls_back_to_the_matching_pool_and_checks_exact_bytes(self):
+        data = b"reviewed native DEB"
+        for arch, origin in (("amd64", "https://archive.ubuntu.com/ubuntu"), ("arm64", "https://ports.ubuntu.com/ubuntu-ports")):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as work:
+                resource = f"pool/main/o/openvswitch/openvswitch-common_3.3.9-0ubuntu0.24.04.1_{arch}.deb"
+                package = {"archive_filename": resource, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+                destination = Path(work) / "openvswitch-common.deb"
+                attempts = []
+
+                def transfer(url, path, maximum, *, timeout):
+                    self.assertEqual((path, maximum), (destination, len(data)))
+                    self.assertFalse(path.exists())
+                    attempts.append((url, timeout))
+                    if url.startswith(inputs.ARCHIVE):
+                        path.write_bytes(b"incomplete")
+                        self.curl_failed()
+                    path.write_bytes(data)
+
+                with patch.object(inputs, "fetch", side_effect=transfer), redirect_stderr(StringIO()):
+                    inputs.acquire_signed_deb(destination, package, arch, f"{arch}/candidate/noble-updates")
+                self.assertEqual(attempts, [(f"{inputs.ARCHIVE}/{resource}", 510), (f"{origin}/{resource}", 60)])
+                self.assertEqual(destination.read_bytes(), data)
+
+    def test_deb_fallback_never_substitutes_bytes_or_bypasses_tls_failure(self):
+        resource = "pool/main/o/openvswitch/openvswitch-common_3.3.9-0ubuntu0.24.04.1_arm64.deb"
+        package = {"archive_filename": resource, "size": 3, "sha256": hashlib.sha256(b"pin").hexdigest()}
+        with tempfile.TemporaryDirectory() as work, redirect_stderr(StringIO()):
+            destination = Path(work) / "openvswitch-common.deb"
+
+            for snapshot_fails in (False, True):
+                def wrong_bytes(url, path, maximum, *, timeout):
+                    if snapshot_fails and url.startswith(inputs.ARCHIVE):
+                        self.curl_failed()
+                    path.write_bytes(b"bad")
+
+                with self.subTest(snapshot_fails=snapshot_fails), patch.object(inputs, "fetch", side_effect=wrong_bytes) as fetch:
+                    with self.assertRaisesRegex(RuntimeError, "downloaded OVS DEB differs from signed index"):
+                        inputs.acquire_signed_deb(destination, package, "arm64", "arm64/candidate/noble-updates")
+                    self.assertEqual(fetch.call_count, 2 if snapshot_fails else 1)
+
+            with patch.object(inputs, "fetch", side_effect=lambda *_args, **_kwargs: self.curl_failed(60)) as fetch:
+                with self.assertRaisesRegex(RuntimeError, "transfer failed \\(curl 60\\)"):
+                    inputs.acquire_signed_deb(destination, package, "arm64", "arm64/candidate/noble-updates")
+                fetch.assert_called_once()
 
 
 if __name__ == "__main__":
