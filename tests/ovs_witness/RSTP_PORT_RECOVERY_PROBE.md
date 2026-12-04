@@ -1,6 +1,6 @@
 # Isolated RSTP Port recovery probe
 
-This separate proof uses the reviewed OVS 3.3.9 Port diagnostic expansion with patch SHA-256 `a18bca7193e68bff1a3ea62595b14a5b9e4223e5f41722812a828dcde24dac00`. Use the matching build and manifest from the isolated ASan/UBSan qualification build. The existing strict suite and its result remain independent.
+This separate proof uses the reviewed OVS 3.3.9 Port diagnostic expansion with patch SHA-256 `5d70da6ec3eb0d2368ecc83922b6a032af7979d4e81b69249fb72a28d5eb89fb`. Use the matching build and manifest from the isolated ASan/UBSan qualification build.
 
 In the private fixture, the probe adds one IPv4 documentation-range address to an existing veth, with link scope and no prefix route. OVS 3.3.9's Linux provider handles the address multicast and advances the device sequence. The Bridge notifier subscribes to the link multicast group. The kernel acknowledgement proves the address operation. The probe waits for one stronger predicate, the original Bridge fence plus a strict Port refusal with the exact `CAPTURE_NETDEV_SEQ_CHANGED` diagnostic. It holds if the Bridge fence moves first, the kernel identity changes, or the observed refusal has a different cause.
 

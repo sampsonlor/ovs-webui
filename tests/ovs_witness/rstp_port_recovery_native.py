@@ -20,10 +20,11 @@ import qualify_stp_port_runtime as qual
 TARGET, SIBLING = "owp-a", "owp-b"
 ADDRESS = "192.0.2.1/32"
 PORT_COSTS = {TARGET: qual.COST_BEFORE, SIBLING: qual.COST_SIBLING}
-EXPECTED_REFINEMENT = "a18bca7193e68bff1a3ea62595b14a5b9e4223e5f41722812a828dcde24dac00"
+EXPECTED_REFINEMENT = "5d70da6ec3eb0d2368ecc83922b6a032af7979d4e81b69249fb72a28d5eb89fb"
 STALE_REASON = "PORT_BINDING_UNPROVEN"
 STALE_DIAGNOSTIC = "CAPTURE_NETDEV_SEQ_CHANGED"
 PROBE_CHECKS = {
+    "this probe requires the exact refined diagnostic patch",
     "private fixture graph or kernel Port identities changed",
     "private fixture installed costs changed",
     "Bridge source advanced before the stale capture was observed",
