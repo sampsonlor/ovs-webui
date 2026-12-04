@@ -24,6 +24,11 @@ import (
 	"time"
 )
 
+const (
+	fixturePAPClosedConnection = "synthetic-close-after-request"
+	fixturePAPWithheldReply    = "synthetic-withhold-after-request"
+)
+
 func verifyTACACSLoginTrialFixture(t *testing.T, dir string, clientAdmission approvedTACACSFile, run func(int, io.Reader, ...string) []byte) {
 	t.Helper()
 	const user = "synthetic-provider-account"
@@ -34,7 +39,12 @@ func verifyTACACSLoginTrialFixture(t *testing.T, dir string, clientAdmission app
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	var requests atomic.Int32
+	var requests, handshakes atomic.Int32
+	withheldClosed := make(chan int, 1)
+	serverTLS.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		handshakes.Add(1)
+		return nil, nil
+	}
 	go func() {
 		defer close(done)
 		for {
@@ -45,7 +55,7 @@ func verifyTACACSLoginTrialFixture(t *testing.T, dir string, clientAdmission app
 			_ = raw.SetDeadline(time.Now().Add(2 * time.Second))
 			conn := tls.Server(raw, serverTLS)
 			if conn.Handshake() == nil {
-				replyToFixtureLogin(conn, user, password, &requests)
+				replyToFixtureLogin(conn, user, password, &requests, withheldClosed)
 			}
 			_ = raw.Close()
 		}
@@ -62,23 +72,36 @@ func verifyTACACSLoginTrialFixture(t *testing.T, dir string, clientAdmission app
 	for _, tc := range []struct {
 		input, status, reason string
 		exit                  int
-		count                 int32
+		requests, handshakes  int32
 	}{
-		{password + "\n", "accepted", "TACACS_PAP_TRIAL_ACCEPTED", 0, 1},
-		{"synthetic-wrong-password\n", "rejected", "TACACS_PAP_TRIAL_REJECTED", 1, 2},
-		{"synthetic-extra\nline\n", "withheld", "TACACS_PAP_TRIAL_INVALID_INPUT", 1, 2},
+		{password + "\n", "accepted", "TACACS_PAP_TRIAL_ACCEPTED", 0, 1, 4},
+		{"synthetic-wrong-password\n", "rejected", "TACACS_PAP_TRIAL_REJECTED", 1, 2, 8},
+		{fixturePAPClosedConnection + "\n", "withheld", "TACACS_PAP_TRIAL_UNAVAILABLE", 1, 3, 12},
+		{fixturePAPWithheldReply + "\n", "withheld", "TACACS_PAP_TRIAL_TIMED_OUT", 1, 4, 16},
+		{"synthetic-extra\nline\n", "withheld", "TACACS_PAP_TRIAL_INVALID_INPUT", 1, 4, 16},
 	} {
 		raw := run(tc.exit, strings.NewReader(tc.input), args...)
 		var report map[string]string
 		if json.Unmarshal(raw, &report) != nil || len(report) != 3 || report["scope"] != "tacacs-provider-login-trial" ||
-			report["status"] != tc.status || report["reason"] != tc.reason || requests.Load() != tc.count {
-			t.Fatalf("provider trial did not produce the expected redacted result %q after %d total exchanges", tc.status, tc.count)
+			report["status"] != tc.status || report["reason"] != tc.reason ||
+			requests.Load() != tc.requests || handshakes.Load() != tc.handshakes {
+			t.Fatalf("provider trial did not produce %q after %d exchanges and %d handshakes", tc.reason, requests.Load(), handshakes.Load())
+		}
+		if tc.reason == "TACACS_PAP_TRIAL_TIMED_OUT" {
+			select {
+			case n := <-withheldClosed:
+				if n != 0 {
+					t.Fatal("the Manager sent extra data on the timed-out PAP connection")
+				}
+			case <-time.After(time.Second):
+				t.Fatal("the Manager did not close the timed-out PAP connection")
+			}
 		}
 	}
-	t.Log("isolated Manager CLI verified accepted and rejected PAP trials with exactly one exchange each")
+	t.Log("isolated Manager CLI distinguished PAP rejection, transport loss and reply timeout with exactly one exchange per trial")
 }
 
-func replyToFixtureLogin(conn *tls.Conn, user, password string, requests *atomic.Int32) {
+func replyToFixtureLogin(conn *tls.Conn, user, password string, requests *atomic.Int32, withheldClosed chan<- int) {
 	const headerBytes, minimumStart = 12, 8
 	var header [headerBytes]byte
 	if _, err := io.ReadFull(conn, header[:]); err != nil {
@@ -97,15 +120,30 @@ func replyToFixtureLogin(conn *tls.Conn, user, password string, requests *atomic
 		string(body[minimumStart:minimumStart+int(body[4])]) != user {
 		return
 	}
+	credential := body[len(body)-int(body[7]):]
+	requests.Add(1)
+	switch {
+	case bytes.Equal(credential, []byte(fixturePAPClosedConnection)):
+		return
+	case bytes.Equal(credential, []byte(fixturePAPWithheldReply)):
+		// Keep the transport open past the Manager's four-second PAP deadline.
+		if conn.SetReadDeadline(time.Now().Add(6*time.Second)) != nil {
+			withheldClosed <- -1
+			return
+		}
+		var extra [1]byte
+		n, _ := conn.Read(extra[:])
+		withheldClosed <- n
+		return
+	}
 	var reply [headerBytes + 6]byte
 	copy(reply[:], header[:])
 	reply[2] = 2
 	binary.BigEndian.PutUint32(reply[8:12], 6)
 	reply[headerBytes] = 0x02
-	if bytes.Equal(body[len(body)-int(body[7]):], []byte(password)) {
+	if bytes.Equal(credential, []byte(password)) {
 		reply[headerBytes] = 0x01
 	}
-	requests.Add(1)
 	_, _ = conn.Write(reply[:])
 }
 

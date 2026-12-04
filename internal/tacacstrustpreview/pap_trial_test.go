@@ -37,20 +37,11 @@ func TestPAPTrialReturnsBoundedResultsFromFreshMutualTLS(t *testing.T) {
 				MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert,
 				ClientCAs: fixture.clientRoots, Certificates: []tls.Certificate{fixture.serverCertificate},
 			}, func(conn *tls.Conn) {
-				var header [headerSize]byte
-				if _, err := io.ReadFull(conn, header[:]); err != nil {
+				session, verified := readFixturePAPStart(conn, user, password)
+				if !verified {
 					return // The three preceding handshakes write no PAP data.
 				}
 				exchanges.Add(1)
-				session := binary.BigEndian.Uint32(header[4:8])
-				want, err := encodePAPStart(session, []byte(user), password)
-				if err != nil || conn.ConnectionState().DidResume || !bytes.Equal(want[:headerSize], header[:]) {
-					return
-				}
-				body := make([]byte, len(want)-headerSize)
-				if _, err := io.ReadFull(conn, body); err != nil || !bytes.Equal(want[headerSize:], body) {
-					return
-				}
 				if c.mutate {
 					session++
 				}
@@ -73,6 +64,81 @@ func TestPAPTrialReturnsBoundedResultsFromFreshMutualTLS(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPAPTrialClassifiesMissingReplyAfterOneVerifiedExchange(t *testing.T) {
+	fixture := newLiveTLSFixture(t)
+	const user = "synthetic-trial-user"
+	password := []byte("synthetic-fixture-password")
+	for _, test := range []struct {
+		name     string
+		keepOpen bool
+		want     error
+	}{
+		{"peer closes after request", false, PAPTrialUnavailable},
+		{"peer withholds reply", true, PAPTrialTimedOut},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var handshakes, exchanges atomic.Int32
+			closed := make(chan int, 1)
+			address := servePAPTrialFixture(t, &tls.Config{
+				MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert,
+				ClientCAs: fixture.clientRoots, Certificates: []tls.Certificate{fixture.serverCertificate},
+				GetConfigForClient: func(*tls.ClientHelloInfo) (*tls.Config, error) {
+					handshakes.Add(1)
+					return nil, nil
+				},
+			}, func(conn *tls.Conn) {
+				if _, verified := readFixturePAPStart(conn, user, password); !verified {
+					return
+				}
+				exchanges.Add(1)
+				if test.keepOpen {
+					// The peer stays open longer than the caller's deadline.
+					if conn.SetReadDeadline(time.Now().Add(5*time.Second)) != nil {
+						closed <- -1
+						return
+					}
+					var extra [1]byte
+					n, _ := conn.Read(extra[:])
+					closed <- n
+				}
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 2500*time.Millisecond)
+			defer cancel()
+			got, err := TrialPAP(ctx, address, fixture.server, fixture.client, fixture.stored, user, password)
+			if got != "" || !errors.Is(err, test.want) || exchanges.Load() != 1 || handshakes.Load() != 4 {
+				t.Fatalf("got %q/%v after %d verified exchanges and %d handshakes", got, err, exchanges.Load(), handshakes.Load())
+			}
+			if test.keepOpen {
+				select {
+				case n := <-closed:
+					if n != 0 {
+						t.Fatal("client sent more data after the single PAP request")
+					}
+				case <-time.After(time.Second):
+					t.Fatal("client did not close the timed-out exchange")
+				}
+			}
+		})
+	}
+}
+
+func readFixturePAPStart(conn *tls.Conn, user string, password []byte) (uint32, bool) {
+	var header [headerSize]byte
+	if _, err := io.ReadFull(conn, header[:]); err != nil {
+		return 0, false
+	}
+	session := binary.BigEndian.Uint32(header[4:8])
+	want, err := encodePAPStart(session, []byte(user), password)
+	if err != nil || conn.ConnectionState().DidResume || !bytes.Equal(want[:headerSize], header[:]) {
+		return 0, false
+	}
+	defer clear(want)
+	body := make([]byte, len(want)-headerSize)
+	defer clear(body)
+	_, err = io.ReadFull(conn, body)
+	return session, err == nil && bytes.Equal(want[headerSize:], body)
 }
 
 func TestPAPTrialDoesNotSendCredentialsWithoutPeerAndClientControls(t *testing.T) {
