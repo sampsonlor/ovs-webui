@@ -134,19 +134,22 @@
         </dl>
       {/if}
       {#if expert && review.rollback}
-        <h3>{t('Rollback evidence', '回滚证据')}</h3>
-        <table>
-          <thead><tr><th scope="col">{t('Recovery area', '恢复范围')}</th><th scope="col">{t('Declared grade', '声明等级')}</th><th scope="col">{t('Effective grade', '实际等级')}</th><th scope="col">{t('Evidence', '证据')}</th></tr></thead>
-          <tbody>
-            {#each [
-              { id: 'packages', copy: t('Packages', '软件包'), axis: review.rollback.packages },
-              { id: 'native', copy: t('Native configuration', '原生配置'), axis: review.rollback.native_configuration },
-              { id: 'path', copy: t('Management path', '管理路径'), axis: review.rollback.management_path },
-            ] as { id, copy, axis } (id)}
-              <tr><th scope="row">{copy}</th><td>{grade(axis.declared)}</td><td>{grade(axis.effective)}</td><td>{lifecycleProofLabel(axis.evidence, locale)}</td></tr>
-            {/each}
-          </tbody>
-        </table>
+        <h3 id="ovs-lifecycle-rollback">{t('Rollback evidence', '回滚证据')}</h3>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard focus permits horizontal table scrolling.) -->
+        <div class="table-scroll" role="region" aria-labelledby="ovs-lifecycle-rollback" tabindex="0">
+          <table>
+            <thead><tr><th scope="col">{t('Recovery area', '恢复范围')}</th><th scope="col">{t('Declared grade', '声明等级')}</th><th scope="col">{t('Effective grade', '实际等级')}</th><th scope="col">{t('Evidence', '证据')}</th></tr></thead>
+            <tbody>
+              {#each [
+                { id: 'packages', copy: t('Packages', '软件包'), axis: review.rollback.packages },
+                { id: 'native', copy: t('Native configuration', '原生配置'), axis: review.rollback.native_configuration },
+                { id: 'path', copy: t('Management path', '管理路径'), axis: review.rollback.management_path },
+              ] as { id, copy, axis } (id)}
+                <tr><th scope="row">{copy}</th><td>{grade(axis.declared)}</td><td>{grade(axis.effective)}</td><td>{lifecycleProofLabel(axis.evidence, locale)}</td></tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
       {/if}
     {/if}
     <p><Status value="unavailable" text={t('unavailable', '不可用')} /> {t('Upgrade execution requires an admitted provider and verified recovery evidence.', '执行升级需要通过提供程序准入并验证恢复证据。')}</p>
