@@ -22,7 +22,7 @@ baseline="$out/baseline-source"
 patched="$out/patched-source"
 archive="$out/upstream.tar.gz"
 patch="$extension/rstp-port-witness-3.3.9.patch"
-patch_digest='5d70da6ec3eb0d2368ecc83922b6a032af7979d4e81b69249fb72a28d5eb89fb'
+patch_digest='e57e60ff6b8c8a7c242f2132881d83b8facb7b722b221461ce0128a0c9bf6a17'
 export GIT_CEILING_DIRECTORIES="$out"
 
 stage=source-pins

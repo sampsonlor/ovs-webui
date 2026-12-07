@@ -39,21 +39,39 @@ class BindingDiagnosticLog(unittest.TestCase):
         ignored = b"2026-12-03T00:00:01Z|00002|bridge|INFO|ovs-webui-rstp-port-diagnostic=/private/path\n"
         current = b"2026-12-03T00:00:01Z|00003|bridge|INFO|ovs-webui-rstp-port-diagnostic=CAPTURE_NETDEV_SEQ_CHANGED\n"
         self.log.write_bytes(old + ignored + current)
-        self.assertEqual(qualification.binding_diagnostic(self.log, len(old)), "CAPTURE_NETDEV_SEQ_CHANGED")
+        self.assertEqual(qualification.binding_diagnostic(self.log, len(old)),
+                         {"code": "CAPTURE_NETDEV_SEQ_CHANGED"})
+
+    def test_accepts_only_allowlisted_sequence_sources_on_stale_capture(self):
+        prefix = b"2026-12-03T00:00:01Z|00003|bridge|INFO|ovs-webui-rstp-port-diagnostic="
+        for code, source, expected in (
+            (b"CAPTURE_NETDEV_SEQ_CHANGED", b"RTNL_IPV4_ADDRESS", "RTNL_IPV4_ADDRESS"),
+            (b"CAPTURE_NETDEV_SEQ_CHANGED", b"UNATTRIBUTED", "UNATTRIBUTED"),
+            (b"CAPTURE_NETDEV_SEQ_CHANGED", b"MULTIPLE_TRACKED", "MULTIPLE_TRACKED"),
+            (b"CAPTURE_NETDEV_SEQ_CHANGED", b"10.0.0.8", None),
+            (b"CAPTURE_NETDEV_SEQ_CHANGED", b"RTNL_IPV4_ADDRESS address=10.0.0.8", None),
+            (b"CAPTURE_IFINDEX_CHANGED", b"RTNL_IPV4_ADDRESS", None),
+        ):
+            with self.subTest(code=code, source=source):
+                self.log.write_bytes(prefix + code + b" sequence_source=" + source + b"\n")
+                entry = {"code": code.decode("ascii")}
+                if expected is not None:
+                    entry["sequence_source"] = expected
+                self.assertEqual(qualification.binding_diagnostic(self.log, 0), entry)
 
     def test_discards_truncated_and_unknown_entries_and_does_not_guess(self):
         prefix = b"2026-12-03T00:00:00Z|00001|bridge|INFO|ovs-webui-rstp-port-diagnostic="
         self.log.write_bytes(prefix + b"CAPTURE_NETDEV_SEQ_CHANGED")
-        self.assertEqual(qualification.binding_diagnostic(self.log, 0), "DIAGNOSTIC_MISSING")
+        self.assertEqual(qualification.binding_diagnostic(self.log, 0), {"code": "DIAGNOSTIC_MISSING"})
         self.log.write_bytes(prefix + b"UNKNOWN_TOKEN\n")
-        self.assertEqual(qualification.binding_diagnostic(self.log, 0), "DIAGNOSTIC_MISSING")
+        self.assertEqual(qualification.binding_diagnostic(self.log, 0), {"code": "DIAGNOSTIC_MISSING"})
         self.log.write_bytes((prefix + b"CAPTURE_NETDEV_SEQ_CHANGED\n") * 2)
-        self.assertEqual(qualification.binding_diagnostic(self.log, 0), "DIAGNOSTIC_AMBIGUOUS")
+        self.assertEqual(qualification.binding_diagnostic(self.log, 0), {"code": "DIAGNOSTIC_AMBIGUOUS"})
 
     def test_caps_reads_and_missing_logs(self):
-        self.assertEqual(qualification.binding_diagnostic(self.log, 0), "DIAGNOSTIC_UNAVAILABLE")
+        self.assertEqual(qualification.binding_diagnostic(self.log, 0), {"code": "DIAGNOSTIC_UNAVAILABLE"})
         self.log.write_bytes(b"x" * 8193)
-        self.assertEqual(qualification.binding_diagnostic(self.log, 0), "DIAGNOSTIC_LOG_LIMIT")
+        self.assertEqual(qualification.binding_diagnostic(self.log, 0), {"code": "DIAGNOSTIC_LOG_LIMIT"})
 
     def test_known_read_can_supply_an_incarnation_reason_without_accepting_rotation(self):
         self.log.write_bytes(
@@ -177,10 +195,12 @@ class PortWitnessSampleWindow(unittest.TestCase):
         with self.assertRaises(qualification.QualificationError) as raised:
             qualification.check_sample_window(
                 self.before, self.before, {"owp-a": parse(denied)}, self.targets, self.costs, None,
-                {"owp-a": "CAPTURE_NETDEV_SEQ_CHANGED"},
+                {"owp-a": {"code": "CAPTURE_NETDEV_SEQ_CHANGED", "sequence_source": "RTNL_IPV6_ADDRESS"}},
             )
         self.assertEqual(raised.exception.withheld_reason, "PORT_BINDING_UNPROVEN")
-        self.assertEqual(raised.exception.binding_diagnostic, {"slot": "target", "code": "CAPTURE_NETDEV_SEQ_CHANGED"})
+        self.assertEqual(raised.exception.binding_diagnostic, {
+            "slot": "target", "code": "CAPTURE_NETDEV_SEQ_CHANGED", "sequence_source": "RTNL_IPV6_ADDRESS",
+        })
 
 
 class PortWitnessContract(unittest.TestCase):

@@ -24,6 +24,15 @@ The per-architecture artifact contains source and executable hashes, build varia
 
 Only the isolated sanitizer build enables the fixed-code Port binding diagnostics. A failed Port read still returns the original withheld response. The fixture may retain an allow-listed code and a synthetic target or sibling label from that read.
 
+For a stale captured sequence, the sanitizer build records the Linux provider's
+last eight sequence changes. The report can identify IPv4 or IPv6 address
+notifications, link notifications, notifier overflow, MII carrier changes or
+a state refresh by `RTM_GETLINK`. It records mixed sources if the observed
+interval contains more than one category. A missing entry, expired history or
+a sequence that advances during classification produces `UNATTRIBUTED`. Raw
+interface names, addresses and counters are excluded. This diagnostic does
+not change the strict decision or establish device ownership.
+
 The same build qualifies ownership at the daemon's own kernel attach. The
 fixture retains the original Linux descriptor through a fresh request and
 matched kernel reply. It then restarts the private daemon while the same

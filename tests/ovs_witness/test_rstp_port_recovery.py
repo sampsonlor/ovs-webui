@@ -27,9 +27,11 @@ REPLY = {
 
 
 class RecoveryProbe(unittest.TestCase):
-    def verify_stale(self, code):
+    def verify_stale(self, code, source=None):
         def read(_fixture, _module, _targets, diagnostics):
-            diagnostics[probe.TARGET] = code
+            diagnostics[probe.TARGET] = {"code": code}
+            if source is not None:
+                diagnostics[probe.TARGET]["sequence_source"] = source
             return REPLY
         report = {}
         with patch.object(qual, "settled_bridge", return_value=KNOWN), patch.object(qual, "collect_port_samples", side_effect=read):
@@ -37,9 +39,11 @@ class RecoveryProbe(unittest.TestCase):
         return refused, report
 
     def test_requires_exact_witness_of_netdev_sequence_advance(self):
-        refused, report = self.verify_stale(probe.STALE_DIAGNOSTIC)
+        refused, report = self.verify_stale(probe.STALE_DIAGNOSTIC, "RTNL_IPV4_ADDRESS")
         self.assertEqual(refused["state"], "withheld")
         self.assertEqual(report["stale_diagnostic"], "CAPTURE_NETDEV_SEQ_CHANGED")
+        self.assertEqual(report["stale_sequence_source"], "RTNL_IPV4_ADDRESS")
+        self.assertNotIn("stale_sequence_source", self.verify_stale(probe.STALE_DIAGNOSTIC)[1])
         for code in ("CAPTURE_IFINDEX_CHANGED", "CAPTURE_ENGINE_CHANGED", "DIAGNOSTIC_MISSING"):
             with self.subTest(code=code), self.assertRaisesRegex(qual.QualificationError, "different diagnostic reason"):
                 self.verify_stale(code)

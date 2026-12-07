@@ -20,7 +20,7 @@ import qualify_stp_port_runtime as qual
 TARGET, SIBLING = "owp-a", "owp-b"
 ADDRESS = "192.0.2.1/32"
 PORT_COSTS = {TARGET: qual.COST_BEFORE, SIBLING: qual.COST_SIBLING}
-EXPECTED_REFINEMENT = "5d70da6ec3eb0d2368ecc83922b6a032af7979d4e81b69249fb72a28d5eb89fb"
+EXPECTED_REFINEMENT = "e57e60ff6b8c8a7c242f2132881d83b8facb7b722b221461ce0128a0c9bf6a17"
 STALE_REASON = "PORT_BINDING_UNPROVEN"
 STALE_DIAGNOSTIC = "CAPTURE_NETDEV_SEQ_CHANGED"
 PROBE_CHECKS = {
@@ -77,9 +77,12 @@ def observe_stale_capture(fixture, module, source, targets, previous, report):
 
         response = replies[TARGET]
         if response["state"] == "withheld":
-            code = diagnostics.get(TARGET, "DIAGNOSTIC_MISSING")
-            # The collector exports only allow-listed codes and a synthetic slot.
+            diagnostic = diagnostics.get(TARGET, {"code": "DIAGNOSTIC_MISSING"})
+            code = diagnostic["code"]
+            # The collector exports only allow-listed diagnostic values.
             report["stale_diagnostic"] = code
+            if "sequence_source" in diagnostic:
+                report["stale_sequence_source"] = diagnostic["sequence_source"]
             qual.require(response["reason"] == STALE_REASON and code == STALE_DIAGNOSTIC,
                          "target was withheld for a different diagnostic reason")
             return response

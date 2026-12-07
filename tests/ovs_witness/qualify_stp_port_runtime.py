@@ -40,6 +40,11 @@ BINDING_DIAGNOSTICS = {
     "DIAGNOSTIC_UNAVAILABLE", "ROTATION_INITIAL", "ROTATION_ATTACHMENT_CHANGED",
     "ROTATION_IFINDEX_CHANGED", "ROTATION_ENGINE_CHANGED", "ROTATION_NETDEV_SEQ_CHANGED",
 }
+SEQUENCE_SOURCES = {
+    "RTNL_IPV4_ADDRESS", "RTNL_IPV6_ADDRESS", "RTNL_OTHER_ADDRESS",
+    "RTNL_LINK_UPDATED", "RTNL_LINK_REMOVED", "RTNL_OVERFLOW",
+    "MII_CARRIER", "RTNL_GETLINK", "MULTIPLE_TRACKED", "UNATTRIBUTED",
+}
 REPORTABLE_CHECKS = {
     "the existing Bridge witness did not settle",
     "disposable Port table did not contain the exact fixture configuration",
@@ -357,7 +362,7 @@ def check_sample_window(before, after, replies, targets, costs, expected_denial,
             if diagnostics is not None and error.withheld_reason == "PORT_BINDING_UNPROVEN":
                 error.binding_diagnostic = {
                     "slot": "target" if name == "owp-a" else "sibling",
-                    "code": diagnostics.get(name, "DIAGNOSTIC_MISSING"),
+                    **diagnostics.get(name, {"code": "DIAGNOSTIC_MISSING"}),
                 }
             raise
     return None if changed else observed
@@ -369,21 +374,28 @@ def binding_diagnostic(path, offset):
             source.seek(offset)
             block = source.read(8193)
     except OSError:
-        return "DIAGNOSTIC_UNAVAILABLE"
+        return {"code": "DIAGNOSTIC_UNAVAILABLE"}
     if len(block) > 8192:
-        return "DIAGNOSTIC_LOG_LIMIT"
-    codes = []
+        return {"code": "DIAGNOSTIC_LOG_LIMIT"}
+    entries = []
     # Only one complete, code-only Bridge log entry for this single RPC is
-    # admissible. Paths, timestamps, UUIDs and ordinary daemon logs stay private.
+    # admissible. Paths, timestamps, UUIDs, counters and other logs stay private.
     for line in block.split(b"\n")[:-1]:
         matched = re.fullmatch(
-            rb"[^\r\n]*\|bridge(?:\([^|]*\))?\|INFO\|ovs-webui-rstp-port-diagnostic=([A-Z_]+)", line,
+            rb"[^\r\n]*\|bridge(?:\([^|]*\))?\|INFO\|ovs-webui-rstp-port-diagnostic=([A-Z_]+)"
+            rb"(?: sequence_source=([^\r\n]*))?", line,
         )
-        if matched and matched[1].decode("ascii") in BINDING_DIAGNOSTICS:
-            codes.append(matched[1].decode("ascii"))
-    if len(codes) == 1:
-        return codes[0]
-    return "DIAGNOSTIC_AMBIGUOUS" if codes else "DIAGNOSTIC_MISSING"
+        if not matched or (code := matched[1].decode("ascii")) not in BINDING_DIAGNOSTICS:
+            continue
+        entry = {"code": code}
+        if code == "CAPTURE_NETDEV_SEQ_CHANGED" and matched[2] is not None:
+            source = matched[2].decode("ascii", errors="replace")
+            if source in SEQUENCE_SOURCES:
+                entry["sequence_source"] = source
+        entries.append(entry)
+    if len(entries) == 1:
+        return entries[0]
+    return {"code": "DIAGNOSTIC_AMBIGUOUS" if entries else "DIAGNOSTIC_MISSING"}
 
 
 def collect_port_samples(fixture, module, targets, diagnostics):
@@ -395,7 +407,7 @@ def collect_port_samples(fixture, module, targets, diagnostics):
             try:
                 offset = log.stat().st_size
             except OSError:
-                diagnostics[name] = "DIAGNOSTIC_UNAVAILABLE"
+                diagnostics[name] = {"code": "DIAGNOSTIC_UNAVAILABLE"}
         reply = port_reply(fixture, module, target[0]["ovs_uuid"])
         if offset is not None and (reply["state"] == "known" or reply.get("reason") == "PORT_BINDING_UNPROVEN"):
             diagnostics[name] = binding_diagnostic(log, offset)
@@ -456,7 +468,7 @@ def require_same_incarnation(name, observed, previous, diagnostics):
         "sibling runtime identity changed" if name == "owp-b" else "unchanged Port acquired a different runtime identity",
     )
     if diagnostics is not None:
-        code = diagnostics.get(name, "DIAGNOSTIC_MISSING")
+        code = diagnostics.get(name, {"code": "DIAGNOSTIC_MISSING"})["code"]
         error.binding_diagnostic = {
             "slot": "target" if name == "owp-a" else "sibling",
             "code": code if code.startswith("ROTATION_") else "DIAGNOSTIC_UNAVAILABLE",

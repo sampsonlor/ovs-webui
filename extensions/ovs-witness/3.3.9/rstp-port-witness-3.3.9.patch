@@ -489,13 +489,236 @@ diff --git a/lib/dpif-netlink.h b/lib/dpif-netlink.h
      odp_port_t port_no;                    /* ODPP_NONE if unknown. */
      enum ovs_vport_type type;
 
+diff --git a/lib/netdev-linux-private.h b/lib/netdev-linux-private.h
+--- a/lib/netdev-linux-private.h
++++ b/lib/netdev-linux-private.h
+@@ -56,8 +56,20 @@
+ int get_stats_via_netlink(const struct netdev *netdev_,
+                           struct netdev_stats *stats);
+
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
++#define WEBUI_NETDEV_SEQUENCE_HISTORY 8
++#endif
++
+ struct netdev_linux {
+     struct netdev up;
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
++    /* Provider updates and reads are serialized by mutex. Other sequence
++     * writers can leave gaps and are not inferred from this history. */
++    struct {
++        uint64_t sequence;
++        const char *source; /* Fixed provider category. */
++    } webui_sequence[WEBUI_NETDEV_SEQUENCE_HISTORY];
++#endif
+
+     /* Protects all members below. */
+     struct ovs_mutex mutex;
+diff --git a/lib/netdev-linux.h b/lib/netdev-linux.h
+--- a/lib/netdev-linux.h
++++ b/lib/netdev-linux.h
+@@ -26,6 +26,11 @@
+
+ struct netdev;
+
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
++const char *netdev_linux_webui_sequence_source(const struct netdev *,
++                                               uint64_t captured, uint64_t observed);
++#endif
++
+ int netdev_linux_ethtool_set_flag(struct netdev *netdev, uint32_t flag,
+                                   const char *flag_name, bool enable);
+ int linux_get_ifindex(const char *netdev_name);
+diff --git a/lib/netdev-linux.c b/lib/netdev-linux.c
+--- a/lib/netdev-linux.c
++++ b/lib/netdev-linux.c
+@@ -645,7 +645,8 @@
+                                 const struct rtnetlink_change *)
+     OVS_REQUIRES(netdev->mutex);
+ static void netdev_linux_changed(struct netdev_linux *netdev,
+-                                 unsigned int ifi_flags, unsigned int mask)
++                                 unsigned int ifi_flags, unsigned int mask,
++                                 const char *source)
+     OVS_REQUIRES(netdev->mutex);
+
+ /* Returns a NETLINK_ROUTE socket listening for RTNLGRP_LINK,
+@@ -832,7 +833,7 @@
+
+                 ovs_mutex_lock(&netdev->mutex);
+                 get_flags(netdev_, &flags);
+-                netdev_linux_changed(netdev, flags, 0);
++                netdev_linux_changed(netdev, flags, 0, "RTNL_OVERFLOW");
+                 ovs_mutex_unlock(&netdev->mutex);
+
+                 netdev_close(netdev_);
+@@ -861,12 +862,82 @@
+     }
+ }
+
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
++/* Called with the same provider mutex as the underlying update. */
++static void
++netdev_linux_trace_change_seq(struct netdev_linux *dev, const char *source)
++{
++    uint64_t before = netdev_get_change_seq(&dev->up);
++    netdev_change_seq_changed(&dev->up);
++    uint64_t after = netdev_get_change_seq(&dev->up);
++    if (after > before && after - before == 1) {
++        size_t slot = after % WEBUI_NETDEV_SEQUENCE_HISTORY;
++        dev->webui_sequence[slot].sequence = after;
++        dev->webui_sequence[slot].source = source;
++    }
++}
++
++const char *
++netdev_linux_webui_sequence_source(const struct netdev *netdev_,
++                                  uint64_t captured, uint64_t observed)
++{
++    const char *source = "UNATTRIBUTED";
++    if (netdev_get_class(netdev_) != &netdev_linux_class ||
++        observed <= captured ||
++        observed - captured > WEBUI_NETDEV_SEQUENCE_HISTORY) {
++        return source;
++    }
++    struct netdev_linux *dev = netdev_linux_cast(netdev_);
++    ovs_mutex_lock(&dev->mutex);
++    if (netdev_get_change_seq(netdev_) == observed) {
++        source = NULL;
++        for (uint64_t sequence = captured; sequence < observed; ) {
++            size_t slot = ++sequence % WEBUI_NETDEV_SEQUENCE_HISTORY;
++            if (dev->webui_sequence[slot].sequence != sequence) {
++                source = "UNATTRIBUTED";
++                break;
++            }
++
++            const char *item = dev->webui_sequence[slot].source;
++            if (!source) {
++                source = item;
++            } else if (strcmp(source, item)) {
++                source = "MULTIPLE_TRACKED";
++            }
++        }
++        if (netdev_get_change_seq(netdev_) != observed) {
++            source = "UNATTRIBUTED";
++        }
++    }
++    ovs_mutex_unlock(&dev->mutex);
++    return source;
++}
++
++static const char *
++netdev_linux_address_source(const struct rtnetlink_change *change)
++{
++    switch (change->address_family) {
++    case AF_INET:
++        return "RTNL_IPV4_ADDRESS";
++    case AF_INET6:
++        return "RTNL_IPV6_ADDRESS";
++    default:
++        return "RTNL_OTHER_ADDRESS";
++    }
++}
++#else
++#define netdev_linux_trace_change_seq(DEV, SOURCE) \
++    netdev_change_seq_changed(&(DEV)->up)
++#define netdev_linux_address_source(CHANGE) NULL
++#endif
++
+ static void
+ netdev_linux_changed(struct netdev_linux *dev,
+-                     unsigned int ifi_flags, unsigned int mask)
++                     unsigned int ifi_flags, unsigned int mask,
++                     const char *source OVS_UNUSED)
+     OVS_REQUIRES(dev->mutex)
+ {
+-    netdev_change_seq_changed(&dev->up);
++    netdev_linux_trace_change_seq(dev, source);
+
+     if ((dev->ifi_flags ^ ifi_flags) & IFF_RUNNING) {
+         dev->carrier_resets++;
+@@ -888,7 +959,8 @@
+         if (change->nlmsg_type == RTM_NEWLINK) {
+             /* Keep drv-info, ip addresses, and NUMA id. */
+             netdev_linux_changed(dev, change->ifi_flags,
+-                                 VALID_DRVINFO | VALID_IN | VALID_NUMA_ID);
++                                 VALID_DRVINFO | VALID_IN | VALID_NUMA_ID,
++                                 "RTNL_LINK_UPDATED");
+
+             /* Update netdev from rtnl-change msg. */
+             if (change->mtu) {
+@@ -916,13 +988,14 @@
+             dev->present = true;
+         } else {
+             /* FIXME */
+-            netdev_linux_changed(dev, change->ifi_flags, 0);
++            netdev_linux_changed(dev, change->ifi_flags, 0, "RTNL_LINK_REMOVED");
+             dev->present = false;
+             netnsid_unset(&dev->netnsid);
+         }
+     } else if (rtnetlink_type_is_rtnlgrp_addr(change->nlmsg_type)) {
+         /* Invalidates in4, in6. */
+-        netdev_linux_changed(dev, dev->ifi_flags, ~VALID_IN);
++        netdev_linux_changed(dev, dev->ifi_flags, ~VALID_IN,
++                             netdev_linux_address_source(change));
+     } else {
+         OVS_NOT_REACHED();
+     }
+@@ -2194,7 +2267,7 @@
+             netdev_linux_get_miimon(dev->up.name, &miimon);
+             if (miimon != dev->miimon) {
+                 dev->miimon = miimon;
+-                netdev_linux_changed(dev, dev->ifi_flags, 0);
++                netdev_linux_changed(dev, dev->ifi_flags, 0, "MII_CARRIER");
+             }
+
+             timer_set_duration(&dev->miimon_timer, dev->miimon_interval);
+@@ -6990,7 +7063,7 @@
+             netdev->is_lag_master = true;
+         }
+         if (changed) {
+-            netdev_change_seq_changed(&netdev->up);
++            netdev_linux_trace_change_seq(netdev, "RTNL_GETLINK");
+         }
+     } else {
+         error = EINVAL;
+diff --git a/lib/rtnetlink.h b/lib/rtnetlink.h
+--- a/lib/rtnetlink.h
++++ b/lib/rtnetlink.h
+@@ -49,8 +49,9 @@
+                                    don't really indicate real netdev change
+                                    that OVS should care about. */
+
+-    /* Network device address status. */
+-    /* xxx To be added when needed. */
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
++    int address_family;         /* Set only for address notifications. */
++#endif
+
+     /* Link bonding info. */
+     const char *primary;        /* Kind of primary (NULL if not primary). */
+diff --git a/lib/rtnetlink.c b/lib/rtnetlink.c
+--- a/lib/rtnetlink.c
++++ b/lib/rtnetlink.c
+@@ -176,6 +176,9 @@
+             const struct ifaddrmsg *ifaddr;
+
+             ifaddr = ofpbuf_at_assert(buf, NLMSG_HDRLEN, sizeof *ifaddr);
++#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
++            change->address_family = ifaddr->ifa_family;
++#endif
+
+             change->nlmsg_type     = nlmsg->nlmsg_type;
+             change->if_index       = ifaddr->ifa_index;
 diff --git a/vswitchd/ovs-webui-stp-port-witness.inc b/vswitchd/ovs-webui-stp-port-witness.inc
 new file mode 100644
 --- /dev/null
 +++ b/vswitchd/ovs-webui-stp-port-witness.inc
-@@ -0,0 +1,355 @@
+@@ -0,0 +1,367 @@
 +/* SPDX-License-Identifier: Apache-2.0 */
 +/* Optional, main-thread read-only RSTP Port evidence. No write authority. */
++
++#if defined(ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS) && defined(__linux__)
++#include "netdev-linux.h"
++#endif
 +
 +#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
 +static void
@@ -755,7 +978,15 @@ new file mode 100644
 +                                &native->engine_instance)) {
 +            WEBUI_RSTP_DIAG_LOG(CAPTURE_ENGINE_CHANGED);
 +        } else {
++#ifdef __linux__
++            VLOG_INFO("ovs-webui-rstp-port-diagnostic=CAPTURE_NETDEV_SEQ_CHANGED"
++                      " sequence_source=%s",
++                      netdev_linux_webui_sequence_source(iface->netdev,
++                                                        bound->native.link_seq,
++                                                        native->link_seq));
++#else
 +            WEBUI_RSTP_DIAG_LOG(CAPTURE_NETDEV_SEQ_CHANGED);
++#endif
 +        }
 +#endif
 +        return "PORT_BINDING_UNPROVEN";
