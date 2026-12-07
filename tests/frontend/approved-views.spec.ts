@@ -19,6 +19,7 @@ async function signIn(page: Page, account: string) {
 
 test('approved administration views preserve account permissions, locale and depth across reload', async ({ page }) => {
   const users = fixture.origin + '/admin/access/users';
+  const issueTracker = 'https://github.com/sampsonlor/ovs-webui/issues';
   expect((await page.goto(users))?.status()).toBe(200);
   await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
   await expect(page.getByLabel('身份验证来源', { exact: true })).toHaveValue('local');
@@ -42,6 +43,8 @@ test('approved administration views preserve account permissions, locale and dep
     .toHaveAttribute('href', /\/PHASE1_RELEASE_GATE_v0\.1\.md$/);
   await expect(page.getByRole('link', { name: 'Project license status', exact: true }))
     .toHaveAttribute('href', /\/README\.md#license$/);
+  await expect(page.getByRole('link', { name: 'Project issues', exact: true }))
+    .toHaveAttribute('href', issueTracker);
   await page.getByRole('link', { name: 'System Settings', exact: true }).click();
   await page.getByLabel('Color theme', { exact: true }).selectOption('dark');
   await page.getByLabel('View depth', { exact: true }).selectOption('expert');
@@ -55,6 +58,9 @@ test('approved administration views preserve account permissions, locale and dep
   await expect(page.getByLabel('详情级别', { exact: true })).toHaveValue('expert');
   mkdirSync(evidence, { recursive: true });
   await page.screenshot({ path: evidence + '/approved-settings-zh-expert.png', fullPage: true });
+  await page.getByRole('link', { name: '关于与支持', exact: true }).click();
+  await expect(page.getByRole('link', { name: '项目议题', exact: true }))
+    .toHaveAttribute('href', issueTracker);
   await page.getByRole('button', { name: '退出登录', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible();
   let attempted = false;
