@@ -23,6 +23,13 @@ on:
           - ovs-only
           - full
           - full-tar
+      rpm_evidence_profile:
+        description: Reviewed source of the native OVS inputs for the isolated package pilot
+        type: choice
+        default: historical
+        options:
+          - historical
+          - review-20261207
       package_run_id:
         description: Linux package upgrade pairs run ID for this exact dispatch revision
         type: string
@@ -179,6 +186,7 @@ jobs:
       PILOT_MODE: ${{ inputs.rpm_lifecycle }}
       PILOT_FORMAT: ${{ inputs.rpm_lifecycle == 'full-tar' && 'tar' || 'rpm' }}
       PILOT_EVIDENCE_MODE: ${{ inputs.rpm_lifecycle == 'full-tar' && 'full' || inputs.rpm_lifecycle }}
+      PILOT_STOCK_PROFILE: ${{ inputs.rpm_evidence_profile || 'historical' }}
       PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
       CANDIDATE_COMMIT: ${{ github.sha }}
     steps:
@@ -205,7 +213,7 @@ jobs:
           fi
           python3 -B tests/packaging/alma9_rpm_pilot_inputs.py --arch "$PILOT_ARCH" \
             --candidate "$CANDIDATE_COMMIT" --package-run "$PACKAGE_RUN_ID" --format "$PILOT_FORMAT" \
-            --output "$RUNNER_TEMP/alma-pilot-inputs"
+            --evidence-profile "$PILOT_STOCK_PROFILE" --output "$RUNNER_TEMP/alma-pilot-inputs"
       - name: Prepare QEMU on the disposable runner
         shell: bash
         run: |

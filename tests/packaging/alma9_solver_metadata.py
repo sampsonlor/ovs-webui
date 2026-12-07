@@ -271,10 +271,12 @@ def materialize(arch, output, indices=None, objects=None, fetch=download, *, pro
     return receipt
 
 
-def verify_materialized(root, arch, expected, *, dry_solve=False):
-    profile = metadata_profile(HISTORICAL_PROFILE_NAME)
+def verify_materialized(root, arch, expected, *, dry_solve=False, profile_name=HISTORICAL_PROFILE_NAME):
+    profile = metadata_profile(profile_name)
     if dry_solve and expected == REFRESHED_PROFILE.receipts[arch]:
         profile = REFRESHED_PROFILE
+    if profile.receipts:
+        assets.require(expected == profile.receipts[arch], "reviewed solver metadata receipt differs")
     assets.require(root.resolve(strict=True) == root and assets.SHA256.fullmatch(expected) and
                    {p.name for p in root.iterdir()} == {RECEIPT, *profile.indexes[arch]}, "unexpected solver metadata root")
     raw = assets.read_asset(root / RECEIPT, assets.MAX_METADATA)

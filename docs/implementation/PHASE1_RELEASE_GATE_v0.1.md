@@ -150,3 +150,11 @@ Core Gate 覆盖声明的 userspace 和内核环境。DPDK、实际 NIC offload�
 | OpenFlow | `090691d` 的双架构各通过 13 项原生条件写入用例。同一守护进程的回执绑定精确请求，回复丢失后还需独立核对流表后态。守护进程重启后回执不可用。正式产品维持 Observe，生产独占授权和持久恢复由 #53 跟踪。 [双架构原件](https://github.com/sampsonlor/ovs-webui/actions/runs/47773308553#artifacts) |
 | RSTP 端口 | `090691d` 的常规见证两种架构各通过 9 项。amd64 严格校验在相邻端口 IPv6 地址事件后拒绝旧证明，arm64 在显式恢复阶段因目标端口 IPv6 地址事件拒绝新证明。端口写入继续关闭，持续归属和严格恢复由 #43 跟踪。 [双架构原件](https://github.com/sampsonlor/ovs-webui/actions/runs/47773283677#artifacts) |
 | AlmaLinux 9.9 | `55e125c` 的完整 RPM 作业在来宾启动前缺少已过期的历史解析归档。`090691d` 的双架构库存检查及 RPMDB 导出通过，固定签名仓库元数据不可用，重新采集未产生依赖解析证据。 [完整 RPM 作业](https://github.com/sampsonlor/ovs-webui/actions/runs/47773207530) · [库存与解析归档](https://github.com/sampsonlor/ovs-webui/actions/runs/47773564511#artifacts) |
+
+### AlmaLinux 9.9 固定签名输入复验
+
+`961a292` 的 amd64 和 arm64 在对应的签名 stock 镜像内完成同一次启动的
+库存、RPMDB 与只读 DNF 解析。两份选择均为五个 RPM，版本、大小、SHA-256、
+签名者及官方来源与历史软件包集合一致。本轮把新工作流、两个原生 Job、六份
+原始归档和两份下载核验回执固定在独立的手动试验配置中。
+[原始归档](https://github.com/sampsonlor/ovs-webui/actions/runs/47776942944#artifacts)
