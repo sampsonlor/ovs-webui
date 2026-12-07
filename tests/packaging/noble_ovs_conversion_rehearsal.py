@@ -14,9 +14,9 @@ import tarfile
 import tempfile
 
 from noble_ovs_transition_inputs import (
-    INRELEASE_SHA256, MAX_DEB, NATIVE_MACHINE, PACKAGES, REVIEWED_SNAPSHOT, SIGNER, SLOTS, open_deb_payload, require, require_native_host,
+    INRELEASE_SHA256, NATIVE_MACHINE, PACKAGES, REVIEWED_SNAPSHOT, SIGNER, SLOTS, open_deb_payload, require, require_native_host,
 )
-from ubuntu_ovs_debs import MAX_MEMBER, payload_files, unique_object
+from ubuntu_ovs_debs import MAX_DEB, MAX_MEMBER, payload_files, unique_object
 from ubuntu_qemu_pilot import download_archive_packages, ubuntu_sources
 
 

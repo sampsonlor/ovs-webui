@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 import noble_ovs_transition_inputs as inputs
+import ubuntu_qemu_pilot as pilot
 from ubuntu_ovs_debs import BINARIES, SCHEMA
 
 
@@ -163,7 +164,7 @@ class SnapshotTransportTests(unittest.TestCase):
                             self.curl_failed()
                         path.write_bytes(packed)
 
-                    with patch.object(inputs, "fetch", side_effect=transfer), redirect_stderr(StringIO()) as stderr:
+                    with patch.object(pilot, "fetch", side_effect=transfer), redirect_stderr(StringIO()) as stderr:
                         _, recovered = inputs.acquire_signed_index(Path(work), document, pocket, arch, coordinate)
                     self.assertEqual(recovered, plain)
                     self.assertEqual(attempted, [(f"{url_root}/Packages.xz", 510),
@@ -177,7 +178,7 @@ class SnapshotTransportTests(unittest.TestCase):
             def corrupt(url, path, maximum, *, timeout):
                 path.write_bytes(bytes(len(packed)))
 
-            with patch.object(inputs, "fetch", side_effect=corrupt) as transfer:
+            with patch.object(pilot, "fetch", side_effect=corrupt) as transfer:
                 with self.assertRaisesRegex(RuntimeError, "signed compressed Packages differs"):
                     inputs.acquire_signed_index(Path(work), document, POCKET, ARCH, coordinate)
                 transfer.assert_called_once()
@@ -185,7 +186,7 @@ class SnapshotTransportTests(unittest.TestCase):
         for advertisement in ("", "Acquire-By-Hash: no\n", "Acquire-By-Hash: yes\nAcquire-By-Hash: yes\n"):
             with self.subTest(advertisement=advertisement), tempfile.TemporaryDirectory() as work:
                 document, _, _, _ = self.index(POCKET, ARCH, by_hash=advertisement)
-                with patch.object(inputs, "fetch", side_effect=lambda *_args, **_kw: self.curl_failed()) as transfer:
+                with patch.object(pilot, "fetch", side_effect=lambda *_args, **_kw: self.curl_failed()) as transfer:
                     with self.assertRaisesRegex(inputs.SnapshotTransportError, f"{coordinate}: .*transfer failed"):
                         inputs.acquire_signed_index(Path(work), document, POCKET, ARCH, coordinate)
                     transfer.assert_called_once()
@@ -194,7 +195,7 @@ class SnapshotTransportTests(unittest.TestCase):
         document, _, _, _ = self.index(POCKET, ARCH)
         for code in (60, 63):
             with self.subTest(curl=code), tempfile.TemporaryDirectory() as work:
-                with patch.object(inputs, "fetch", side_effect=lambda *_args, **_kw: self.curl_failed(code)) as fetch:
+                with patch.object(pilot, "fetch", side_effect=lambda *_args, **_kw: self.curl_failed(code)) as fetch:
                     with self.assertRaisesRegex(RuntimeError, rf"transfer failed \(curl {code}\)") as rejected:
                         inputs.acquire_signed_index(Path(work), document, POCKET, ARCH, f"{ARCH}/prior/{POCKET}")
                     self.assertNotIsInstance(rejected.exception, inputs.SnapshotTransportError)
@@ -208,18 +209,75 @@ class SnapshotTransportTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(["curl"], timeout=timeout)
             path.write_bytes(bytes(len(packed)))
 
-        with tempfile.TemporaryDirectory() as work, patch.object(inputs, "fetch", side_effect=transfer) as fetch, redirect_stderr(StringIO()):
+        with tempfile.TemporaryDirectory() as work, patch.object(pilot, "fetch", side_effect=transfer) as fetch, redirect_stderr(StringIO()):
             with self.assertRaisesRegex(RuntimeError, "signed compressed Packages differs"):
                 inputs.acquire_signed_index(Path(work), document, POCKET, ARCH, f"{ARCH}/prior/{POCKET}")
             self.assertEqual(fetch.call_count, 2)
 
-    def test_release_download_names_exact_object_and_does_not_choose_another_source(self):
-        coordinate = f"{ARCH}/prior/{POCKET}"
-        resource = f"dists/{POCKET}/InRelease"
-        with patch.object(inputs, "fetch", side_effect=lambda *_args, **_kw: self.curl_failed()) as fetch:
-            with self.assertRaisesRegex(inputs.SnapshotTransportError, f"{coordinate}: {resource}"):
-                inputs.snapshot_fetch(resource, Path("InRelease"), inputs.MAX_RELEASE, coordinate)
-            fetch.assert_called_once_with(f"{inputs.ARCHIVE}/{resource}", Path("InRelease"), inputs.MAX_RELEASE, timeout=510)
+    def test_release_outage_uses_the_archive_only_for_noble_ga(self):
+        for pocket in ("noble-security", "noble-updates"):
+            coordinate = f"{ARCH}/prior/{pocket}"
+            resource = f"dists/{pocket}/InRelease"
+            with self.subTest(pocket=pocket), patch.object(pilot, "fetch", side_effect=lambda *_args, **_kw: self.curl_failed()) as fetch, \
+                    patch.object(inputs, "fetch") as archive, patch.object(inputs, "command") as gpgv:
+                with self.assertRaisesRegex(inputs.SnapshotTransportError, f"{coordinate}: {resource}"):
+                    inputs.acquire_signed_release(Path("."), pocket, ARCH, coordinate)
+                fetch.assert_called_once_with(f"{inputs.ARCHIVE}/{resource}", Path("InRelease"), inputs.MAX_RELEASE, timeout=510)
+                archive.assert_not_called()
+                gpgv.assert_not_called()
+
+    def test_ga_release_recovery_preserves_exact_bytes_and_signer(self):
+        pocket, arch = "noble", "arm64"
+        data = b"original signed Noble GA InRelease"
+        checksum = hashlib.sha256(data).hexdigest()
+        clear = release(pocket, arch)
+        with tempfile.TemporaryDirectory() as work, patch.dict(inputs.INRELEASE_SHA256, {pocket: checksum}), redirect_stderr(StringIO()):
+            directory = Path(work)
+            signed = directory / "InRelease"
+            body = directory / "Release"
+
+            def snapshot(_url, destination, _maximum, *, timeout):
+                destination.write_bytes(b"incomplete")
+                self.curl_failed()
+
+            def archive(_url, destination, _maximum, *, timeout):
+                self.assertFalse(destination.exists())
+                destination.write_bytes(data)
+
+            def verify(args, cwd, *, timeout):
+                self.assertEqual(args, ["/usr/bin/gpgv", "--homedir", str(directory), "--status-fd", "1",
+                                        "--keyring", str(inputs.KEYRING), "--output", str(body), str(signed)])
+                self.assertEqual((cwd, timeout), (directory, 20))
+                self.assertEqual(signed.read_bytes(), data)
+                body.write_text(clear, encoding="utf-8")
+                return f"[GNUPG:] VALIDSIG {inputs.SIGNER} 2024-04-25"
+
+            with patch.object(pilot, "fetch", side_effect=snapshot) as primary, patch.object(inputs, "fetch", side_effect=archive) as fallback, \
+                    patch.object(inputs, "command", side_effect=verify) as gpgv:
+                self.assertEqual(inputs.acquire_signed_release(directory, pocket, arch, "arm64/prior/noble"), (checksum, body))
+                self.assertEqual(body.read_text(encoding="utf-8"), clear)
+                primary.assert_called_once_with(f"{inputs.ARCHIVE}/dists/noble/InRelease", signed, inputs.MAX_RELEASE, timeout=510)
+                fallback.assert_called_once_with("https://ports.ubuntu.com/ubuntu-ports/dists/noble/InRelease", signed,
+                                                 inputs.MAX_RELEASE, timeout=60)
+                gpgv.assert_called_once()
+
+    def test_ga_release_rejects_corruption_from_each_source(self):
+        for fallback_used in (False, True):
+            with self.subTest(fallback=fallback_used), tempfile.TemporaryDirectory() as work, redirect_stderr(StringIO()):
+                def snapshot(_url, destination, _maximum, *, timeout):
+                    if fallback_used:
+                        self.curl_failed()
+                    destination.write_bytes(b"unreviewed snapshot release")
+
+                def archive(_url, destination, _maximum, *, timeout):
+                    destination.write_bytes(b"unreviewed archive release")
+
+                with patch.object(pilot, "fetch", side_effect=snapshot), patch.object(inputs, "fetch", side_effect=archive) as fallback, \
+                        patch.object(inputs, "command") as gpgv:
+                    with self.assertRaisesRegex(RuntimeError, "reviewed exact InRelease bytes differ"):
+                        inputs.acquire_signed_release(Path(work), "noble", "arm64", "arm64/prior/noble")
+                    self.assertEqual(fallback.call_count, int(fallback_used))
+                    gpgv.assert_not_called()
 
     def test_deb_transfer_falls_back_to_the_matching_pool_and_checks_exact_bytes(self):
         data = b"reviewed native DEB"
@@ -239,8 +297,8 @@ class SnapshotTransportTests(unittest.TestCase):
                         self.curl_failed()
                     path.write_bytes(data)
 
-                with patch.object(inputs, "fetch", side_effect=transfer), redirect_stderr(StringIO()):
-                    inputs.acquire_signed_deb(destination, package, arch, f"{arch}/candidate/noble-updates")
+                with patch.object(pilot, "fetch", side_effect=transfer), redirect_stderr(StringIO()):
+                    inputs.acquire_ubuntu_deb(destination, package, arch, f"{arch}/candidate/noble-updates", timeout=510)
                 self.assertEqual(attempts, [(f"{inputs.ARCHIVE}/{resource}", 510), (f"{origin}/{resource}", 60)])
                 self.assertEqual(destination.read_bytes(), data)
 
@@ -256,14 +314,14 @@ class SnapshotTransportTests(unittest.TestCase):
                         self.curl_failed()
                     path.write_bytes(b"bad")
 
-                with self.subTest(snapshot_fails=snapshot_fails), patch.object(inputs, "fetch", side_effect=wrong_bytes) as fetch:
-                    with self.assertRaisesRegex(RuntimeError, "downloaded OVS DEB differs from signed index"):
-                        inputs.acquire_signed_deb(destination, package, "arm64", "arm64/candidate/noble-updates")
+                with self.subTest(snapshot_fails=snapshot_fails), patch.object(pilot, "fetch", side_effect=wrong_bytes) as fetch:
+                    with self.assertRaisesRegex(RuntimeError, "downloaded DEB differs from authenticated index"):
+                        inputs.acquire_ubuntu_deb(destination, package, "arm64", "arm64/candidate/noble-updates", timeout=510)
                     self.assertEqual(fetch.call_count, 2 if snapshot_fails else 1)
 
-            with patch.object(inputs, "fetch", side_effect=lambda *_args, **_kwargs: self.curl_failed(60)) as fetch:
+            with patch.object(pilot, "fetch", side_effect=lambda *_args, **_kwargs: self.curl_failed(60)) as fetch:
                 with self.assertRaisesRegex(RuntimeError, "transfer failed \\(curl 60\\)"):
-                    inputs.acquire_signed_deb(destination, package, "arm64", "arm64/candidate/noble-updates")
+                    inputs.acquire_ubuntu_deb(destination, package, "arm64", "arm64/candidate/noble-updates", timeout=510)
                 fetch.assert_called_once()
 
 

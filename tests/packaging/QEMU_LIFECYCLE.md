@@ -132,8 +132,11 @@ each use fresh VMs on runners of the matching architecture.
 After the build and inspection jobs pass, each cell reads its architecture's
 package pair from the same run and checks the candidate commit against the checkout.
 Each Ubuntu job pins the Canonical cloud build and image SHA-256 in
-`ubuntu_qemu_pilot.py`, checks Canonical's manifest signature, and obtains
+`ubuntu_qemu_pilot.py`, checks Canonical's manifest signature, and selects
 the five OVS packages from a fixed authenticated Noble Archive snapshot.
+For a failed DEB transfer, the runner tries the same filename in the
+architecture's Canonical package pool, then in Ubuntu's primary Launchpad archive.
+The bytes must match the size and SHA-256 in the authenticated snapshot index before entering the guest.
 Package versions and SHA-256 values are retained with the guest evidence.
 The amd64 runner uses the 20261017 Standard cloud image. The arm64 runner
 uses the 20260926 Standard cloud image and its stock SSH service.

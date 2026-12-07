@@ -14,12 +14,12 @@ import sys
 import tarfile
 import tempfile
 
-from ubuntu_ovs_debs import MAX_DEB, MAX_TAR, SHA256, payload_files, unique_object
-from ubuntu_qemu_pilot import ARCHIVE, SNAPSHOT, command, digest, fetch, package_metadata, require
+from ubuntu_ovs_debs import MAX_TAR, SHA256, payload_files, unique_object
+from ubuntu_qemu_pilot import (ARCHIVE, SNAPSHOT, UBUNTU_PACKAGE_POOL, SnapshotTransportError, acquire_ubuntu_deb,
+                               command, digest, fetch, package_metadata, require, snapshot_fetch)
 
 
 NATIVE_MACHINE = {"amd64": "x86_64", "arm64": "aarch64"}
-DEB_ARCHIVE = {"amd64": "https://archive.ubuntu.com/ubuntu", "arm64": "https://ports.ubuntu.com/ubuntu-ports"}
 REVIEWED_SNAPSHOT = "20261126T000000Z"
 SIGNER = "F6ECB3762474EDA9D21B7022871920D1991BC93C"
 KEYRING = Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
@@ -50,8 +50,6 @@ MAX_RELEASE = 512 << 10
 MAX_INDEX = 12 << 20
 MAX_OPEN_INDEX = 32 << 20
 INDEX_FALLBACK_TIMEOUT = 60
-# curl connection, partial, HTTP, timeout, empty reply and stream errors.
-CURL_TRANSFER_ERRORS = frozenset((7, 18, 22, 28, 52, 55, 56, 92))
 
 
 def require_native_host(arch):
@@ -168,25 +166,6 @@ def inspect_payload(archive, package, arch):
     return files
 
 
-class SnapshotTransportError(RuntimeError):
-    """The fixed Ubuntu Snapshot object could not be transferred."""
-
-
-def snapshot_fetch(resource, destination, maximum, coordinate, *, timeout=510):
-    try:
-        fetch(f"{ARCHIVE}/{resource}", destination, maximum, timeout=timeout)
-    except subprocess.TimeoutExpired as error:
-        raise SnapshotTransportError(f"{coordinate}: {resource} download timed out") from error
-    except RuntimeError as error:
-        if not isinstance(error.__cause__, subprocess.CalledProcessError):
-            raise
-        code = error.__cause__.returncode
-        message = f"{coordinate}: {resource} transfer failed (curl {code})"
-        if code not in CURL_TRANSFER_ERRORS:
-            raise RuntimeError(message) from error
-        raise SnapshotTransportError(message) from error
-
-
 def acquire_signed_index(directory, release, pocket, arch, coordinate):
     index = release_index(release, pocket, arch)
     package_path = f"main/binary-{arch}/Packages"
@@ -211,29 +190,29 @@ def acquire_signed_index(directory, release, pocket, arch, coordinate):
     return index, raw
 
 
-def acquire_signed_deb(path, package, arch, coordinate):
-    resource = package["archive_filename"]
-    maximum = min(MAX_DEB, package["size"])
-    try:
-        snapshot_fetch(resource, path, maximum, coordinate)
-    except SnapshotTransportError as error:
-        path.unlink(missing_ok=True)
-        print(f"Noble snapshot {error}. Trying the same DEB in the Ubuntu archive pool.", file=sys.stderr, flush=True)
-        fetch(f"{DEB_ARCHIVE[arch]}/{resource}", path, maximum, timeout=60)
-    require(path.stat().st_size == package["size"] and digest(path) == package["sha256"],
-            "downloaded OVS DEB differs from signed index")
-
-
-def acquire_slot(directory, pocket, version, arch, *, stock_apt=False):
-    coordinate = f"{arch}/{directory.name}/{pocket}"
+def acquire_signed_release(directory, pocket, arch, coordinate):
     signed, body = directory / "InRelease", directory / "Release"
-    snapshot_fetch(f"dists/{pocket}/InRelease", signed, MAX_RELEASE, coordinate)
+    resource = f"dists/{pocket}/InRelease"
+    try:
+        snapshot_fetch(resource, signed, MAX_RELEASE, coordinate)
+    except SnapshotTransportError as error:
+        if pocket != "noble":
+            raise
+        signed.unlink(missing_ok=True)
+        print(f"Noble snapshot {error}. Trying the Ubuntu archive GA InRelease.", file=sys.stderr, flush=True)
+        fetch(f"{UBUNTU_PACKAGE_POOL[arch]}/{resource}", signed, MAX_RELEASE, timeout=60)
     signed_digest = digest(signed)
     require(signed_digest == INRELEASE_SHA256[pocket], "reviewed exact InRelease bytes differ")
     status = command(["/usr/bin/gpgv", "--homedir", str(directory), "--status-fd", "1", "--keyring", str(KEYRING), "--output",
                       str(body), str(signed)], directory, timeout=20)
     signers = [line.split()[2] for line in status.splitlines() if line.startswith("[GNUPG:] VALIDSIG ")]
     require(signers == [SIGNER] and 0 < body.stat().st_size <= MAX_RELEASE, "reviewed Ubuntu archive signer differs")
+    return signed_digest, body
+
+
+def acquire_slot(directory, pocket, version, arch, *, stock_apt=False):
+    coordinate = f"{arch}/{directory.name}/{pocket}"
+    signed_digest, body = acquire_signed_release(directory, pocket, arch, coordinate)
     index, raw = acquire_signed_index(directory, body.read_text(encoding="utf-8"), pocket, arch, coordinate)
     packages = selected_packages(raw.decode("utf-8"), version, arch, stock_apt=stock_apt)
     if stock_apt:
@@ -241,7 +220,7 @@ def acquire_slot(directory, pocket, version, arch, *, stock_apt=False):
     stock = {}
     for name, package in packages.items():
         path = directory / (name + ".deb")
-        acquire_signed_deb(path, package, arch, coordinate)
+        acquire_ubuntu_deb(path, package, arch, coordinate, timeout=510)
         if stock_apt:
             control = command(["/usr/bin/dpkg-deb", "--field", str(path)], directory, timeout=10)
             stock[name] = stock_package_record(package, control)
