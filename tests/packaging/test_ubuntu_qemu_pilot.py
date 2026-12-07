@@ -1,5 +1,9 @@
+from contextlib import redirect_stderr
+import hashlib
+from io import StringIO
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -8,6 +12,18 @@ import ubuntu_qemu_pilot as pilot
 
 
 class UbuntuPilotInputTests(unittest.TestCase):
+    def test_archive_sources_use_only_the_reviewed_dependency_suites(self):
+        for arch, firmware_only, suites in (("amd64", False, "noble noble-updates"),
+                                            ("arm64", False, "noble noble-updates"),
+                                            ("arm64", True, "noble-updates")):
+            with self.subTest(arch=arch, firmware_only=firmware_only):
+                source = pilot.ubuntu_sources(arch, firmware_only=firmware_only)
+                fields = dict(line.split(": ", 1) for line in source.splitlines())
+                self.assertEqual(fields["Suites"], suites)
+                self.assertEqual(fields["URIs"], f"{pilot.ARCHIVE}/")
+                self.assertEqual(fields["Signed-By"], "/usr/share/keyrings/ubuntu-archive-keyring.gpg")
+                self.assertEqual(fields["Architectures"], arch)
+
     def test_cloud_signature_and_dated_image_digest_are_both_required(self):
         sums = "".join(f"{checksum} *{pilot.image_name(arch)}\n" for arch, checksum in pilot.IMAGE_SHA256.items())
         statuses = {arch: f"[GNUPG:] VALIDSIG {pilot.CLOUD_KEY} {day} 1792269190 0 4 0 1 10 00 {pilot.CLOUD_KEY}\n"
@@ -40,11 +56,77 @@ class UbuntuPilotInputTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "one native"):
                 pilot.package_metadata(bad, "libxdp1", "1.4.2-1ubuntu4", "amd64")
         for bad in (metadata.replace("pool/main", "pool/../main"), metadata.replace("pool/main", "pool/universe"),
-                    metadata.replace("61440", "999999999")):
+                    metadata.replace("61440", "999999999"), metadata.replace("xdp-tools/lib", "xdp-tools/%2e/lib"),
+                    metadata.replace("xdp-tools/lib", "xdp-tools/[1-2]/lib")):
             with self.assertRaisesRegex(RuntimeError, "archive identity"):
                 pilot.package_metadata(bad, "libxdp1", "1.4.2-1ubuntu4", "amd64")
         with self.assertRaisesRegex(RuntimeError, "archive identity"):
             pilot.package_metadata(metadata, "libxdp1", "1.4.2-1ubuntu5", "amd64")
+
+    def test_native_dependencies_retry_after_authenticated_selection(self):
+        name, arch, version = "libunbound8", "arm64", pilot.PACKAGE_VERSIONS["libunbound8"]
+        body = b"exact authenticated dependency"
+        resource = f"pool/main/u/unbound/{name}_{version}_{arch}.deb"
+        checksum = hashlib.sha256(body).hexdigest()
+        metadata = (f"Package: {name}\nArchitecture: {arch}\nVersion: {version}\n"
+                    f"Filename: {resource}\nSize: {len(body)}\nSHA256: {checksum}\n")
+        steps = []
+
+        def apt(args, cwd, **options):
+            steps.append((args[0], args[-1]))
+            return metadata if args[0] == "apt-cache" else ""
+
+        def transfer(url, destination, maximum, *, timeout):
+            steps.append((url, timeout))
+            self.assertEqual(maximum, len(body))
+            self.assertFalse(destination.exists())
+            if url.startswith(pilot.ARCHIVE):
+                destination.write_bytes(b"partial")
+                raise RuntimeError("curl exited with status 22") from subprocess.CalledProcessError(22, ["curl"])
+            destination.write_bytes(body)
+
+        with tempfile.TemporaryDirectory() as directory, redirect_stderr(StringIO()), \
+                patch.object(pilot, "command", side_effect=apt), patch.object(pilot, "fetch", side_effect=transfer):
+            work = Path(directory)
+            selected = pilot.download_archive_packages(work, arch, "ubuntu", pilot.ubuntu_sources(arch), {name: version})
+            self.assertEqual(selected[name]["sha256"], checksum)
+            self.assertEqual((work / f"{name}.deb").read_bytes(), body)
+        self.assertEqual(steps, [("apt-get", "update"), ("apt-cache", f"{name}:{arch}={version}"),
+                                 (f"{pilot.ARCHIVE}/{resource}", 90),
+                                 (f"https://ports.ubuntu.com/ubuntu-ports/{resource}", 60)])
+
+    def test_snapshot_metadata_failure_stops_before_any_deb_transfer(self):
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(pilot, "command", side_effect=RuntimeError("fixed snapshot update failed")) as apt, \
+                patch.object(pilot, "fetch") as fetch, redirect_stderr(StringIO()):
+            with self.assertRaisesRegex(RuntimeError, "fixed snapshot update failed"):
+                pilot.download_archive_packages(Path(directory), "arm64", "ubuntu", pilot.ubuntu_sources("arm64"),
+                                                pilot.PACKAGE_VERSIONS)
+            apt.assert_called_once()
+            fetch.assert_not_called()
+
+    def test_superseded_deb_can_be_retrieved_from_the_primary_archive(self):
+        body = b"exact superseded dependency"
+        filename = "libevent-2.1-7t64_2.1.12-stable-9ubuntu2.2_amd64.deb"
+        resource = f"pool/main/libe/libevent/{filename}"
+        checksum = hashlib.sha256(body).hexdigest()
+        fields = {"archive_filename": resource, "size": len(body), "sha256": checksum}
+        sources = [f"{pilot.ARCHIVE}/{resource}", f"https://archive.ubuntu.com/ubuntu/{resource}",
+                   f"https://launchpad.net/ubuntu/+archive/primary/+files/{filename}"]
+        attempts = []
+
+        def transfer(url, path, maximum, *, timeout):
+            attempts.append(url)
+            if url in sources[:2]:
+                raise RuntimeError("curl exited with status 22") from subprocess.CalledProcessError(22, ["curl"])
+            path.write_bytes(body)
+
+        with tempfile.TemporaryDirectory() as directory, redirect_stderr(StringIO()), \
+                patch.object(pilot, "fetch", side_effect=transfer):
+            path = Path(directory) / filename
+            pilot.acquire_ubuntu_deb(path, fields, "amd64", "amd64/libevent-2.1-7t64")
+            self.assertEqual(path.read_bytes(), body)
+        self.assertEqual(attempts, sources)
 
     def test_workflow_artifact_requires_exact_commits_names_and_bytes(self):
         candidate = "a" * 40

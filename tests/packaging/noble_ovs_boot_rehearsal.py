@@ -345,7 +345,8 @@ def guest_candidate_apt_plan(work, endpoint, nonce, identity):
 
 
 def stage_arm_firmware(work):
-    selected = noble.download_archive_packages(work, "arm64", "ubuntu", noble.ubuntu_sources("arm64"),
+    selected = noble.download_archive_packages(work, "arm64", "ubuntu",
+                                               noble.ubuntu_sources("arm64", firmware_only=True),
                                                {noble.FIRMWARE_PACKAGE: noble.FIRMWARE_VERSION})
     _, evidence = noble.stage_firmware(work, selected[noble.FIRMWARE_PACKAGE])
     for role, filename in noble.FIRMWARE_FILES.items():

@@ -1,0 +1,50 @@
+{
+  "architectures": {
+    "amd64": {
+      "acquisition_sha256": "4c56533f1e7552e68409bfbf3d4f0cd7f5edff8cc3197b8ae6ac9bf6b941f28e",
+      "artifacts": {
+        "report": {
+          "id": 16041450797,
+          "sha256": "246f6d07b83fa49c6f6ecba1b7013105302201dd56abdcea547cdad4652009f4"
+        },
+        "rpmdb": {
+          "id": 16041485717,
+          "sha256": "8b349eba130d45dcd5d86aa171d3228e81a6ba6ba46907aad7a63aa8c00ff2bc"
+        },
+        "solver": {
+          "id": 16041331204,
+          "sha256": "70ca3f75b3bca482dbe00c6c79e550a12871f190a798558b68e46d27f9d2f6b0"
+        }
+      },
+      "metadata_sha256": "eda60851f12b3b8b5ba52989d2f9cd9ed10e7ae115b735082082e36899baf67f",
+      "native_job_id": 146486362137,
+      "solver_sha256": "191c7468b2505ff81ed6e55003c327776357b52a6eb57763c095d33bea3374c3"
+    },
+    "arm64": {
+      "acquisition_sha256": "909cfba35de6c288e8ce6a9a8d93759e5024da33c812ecc4681de61d77513137",
+      "artifacts": {
+        "report": {
+          "id": 16040931995,
+          "sha256": "b381611e39d0efd2062a71630a1b7698cec9c64e321abbcfd8cf7bb0f228a15c"
+        },
+        "rpmdb": {
+          "id": 16040572360,
+          "sha256": "c490d9c7ad1cc1517e8359ecc8304f9723570e65da0ee7dc45b3349a32f2f1db"
+        },
+        "solver": {
+          "id": 16041161387,
+          "sha256": "a8f241b1a19f27d107f57b25a8f38eb7bd150081e4817f2db1109fea827ac2d1"
+        }
+      },
+      "metadata_sha256": "ec45d006accf68ea0832abb94ba72533a4b59055ad4c839a057cad7dd2172e06",
+      "native_job_id": 146486361608,
+      "solver_sha256": "eb103648e54240ba12cb6be197d3c175e04aff2552c6c7520b4f985c98067766"
+    }
+  },
+  "event": "workflow_dispatch",
+  "head": "961a2922c2bd5aabca675028fe93970e33319ea8",
+  "run_attempt": 1,
+  "run_id": 47776942944,
+  "scope": "alma-hosted-rpm-acquisition-only",
+  "verification_sha256": "e0c1f57a8555debda5a1a9f669265b3eab448dcbd2d22f0c81a5b668c6c1356a"
+}

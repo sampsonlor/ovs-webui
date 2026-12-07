@@ -773,6 +773,12 @@ def auth_fixture_request(step, expected, path, body, **options):
     return reply
 
 
+def fresh_request_id():
+    value = (int(time.time() * 1000) << 80) | secrets.randbits(80)
+    value = (value & ~(15 << 76) & ~(3 << 62)) | (7 << 76) | (2 << 62)
+    return str(uuid.UUID(int=value))
+
+
 def seed_management(password):
     # Receive the bounded application response without replaying a request.
     _, session, headers = auth_fixture_request("login", 201, "/api/v1/sessions",
@@ -780,9 +786,7 @@ def seed_management(password):
     cookie = headers["Set-Cookie"].split(";", 1)[0]
     _, elevated, _ = auth_fixture_request("elevation", 200, "/api/v1/session/reauthentication",
                                          {"password": password}, cookie=cookie, csrf=session["csrf_token"])
-    value = (int(time.time() * 1000) << 80) | secrets.randbits(80)
-    value = (value & ~(15 << 76) & ~(3 << 62)) | (7 << 76) | (2 << 62)
-    request = str(uuid.UUID(int=value))
+    request = fresh_request_id()
     epoch = elevated["request_epochs"]["management"]
     _, token, _ = auth_fixture_request("token", 201, "/api/v1/tokens",
                                       {"request_id": request, "name": "synthetic-package-fixture",
@@ -891,7 +895,7 @@ def install_clean(kind, package, *, progress=exercise_stage):
 
 
 def candidate_fresh_install(args, host):
-    from guide_rehearsal import FRESH_INITIALIZATION_PHASE, verify_fresh_inventory
+    from guide_rehearsal import FRESH_INITIALIZATION_PHASE, OPERATOR_GUIDE, exercise_fresh_token, verify_fresh_inventory
 
     require_clean_application(ROOT / args.nonce)
     package_query = ("dpkg-query", "--show", "--showformat=${db:Status-Abbrev} ${Version}", NAME)
@@ -945,13 +949,19 @@ def candidate_fresh_install(args, host):
             pages[table] = page
             native[table] = {row["name"]: row["_uuid"][1] for row in ovs_rows(table, "_uuid,name")}
         topology = verify_fresh_inventory(inventory, pages, native, native_root)
-        require(ovs_config() == configuration and ovs_identity() == processes and fixture_ovs_root() == native_root,
-                "fresh candidate installation changed the isolated OVS instance")
         progress("inventory-verified")
+        port = next(row for row in pages["Port"]["items"] if row["name"] == "ci-pkg-in")
+        scoped_token = exercise_fresh_token(reviewed_guide(OPERATOR_GUIDE, args.operator_guide_sha256), package, api,
+                                            credentials=(cookie, password, current), observed_port=port,
+                                            request_id=fresh_request_id)
+        progress("scoped-token-verified")
+        require(ovs_config() == configuration and ovs_identity() == processes and fixture_ovs_root() == native_root,
+                "fresh candidate installation or token workflow changed the isolated OVS instance")
 
     print(json.dumps({
         "host": host, "boot_id": BOOT_ID.read_text().strip(), "format": "deb", "candidate": package,
-        "candidate_initialization": initialization, "package_absent_before_install": True,
+        "candidate_initialization": initialization, "candidate_scoped_token": scoped_token,
+        "package_absent_before_install": True,
         "tls_verified": True, "healthz": 200, "readyz": 200, "runtime": 200, "local_login": 201, "current_session": 200,
         "current_inventory": topology, "ovs_version": output("ovs-vswitchd", "--version").splitlines()[0],
         "ovs_config_sha256": configuration, "forwarding_samples": witness["samples"],

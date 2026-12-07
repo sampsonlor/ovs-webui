@@ -400,8 +400,10 @@ jobs:
           auth_services='^(TestShared|TestRunningCancellation|TestEvidence|TestLegacy|TestExecution|TestTLS|TestVerifiedAuth|TestLinkLACPDiagnostic|TestSupportBundle|TestAuthSupportBundle)'
           mirror_authority='^TestMirrorKeepsExplicitCapabilityCurrentCeilingAndRootAuthority$'
           switching_authority='^(TestIsolation|TestInterface|TestTopology|TestMulticast|TestSpanningTree|TestStaticTunnel)'
-          protected_navigation='^(TestManagerNavigationReadDispatchAndCredentialFence|TestOpenFlowObserveProviderCannotAdmitWrites)$'
-          go test -json -race -count=1 -timeout=180s -skip "$formal_validation|$account_and_runtime|$auth_services|^TestSafeApply|$mirror_authority|$switching_authority|$protected_navigation" "$auth_package" | tee -a test-results/go-tests.json
+          protected_navigation='^(TestManagerNavigationReadDispatchAndCredentialFence$|TestOpenFlow)'
+          local_aaa='^TestLocalAAA'
+          staged_tacacs='^TestStagedTACACSBinding'
+          go test -json -race -count=1 -timeout=180s -skip "$formal_validation|$account_and_runtime|$auth_services|^TestSafeApply|$mirror_authority|$switching_authority|$protected_navigation|$local_aaa|$staged_tacacs" "$auth_package" | tee -a test-results/go-tests.json
           go test -json -race -count=1 -timeout=180s -run "$formal_validation" "$auth_package" | tee -a test-results/go-tests.json
           go test -json -race -count=1 -timeout=180s -run "$account_and_runtime" "$auth_package" | tee -a test-results/go-tests.json
           go test -json -race -count=1 -timeout=180s -run "$auth_services" "$auth_package" | tee -a test-results/go-tests.json
@@ -409,6 +411,8 @@ jobs:
           go test -json -race -count=1 -timeout=180s -run "$mirror_authority" "$auth_package" | tee -a test-results/go-tests.json
           go test -json -race -count=1 -timeout=180s -run "$switching_authority" "$auth_package" | tee -a test-results/go-tests.json
           go test -json -race -count=1 -timeout=180s -run "$protected_navigation" "$auth_package" | tee -a test-results/go-tests.json
+          go test -json -race -count=1 -timeout=180s -run "$local_aaa" "$auth_package" | tee -a test-results/go-tests.json
+          go test -json -race -count=1 -timeout=180s -run "$staged_tacacs" "$auth_package" | tee -a test-results/go-tests.json
           # Force the worker-held-lock admission regression repeatedly without
           # increasing timeouts or counting these runs as unique suite tests.
           go test -json -race -count=10 -timeout=180s -run '^TestSafeApplyAppliedGateConfirmAndSingleLKG$' "$auth_package" | tee test-results/go-safe-admission.json
@@ -947,7 +951,8 @@ jobs:
   ovs-witness:
     name: OVS ${{ matrix.version }} read-only witness (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
+    # The 3.3.9 cell also builds the services and runs the native Chromium suite.
+    timeout-minutes: ${{ matrix.version == '3.3.9' && 50 || 35 }}
     strategy:
       fail-fast: false
       matrix:

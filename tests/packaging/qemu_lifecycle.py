@@ -122,6 +122,7 @@ GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
                                      "candidate-fresh-installed-versions-verified", "candidate-fresh-app-admin-initialized",
                                      "candidate-fresh-app-services-started", "candidate-fresh-https-verified",
                                      "candidate-fresh-session-verified", "candidate-fresh-inventory-verified",
+                                     "candidate-fresh-scoped-token-verified",
                                      "reboot-identity-verified", "boot-forwarding-verified",
                                      "restore-isolation-negative-cases-verified", "restore-isolation-masks-installed",
                                      "restore-isolation-fresh-preflight-verified", "restore-isolation-persistent-masks-verified",
@@ -996,7 +997,7 @@ def exercise(work, port, args, nonce, before, offline_ovs=None, *, readonly_rows
 
 
 def fresh_candidate_trial(work, port, args, nonce, before, offline_ovs, guide_digests):
-    from guide_rehearsal import FRESH_INITIALIZATION_PHASE, OPERATOR_GUIDE, UUID4, accept_evidence
+    from guide_rehearsal import FRESH_INITIALIZATION_PHASE, OPERATOR_GUIDE, UUID4, accept_evidence, accept_fresh_token_evidence
 
     prepare_package_guest(work, port, args, nonce, before, guide_digests=guide_digests)
     if offline_ovs:
@@ -1013,8 +1014,8 @@ def fresh_candidate_trial(work, port, args, nonce, before, offline_ovs, guide_di
     package = report["candidate"]
     fixed = {"format": "deb", "package_absent_before_install": True, "tls_verified": True, "healthz": 200,
              "readyz": 200, "runtime": 200, "local_login": 201, "current_session": 200}
-    required = {*fixed, "host", "boot_id", "candidate", "candidate_initialization", "current_inventory",
-                "ovs_version", "ovs_config_sha256", "forwarding_samples"}
+    required = {*fixed, "host", "boot_id", "candidate", "candidate_initialization", "candidate_scoped_token",
+                "current_inventory", "ovs_version", "ovs_config_sha256", "forwarding_samples"}
     require(set(report) == required and all(report[key] == value for key, value in fixed.items()) and
             report["boot_id"] == before["boot_id"] and all(report["host"][key] == before[key] for key in ("arch", "distribution", "release")) and
             package["sha256"] == args.candidate_sha256 and report["forwarding_samples"] > 0 and
@@ -1027,6 +1028,7 @@ def fresh_candidate_trial(work, port, args, nonce, before, offline_ovs, guide_di
             re.fullmatch(UUID4, topology["instance_generation"]) and re.fullmatch(UUID4, topology["ovsdb_root"]),
             "fresh candidate inventory evidence differs")
     accept_evidence(FRESH_INITIALIZATION_PHASE, checksum, package, report["candidate_initialization"])
+    accept_fresh_token_evidence(checksum, package, report["candidate_scoped_token"])
     return report
 
 

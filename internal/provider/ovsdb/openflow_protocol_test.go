@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sampsonlor/ovs-webui/internal/apitypes"
+	"github.com/sampsonlor/ovs-webui/internal/inventory"
 )
 
 const openFlowTestBridge = "34183630-17e5-4254-ba76-000000000001"
@@ -290,4 +291,52 @@ func flowTestRow() []byte {
 	row = append(row, 0, 4, 0, 16, 0, 0, 0, 0, 0, 17, 0, 8, 0x81, 0, 0, 0)
 	ofOrder.PutUint16(row[:2], uint16(len(row)))
 	return row
+}
+
+func TestOpenFlowFinalInventoryRejectsSameGenerationSourceChanges(t *testing.T) {
+	before := inventory.OpenFlowBridgeSource{
+		Bridge: inventory.Binding{
+			ManagementID: openFlowTestBridge, Table: "Bridge", UUID: "34183630-17e5-4254-ba76-000000000002", State: "active",
+		},
+		Generation: "34183630-17e5-4254-ba76-000000000003", Name: "br-witness", DatapathID: openFlowTestDPID,
+		Evidence: inventory.Evidence{
+			Endpoint: "fixture", Database: "Open_vSwitch", Root: "34183630-17e5-4254-ba76-000000000004",
+			Schema: "reviewed-schema", Peer: "database-peer", Boot: "current-boot", ObservedAt: time.Now(),
+		},
+	}
+	before.Evidence.File.Device, before.Evidence.File.Inode = 4, 5
+	captured := OpenFlowSnapshot{
+		BridgeID: before.Bridge.ManagementID, InstanceGeneration: before.Generation, InventoryAuthority: before.Authority(),
+	}
+	unchanged := before
+	unchanged.Evidence.ObservedAt = unchanged.Evidence.ObservedAt.Add(time.Millisecond)
+	if !captured.MatchesInventory(unchanged) {
+		t.Fatal("a newer observation of the same source was rejected")
+	}
+	for _, test := range []struct {
+		name string
+		edit func(*inventory.OpenFlowBridgeSource)
+	}{
+		{"Bridge UUID", func(v *inventory.OpenFlowBridgeSource) { v.Bridge.UUID = "34183630-17e5-4254-ba76-000000000005" }},
+		{"Bridge name", func(v *inventory.OpenFlowBridgeSource) { v.Name = "br-other" }},
+		{"datapath ID", func(v *inventory.OpenFlowBridgeSource) { v.DatapathID++ }},
+		{"database peer", func(v *inventory.OpenFlowBridgeSource) { v.Evidence.Peer = "different-peer" }},
+		{"database root", func(v *inventory.OpenFlowBridgeSource) {
+			v.Evidence.Root = "34183630-17e5-4254-ba76-000000000006"
+		}},
+		{"file identity", func(v *inventory.OpenFlowBridgeSource) { v.Evidence.File.Inode++ }},
+		{"host boot", func(v *inventory.OpenFlowBridgeSource) { v.Evidence.Boot = "different-boot" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			changed := before
+			test.edit(&changed)
+			if captured.MatchesInventory(changed) {
+				t.Fatal("new source identity passed the final inventory gate")
+			}
+		})
+	}
+	captured.InventoryAuthority = ""
+	if captured.MatchesInventory(before) {
+		t.Fatal("a snapshot without its original inventory authority was accepted")
+	}
 }

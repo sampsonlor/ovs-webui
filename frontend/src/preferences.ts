@@ -70,6 +70,11 @@ const changeStateChinese = new Map<string, string>([
   ['preparing', '正在准备'], ['awaiting-confirmation', '等待确认'],
   ['confirmed', '已确认'], ['rollback-requested', '已请求回滚'], ['rolling-back', '正在回滚'],
   ['rolled-back', '已回滚'], ['rollback-conflict', '回滚冲突'], ['recovery-required', '需要恢复'],
+  ['known', '已知'], ['unknown', '未知'], ['outcome-unknown', '结果未知'],
+  ['not-started', '尚未开始'], ['committed', '已提交'], ['not-committed', '未提交'], ['ambiguous', '无法确定'],
+  ['applied', '已生效'], ['not-applied', '未生效'], ['pending', '等待中'],
+  ['healthy', '正常'], ['unhealthy', '异常'], ['degraded', '已降级'],
+  ['reachable', '可达'], ['unreachable', '不可达'],
 ]);
 
 export function changeStateLabel(locale: Locale, value: string): string {

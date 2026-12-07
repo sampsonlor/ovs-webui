@@ -148,7 +148,7 @@ func (r *Repository) readScopedOpenFlow(ctx context.Context, credential string, 
 			return apitypes.Fail(503, "OPENFLOW_INVENTORY_UNAVAILABLE")
 		}
 		witness, err := source.OpenFlowSource(ctx, bridgeID)
-		if err != nil || witness.Generation != captured.InstanceGeneration {
+		if err != nil || !captured.MatchesInventory(witness) {
 			return apitypes.Fail(409, "OPENFLOW_SCOPE_CHANGED")
 		}
 		if view.Snapshot.ID == "" {

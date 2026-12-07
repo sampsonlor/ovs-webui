@@ -1,0 +1,49 @@
+diff --git a/tac_plus-ng/main.c b/tac_plus-ng/main.c
+index a488cb8..850dec4 100644
+--- a/tac_plus-ng/main.c
++++ b/tac_plus-ng/main.c
+@@ -2083,6 +2083,36 @@ static void accept_control_check_tls(struct context *ctx, int cur __attribute__(
+ 	accept_control_check_tls_final(ctx);
+ }
+ 
++/*
++ * Experimental OVS WebUI fixture only. Set the verification mode on the
++ * accepted connection. The realm's SSL_CTX also serves other listeners.
++ */
++static void fixture_require_client_certificate(struct context *ctx)
++{
++    const char *opt_in = getenv("OVS_TACACS_FIXTURE_REQUIRE_CLIENT_CERT");
++    if (!opt_in || strcmp(opt_in, "1") || ctx->aaa_protocol != S_tacacs_tls ||
++	ctx->udp || !ctx->use_tls || ctx->use_dtls || ctx->use_tls_psk ||
++	ctx->tls_autodetect != TRISTATE_NO || ctx->tls_versions != (TLS1_3_VERSION & 0xff) ||
++	ctx->realm->use_tls_psk || ctx->realm->tls_sni_required == TRISTATE_YES ||
++	!ctx->realm->tls_cafile || ctx->proxy_addr_ascii.len ||
++	ctx->host->tls_peer_cert_validation != S_cert ||
++	ctx->host->tls_peer_cert_san_validation != TRISTATE_YES ||
++	ctx->host->tls_client_cert_type_len || ctx->host->tls_server_cert_type_len)
++	return;
++
++    sockaddr_union local = { 0 };
++    socklen_t length = sizeof(local);
++    if (getsockname(ctx->sock, &local.sa, &length))
++	return;
++    su_convert(&local, AF_INET);
++    if (local.sa.sa_family != AF_INET || local.sin.sin_port != htons(1300) ||
++	local.sin.sin_addr.s_addr != htonl(INADDR_LOOPBACK))
++	return;
++
++    SSL_set_verify(ctx->tls, SSL_get_verify_mode(ctx->tls) | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
++		   SSL_get_verify_callback(ctx->tls));
++}
++
+ static void accept_control_check_tls_final(struct context *ctx)
+ {
+     if (ctx->host && (ctx->use_tls || ctx->use_dtls)) {
+@@ -2114,6 +2144,7 @@ static void accept_control_check_tls_final(struct context *ctx)
+ 
+ 	if (ctx->tls) {
+ 	    SSL_set_app_data(ctx->tls, ctx);
++	    fixture_require_client_certificate(ctx);
+ 	    u_int versions = ctx->tls_versions;
+ 	    int ver = 0;
+ 	    if (ctx->udp) {

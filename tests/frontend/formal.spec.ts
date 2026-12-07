@@ -1,21 +1,28 @@
 import { test, expect } from '@playwright/test';
-import type { Page, BrowserContext, Request } from '@playwright/test';
+import type { Page, BrowserContext, Request, Response } from '@playwright/test';
 import type {
   Accepted,
   Candidate,
+  CandidateCommand,
+  DecisionCommand,
   InterfacePage,
   Port,
   PortsPage,
   RequestReceipt,
   TopologyNode,
   Transaction,
+  TransactionCommand,
+  User,
   Validation,
+  ValidationCommand,
 } from '../../clients/typescript/public-v1.generated';
 import { receiptURL } from '../../clients/typescript/recovery';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { requestID } from '../../frontend/src/api';
 import { AuthDiagnostics } from './auth-diagnostics';
+import { expectObservationTime } from './observation-time';
+import { guideExample, postExample } from './operator-guide-examples';
 
 type Fixture = {
   origin: string;
@@ -494,7 +501,7 @@ async function chooseDecision(page: Page, name: string, state: string) {
     const response = await reply;
     if (response.status() === 202) {
       await expect(page.getByTestId('safe-state')).toHaveText(state);
-      return;
+      return response;
     }
     // Repeat the human review only after an explicit non-execution guarantee.
     const problem = await response.json();
@@ -1618,11 +1625,17 @@ test('native topology stages immutable creation, compares native images and reco
   const validationJob = page.getByRole('link', { name: 'Validation Job', exact: true });
   const expectedJob = await validationJob.getAttribute('href');
   const canonical = '/changes/workspace/diff';
+  const validationPath = '/validations/' + validation.id;
+  // Read the immutable result separately. Chromium can render the response
+  // while Playwright's retrieval of the browser response body is still pending.
+  const reviewedValidation: Validation = await get(context, validationPath);
+  expect(reviewedValidation.id).toBe(validation.id);
   const current = page.waitForResponse((reply) => reply.request().method() === 'GET' &&
-    new URL(reply.url()).pathname === '/api/v1/validations/' + validation.id);
+    reply.url() === fixture.origin + '/api/v1' + validationPath);
   expect((await page.goto(fixture.origin + canonical))?.status()).toBe(200);
   expect((await current).status()).toBe(200);
   await expect(page.getByRole('heading', { name: 'Diff & Validation', exact: true })).toBeVisible();
+  await expectObservationTime(page.getByRole('main').locator('time'), 'en-US', reviewedValidation.expires_at);
   await expect(bridgeCells.first()).toContainText(untouchedPort.name);
   await expect(validationJob).toHaveAttribute('href', expectedJob ?? '');
   await expect(page.getByText('Usable for this revision', { exact: true })).toBeVisible();
@@ -4170,6 +4183,9 @@ test('reader depth never grants edit rights; revoked permissions fence an alread
   const peerContext = await browser.newContext({ ignoreHTTPSErrors: true });
   const peer = await peerContext.newPage();
   await login(peer, 'browser-revoke');
+  const { principal_id: peerID } = await get(peerContext, '/session');
+  const target: User = await get(adminContext, '/users/' + peerID);
+  expect(target).toMatchObject({ id: peerID, username: 'browser-revoke', disabled: false });
   let release!: () => void;
   const held = new Promise<void>((r) => {
     release = r;
@@ -4186,10 +4202,6 @@ test('reader depth never grants edit rights; revoked permissions fence an alread
   });
   await peer.getByRole('button', { name: 'Refresh inventory' }).click();
   await fetchedOnce;
-  const users = await get(adminContext, '/users');
-  const target = users.items.find(
-    (u: { username: string }) => u.username === 'browser-revoke',
-  );
   const adminSession = await get(adminContext, '/session');
   const elevated = await adminContext.request.post(
     fixture.origin + '/api/v1/session/reauthentication',
@@ -4223,29 +4235,93 @@ test('reader depth never grants edit rights; revoked permissions fence an alread
   await adminContext.close();
 });
 
-test('existing Safe Apply supports tablet review and mobile rollback without new transactions', async ({
+test('operator guide Safe Apply commands preserve tablet review and mobile rollback', async ({
   page,
   context,
 }) => {
   await login(page);
   await clean(context);
-  await stage(page, '60');
+  const stageExample = guideExample<CandidateCommand>('PATCH', '/api/v1/candidate');
+  const intent = stageExample.operation === 'stage' && stageExample.intents.length === 1
+    ? stageExample.intents[0] : null;
+  if (intent?.operation !== 'port.vlan.set' || intent.value.vlan_mode !== 'access')
+    throw new Error('The guide scenario requires one access VLAN intent');
+  const validationExample = postExample<ValidationCommand>('/api/v1/validations');
+  const transactionExample = postExample<TransactionCommand>('/api/v1/transactions');
+  const decisionExample = postExample<DecisionCommand>('/api/v1/transactions/{transaction_id}/decisions');
+  const ports: PortsPage = await get(context, '/ports?filter=inv-p1');
+  const port = ports.items.find(item => item.name === 'inv-p1');
+  if (!port) throw new Error('Missing the isolated VLAN fixture Port');
+
+  const observedIDs = new Set<string>();
+  const observeCommand = (method: 'PATCH' | 'POST', path: string) => page.waitForResponse(response =>
+    response.request().method() === method && new URL(response.url()).pathname === path);
+  async function checkGuideCommand<T extends { request_id: string }>(
+    response: Response,
+    expected: T,
+    domain: 'workspace' | 'management',
+  ) {
+    const request = response.request();
+    const actual: T = request.postDataJSON();
+    const session = await get(context, '/session');
+    expect(actual).toEqual({ ...expected, request_id: actual.request_id });
+    expect(actual.request_id).not.toBe(expected.request_id);
+    expect(observedIDs.has(actual.request_id)).toBe(false);
+    observedIDs.add(actual.request_id);
+    expect(await request.headerValue('Idempotency-Key')).toBe(actual.request_id);
+    expect(await request.headerValue('X-OVS-Request-Epoch')).toBe(session.request_epochs[domain]);
+    expect((await request.headerValue('X-OVS-CSRF-Token')) === session.csrf_token).toBe(true);
+  }
+
+  const original = await getReply(context, '/candidate');
+  expect(original.status()).toBe(200);
+  const staged = observeCommand('PATCH', '/api/v1/candidate');
+  await stage(page, String(intent.value.tag));
+  const stageReply = await staged;
+  expect(stageReply.status()).toBe(200);
+  expect(await stageReply.request().headerValue('If-Match')).toBe(original.headers().etag);
+  const candidate: Candidate = await stageReply.json();
+  await checkGuideCommand(stageReply, {
+    ...stageExample,
+    intents: [{
+      ...intent,
+      intent_id: candidate.intents[0].intent_id,
+      object: {
+        ...intent.object,
+        management_id: port.management_id,
+        ovs_uuid: port.ovs_uuid,
+        instance_generation: port.instance_generation,
+      },
+    }],
+  }, 'workspace');
+
+  const validated = observeCommand('POST', '/api/v1/validations');
   await validate(page);
+  const validationReply = await validated;
+  expect(validationReply.status()).toBe(202);
+  const validation: Accepted = await validationReply.json();
+  const reviewedCandidate = { candidate_id: candidate.id, candidate_revision: candidate.revision };
+  await checkGuideCommand(validationReply, { ...validationExample, ...reviewedCandidate }, 'management');
   await prepareApply(page);
-  const admitted = page.waitForResponse(response => response.request().method() === 'POST' &&
-    new URL(response.url()).pathname === '/api/v1/transactions');
-  await page
-    .getByRole('button', { name: 'Start Safe Apply', exact: true })
-    .click();
+  await page.getByLabel('Change reason', { exact: true }).fill(transactionExample.reason);
+  const admitted = observeCommand('POST', '/api/v1/transactions');
+  await page.getByRole('button', { name: 'Start Safe Apply', exact: true }).click();
   const accepted = await admitted;
   expect(accepted.status()).toBe(202);
   const receipt: Accepted = await accepted.json();
+  await checkGuideCommand(accepted, {
+    ...transactionExample,
+    ...reviewedCandidate,
+    validation_id: validation.resource_ref.id,
+  }, 'management');
   await awaiting(page);
+  expect(vsctl('get', 'Port', port.name, 'tag')).toBe(String(intent.value.tag));
   await page.setViewportSize({ width: 900, height: 1000 });
   const applyURL = fixture.origin + '/changes/apply/' + receipt.resource_ref.id;
   expect((await page.goto(applyURL))?.status()).toBe(200);
   await expect(page).toHaveURL(applyURL);
   await awaiting(page);
+  await expect(page.getByText('Server confirmation deadline', { exact: true })).toBeVisible();
   await screen(page, 'safe-apply-tablet');
   await expect(
     page.getByRole('button', { name: 'Confirm configuration', exact: true }),
@@ -4255,8 +4331,21 @@ test('existing Safe Apply supports tablet review and mobile rollback without new
     page.getByRole('button', { name: 'Confirm configuration', exact: true }),
   ).toBeDisabled();
   await screen(page, 'safe-apply-mobile');
-  await chooseDecision(page, 'Request rollback', 'rolled-back');
-  expect(vsctl('get', 'Port', 'inv-p1', 'tag')).toBe('41');
+  const rollback = await chooseDecision(page, 'Request rollback', 'rolled-back');
+  expect(new URL(rollback.url()).pathname).toBe(`/api/v1/transactions/${receipt.resource_ref.id}/decisions`);
+  const decision: DecisionCommand = rollback.request().postDataJSON();
+  expect(decision.expected_sequence).toMatch(/^\d+$/);
+  await checkGuideCommand(rollback, { ...decisionExample, expected_sequence: decision.expected_sequence }, 'management');
+  expect(vsctl('get', 'Port', port.name, 'tag')).toBe('41');
+  const transaction: Transaction = await get(context, '/transactions/' + receipt.resource_ref.id);
+  const job = await get(context, '/jobs/' + receipt.job_id);
+  expect(job.correlation_id).toBe(transaction.correlation_id);
+  await expect.poll(async () => {
+    const audit = await get(context, '/audit?correlation_id=' + transaction.correlation_id);
+    return audit.items;
+  }).toEqual(expect.arrayContaining([
+    expect.objectContaining({ operation: 'safe-apply-state', result: 'rolled-back' }),
+  ]));
 
   await page.goto(fixture.origin + '/admin/settings');
   await page.locator('#settings-language').selectOption('zh-CN');
@@ -4267,6 +4356,8 @@ test('existing Safe Apply supports tablet review and mobile rollback without new
     'href', '/changes/transactions/' + receipt.resource_ref.id,
   );
   await expect(changeStrip.getByText('已暂存', { exact: true })).toBeVisible();
+  await expect(page.getByTestId('safe-state')).toHaveText('已回滚');
+  await expect(page.getByText('服务端确认截止时间', { exact: true })).toHaveCount(0);
   await screen(page, 'safe-apply-mobile-zh');
 });
 
@@ -4360,12 +4451,11 @@ async function traceInterfaceEvidence(
     id: identity,
   });
   const events = await get(page.context(), `/events?object_id=${identity}`);
-  expect(
-    events.items.some(
-      (r: Record<string, unknown>) =>
-        r.transaction_id === transaction && r.operation === 'job-created',
-    ),
-  ).toBe(true);
+  const event = events.items.find(
+    (r: Record<string, unknown>) =>
+      r.transaction_id === transaction && r.operation === 'job-created',
+  );
+  expect(event).toBeTruthy();
   await page.goto(fixture.origin + `/interfaces/${identity}`);
   await expect(
     page.getByRole('heading', { name: target.name, exact: true }),
@@ -4503,7 +4593,10 @@ async function traceInterfaceEvidence(
       exact: true,
     }),
   ).toHaveAttribute('href', `/changes/transactions/${transaction}`);
-  if (review) await screen(page, 'interface-evidence-record');
+  if (review) {
+    await expectObservationTime(page.getByRole('main').locator('time'), 'en-US', record.occurred_at);
+    await screen(page, 'interface-evidence-record');
+  }
   await page.getByRole('link', { name: /^Open job · / }).click();
   await expect(
     page.getByRole('heading', { name: 'Jobs', exact: true }),
@@ -4526,10 +4619,22 @@ async function traceInterfaceEvidence(
     await expect(evidenceTable.getByRole('columnheader', { name: '结果 / 原因' })).toBeVisible();
     await evidenceTable.focus();
     await expect(evidenceTable).toBeFocused();
+    const eventPath = `/operations/events/${event.id}?object_id=${identity}`;
+    const eventLink = page.locator(`a[href="${eventPath}"]`);
+    const eventRow = evidenceTable.getByRole('row').filter({ has: eventLink });
+    await expectObservationTime(eventRow.locator('time'), 'zh-CN', event.occurred_at);
+    await eventRow.locator(eventLink).focus();
+    await page.keyboard.press('Enter');
+    await expect(page).toHaveURL(fixture.origin + eventPath);
+    await expect(page.getByRole('heading', { name: '事件记录', exact: true })).toBeVisible();
+    await expectObservationTime(page.getByRole('main').locator('time'), 'zh-CN', event.occurred_at);
+    await expect(page.getByRole('link', { name: '返回此对象的事件记录', exact: true }))
+      .toHaveAttribute('href', `/operations/events?object_id=${identity}`);
 
     await page.goto(fixture.origin + `/operations/audit/${record.id}?object_id=${identity}`);
     await expect(page.getByRole('heading', { name: '审计记录', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: record.operation, exact: true })).toBeVisible();
+    await expectObservationTime(page.getByRole('main').locator('time'), 'zh-CN', record.occurred_at);
     await expect(page.getByRole('link', { name: `打开事务 · ${transaction.slice(0, 8)}`, exact: true }))
       .toHaveAttribute('href', `/changes/transactions/${transaction}`);
     await page.getByRole('link', { name: /^打开作业 · / }).click();
@@ -6320,6 +6425,15 @@ test('Interface evidence keeps withheld permissions, empty history and retired i
         exact: true,
       }),
     ).toHaveCount(0);
+    await observer.goto(fixture.origin + '/admin/settings');
+    await observer.locator('#settings-language').selectOption('zh-CN');
+    await observer.setViewportSize({ width: 390, height: 844 });
+    await observer.goto(fixture.origin + `/operations/events?object_id=${item.management_id}`);
+    const eventDenial = observer.getByText('权限不足', { exact: true });
+    await expect(eventDenial).toBeVisible();
+    await observer.getByRole('button', { name: '专家', exact: true }).click();
+    await expect(eventDenial).toBeVisible();
+    await expect(observer.getByRole('region', { name: '共享证据记录' })).toHaveCount(0);
     await page.goto(
       fixture.origin + `/operations/audit?object_id=${item.management_id}`,
     );

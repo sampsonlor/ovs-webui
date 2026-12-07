@@ -49,7 +49,10 @@ func TestHostedOfflineTACACSExecutable(t *testing.T) {
 	opts := sqlite.Options{Path: database, Kind: repository.Manager, SoftwareVersion: buildinfo.SoftwareVersion()}
 	runInput := func(exit int, input io.Reader, args ...string) []byte {
 		t.Helper()
-		options := append([]string{"--database", database}, args...)
+		options := args
+		if args[0] != "--"+inspectTACACSTrustFlag {
+			options = append([]string{"--database", database}, args...)
+		}
 		cmd := exec.CommandContext(ctx, binary, options...)
 		cmd.Dir = dir
 		cmd.Stdin = input
@@ -136,7 +139,7 @@ func TestHostedOfflineTACACSExecutable(t *testing.T) {
 	if !bytes.Equal(admitted, envelope()) || !bytes.Equal(public, run(0, prepare...)) {
 		t.Fatal("admission replay changed the encrypted record or retained CSR")
 	}
-	verifyTACACSLoginTrialFixture(t, dir, manifest, runInput)
+	verifyTACACSLoginTrialFixture(t, dir, manifest, runInput, withManagerGuard)
 	if !bytes.Equal(admitted, envelope()) {
 		t.Fatal("provider trial changed the client secret")
 	}

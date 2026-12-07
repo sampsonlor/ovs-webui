@@ -30,21 +30,22 @@ func hashPassword(password string) ([]byte, error) {
 	hash := derive(password, salt)
 	return []byte(passwordPrefix + base64.RawStdEncoding.EncodeToString(salt) + "$" + base64.RawStdEncoding.EncodeToString(hash)), nil
 }
+func parsePasswordVerifier(verifier []byte) (salt, hash []byte, valid bool) {
+	encoded, supported := strings.CutPrefix(string(verifier), passwordPrefix)
+	encodedSalt, encodedHash, separated := strings.Cut(encoded, "$")
+	if !supported || !separated {
+		return nil, nil, false
+	}
+	salt, saltErr := base64.RawStdEncoding.DecodeString(encodedSalt)
+	hash, hashErr := base64.RawStdEncoding.DecodeString(encodedHash)
+	return salt, hash, saltErr == nil && hashErr == nil && len(salt) == 16 && len(hash) == 32
+}
+
 func verifyPassword(password string, verifier []byte) bool {
-	salt := make([]byte, 16)
-	expected := make([]byte, 32)
-	valid := false
-	if strings.HasPrefix(string(verifier), passwordPrefix) {
-		parts := strings.Split(strings.TrimPrefix(string(verifier), passwordPrefix), "$")
-		if len(parts) == 2 {
-			s, e1 := base64.RawStdEncoding.DecodeString(parts[0])
-			h, e2 := base64.RawStdEncoding.DecodeString(parts[1])
-			if e1 == nil && e2 == nil && len(s) == 16 && len(h) == 32 {
-				salt = s
-				expected = h
-				valid = true
-			}
-		}
+	salt, expected, valid := parsePasswordVerifier(verifier)
+	if !valid {
+		salt = make([]byte, 16)
+		expected = make([]byte, 32)
 	}
 	// Unknown and disabled principals incur the same bounded password work.
 	actual := derive(password, salt)

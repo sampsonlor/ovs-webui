@@ -20,6 +20,13 @@ type OpenFlowBridgeSource struct {
 	Evidence   Evidence
 }
 
+// Authority binds the current native Bridge and OVSDB source independently of observation time.
+func (v OpenFlowBridgeSource) Authority() string {
+	e := v.Evidence
+	return Digest([]any{v.Bridge, v.Generation, v.Name, v.DatapathID, e.Endpoint, e.Database,
+		e.Root, e.Schema, e.Peer, e.Boot, e.File.Device, e.File.Inode})
+}
+
 // OpenFlowSource never resolves a configured datapath ID or a name supplied
 // by a browser. The provider must independently prove the installed Bridge.
 func (s *Service) OpenFlowSource(ctx context.Context, id string) (OpenFlowBridgeSource, error) {

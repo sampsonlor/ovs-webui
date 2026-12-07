@@ -105,14 +105,15 @@ def verify_detached(home, signature, signed, signer):
     assets.verify_signature_status(status, signer)
 
 
-def verify_index(home, root, repo, record, selected):
+def verify_index(home, root, repo, record, selected, profile):
     local = root / repo / "repodata"
     repomd = assets.read_asset(local / "repomd.xml", assets.MAX_METADATA)
     signature = assets.read_asset(local / "repomd.xml.asc", assets.MAX_METADATA)
     assets.require(metadata.digest(repomd) == record["repomd_sha256"] and metadata.digest(signature) == record["signature_sha256"],
                    "retained signed repo index changed")
     verify_detached(home, signature, repomd, record["signer"])
-    primary = next(item for item in metadata.references(repomd, repo) if item.kind == "primary")
+    entries = metadata.references(repomd, repo, max_file=profile.max_file, max_open=profile.max_open)
+    primary = next(item for item in entries if item.kind == "primary")
     packed = assets.read_asset(root / repo / primary.href, primary.size)
     assets.require(len(packed) == primary.size and metadata.digest(packed) == primary.sha256, "signed primary bytes differ")
     with gzip.GzipFile(fileobj=io.BytesIO(packed)) as stream:
@@ -145,7 +146,7 @@ def copy_cached(source, target, size):
     assets.require(count == size, "cached RPM differs from reviewed size")
 
 
-def materialize(args):
+def materialize(args, *, profile_name=metadata.HISTORICAL_PROFILE_NAME):
     raw_stock = assets.read_asset(args.stock_report.absolute(), stock.MAX_REPORT)
     report = json.loads(raw_stock)
     stock.validate_report(report, args.arch, args.commit)
@@ -159,7 +160,8 @@ def materialize(args):
     solver.verify_guest_solution(solution, identity, metadata.digest(headers))
     installed = {stock.nevra_key(entry) for entry in report["observations"]["installed_rpms"]["nevra"]}
     selected = selected_sources(solution, args.arch, installed)
-    substrate = metadata.verify_materialized(args.metadata.absolute(), args.arch, args.metadata_sha256)
+    profile = metadata.metadata_profile(profile_name)
+    substrate = metadata.verify_materialized(args.metadata.absolute(), args.arch, args.metadata_sha256, profile_name=profile_name)
     output = args.output.absolute()
     assets.require(output.parent.resolve(strict=True) == output.parent and not os.path.lexists(output),
                    "use a new canonical package directory")
@@ -169,7 +171,7 @@ def materialize(args):
         for repo, record in substrate["repositories"].items():
             subset = {key: entry for key, entry in selected.items() if entry[0]["repository"] == repo}
             if subset:
-                verify_index(home, args.metadata.absolute(), repo, record, subset)
+                verify_index(home, args.metadata.absolute(), repo, record, subset, profile)
         staging = work / "stage"
         rpms = staging / "rpms"
         staging.mkdir(mode=0o700)

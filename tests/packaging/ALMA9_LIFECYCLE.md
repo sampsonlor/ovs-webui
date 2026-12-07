@@ -99,6 +99,24 @@ run before those VM tests are available.
 Dispatch **AlmaLinux stock VM preflight** for the exact candidate revision.
 Supply the ID of that revision's **Linux package upgrade pairs** run.
 The two native pair-build jobs must have published their artifacts.
+The reviewed solver run must still provide the stock, RPMDB and dry-solve
+artifacts for each architecture. If the pinned artifacts have expired, refresh
+and review the signed snapshot and solver evidence before retrying a pilot.
+The optional dry-solve dispatch preserves its stock artifacts even when the
+requested solver evidence is unavailable. In that case the dry-solve check
+fails and the separate solver artifact records the reason.
+
+Select `dry_solve=true`, `dry_solve_profile=review-20261207` and
+`rpm_lifecycle=off` to rehearse the separately pinned December 7 snapshot.
+This refresh uses the same signed stock image and OVS selection roots. A
+new solve is evidence for the reviewed snapshot. The default package pilot
+uses the historical review. To use the separately accepted December 7
+solver evidence for a package pilot, select `rpm_evidence_profile=review-20261207`.
+The refreshed review pins the exact two native jobs, six Actions artifacts
+and acquisition receipts from workflow run `47776942944`. Its five signed
+RPMs per architecture match the historical package set byte for byte. The
+application package build must still match the candidate commit. The
+workflow cannot stage expired source artifacts.
 
 - Select `ovs-only` to rehearse the two-boot native OVS fixture.
 - Select `full` to qualify the application RPMs through DNF.

@@ -27,6 +27,10 @@ NATIVE_MACHINE = {"amd64": "x86_64", "arm64": "aarch64"}
 CLOUD_KEY = "D2EB44626FDDC30B513D5BB71A5D6C4C7DB87C81"  # gitleaks:allow Public distribution OpenPGP fingerprint.
 SNAPSHOT = "20261126T000000Z"
 ARCHIVE = f"https://snapshot.ubuntu.com/ubuntu/{SNAPSHOT}"
+UBUNTU_PACKAGE_POOL = {"amd64": "https://archive.ubuntu.com/ubuntu", "arm64": "https://ports.ubuntu.com/ubuntu-ports"}
+UBUNTU_PRIMARY_ARCHIVE_FILES = "https://launchpad.net/ubuntu/+archive/primary/+files"
+# curl connection, partial, HTTP, timeout, empty reply and stream errors.
+CURL_TRANSFER_ERRORS = frozenset((7, 18, 22, 28, 52, 55, 56, 92))
 PACKAGE_VERSIONS = {
     "openvswitch-switch": "3.3.9-0ubuntu0.24.04.1",
     "openvswitch-common": "3.3.9-0ubuntu0.24.04.1",
@@ -92,12 +96,55 @@ def image_name(arch):
     return f"ubuntu-24.04-server-cloudimg-{arch}.img"
 
 
-def fetch(url, destination, maximum):
+def fetch(url, destination, maximum, *, timeout=510):
     command(["curl", "-q", "--fail", "--silent", "--show-error", "--location", "--proto", "=https",
              "--proto-redir", "=https", "--connect-timeout", "15",
              "--max-time", "240", "--retry", "2", "--max-filesize", str(maximum), "--output", destination.name, url],
-            destination.parent, timeout=510)
+            destination.parent, timeout=timeout)
     require(0 < destination.stat().st_size <= maximum, "download outside the pilot size limit")
+
+
+class SnapshotTransportError(RuntimeError):
+    """An exact Ubuntu archive object could not be transferred."""
+
+
+def fetch_ubuntu_object(origin, resource, destination, maximum, coordinate, *, timeout):
+    try:
+        fetch(f"{origin}/{resource}", destination, maximum, timeout=timeout)
+    except subprocess.TimeoutExpired as error:
+        raise SnapshotTransportError(f"{coordinate}: {resource} download timed out") from error
+    except RuntimeError as error:
+        if not isinstance(error.__cause__, subprocess.CalledProcessError):
+            raise
+        code = error.__cause__.returncode
+        message = f"{coordinate}: {resource} transfer failed (curl {code})"
+        if code not in CURL_TRANSFER_ERRORS:
+            raise RuntimeError(message) from error
+        raise SnapshotTransportError(message) from error
+
+
+def snapshot_fetch(resource, destination, maximum, coordinate, *, timeout=510):
+    fetch_ubuntu_object(ARCHIVE, resource, destination, maximum, coordinate, timeout=timeout)
+
+
+def acquire_ubuntu_deb(path, package, arch, coordinate, *, timeout=90):
+    resource = package["archive_filename"]
+    size = package["size"]
+    sources = ((ARCHIVE, resource, timeout),
+               (UBUNTU_PACKAGE_POOL[arch], resource, 60),
+               (UBUNTU_PRIMARY_ARCHIVE_FILES, PurePosixPath(resource).name, 60))
+    for origin, filename, deadline in sources:
+        try:
+            fetch_ubuntu_object(origin, filename, path, size, coordinate, timeout=deadline)
+        except SnapshotTransportError as error:
+            if origin == UBUNTU_PRIMARY_ARCHIVE_FILES:
+                raise
+            path.unlink(missing_ok=True)
+            print(f"{origin}: {error}. Retrying the same authenticated DEB.", file=sys.stderr, flush=True)
+        else:
+            break
+    require(path.stat().st_size == size and digest(path) == package["sha256"],
+            f"{coordinate}: downloaded DEB differs from authenticated index")
 
 
 def verify_cloud_metadata(manifest, gpg_status, arch):
@@ -173,6 +220,10 @@ def package_metadata(output, name, expected_version, arch, distribution="ubuntu"
     filename = PurePosixPath(archive_filename)
     path_matches = (filename.parts[:2] == ("pool", "main") and ".." not in filename.parts and
                     filename.name.endswith(f"_{arch}.deb"))
+    if distribution == "ubuntu":
+        path_matches = (path_matches and archive_filename == filename.as_posix() and
+                        re.fullmatch(r"pool/main/(?:[a-zA-Z0-9][a-zA-Z0-9.+_~-]*/)+[a-zA-Z0-9][a-zA-Z0-9.+_~-]*\.deb",
+                                     archive_filename))
     if distribution == "debian" and name in DEBIAN_DUAL_POOL_FAMILIES:
         family = DEBIAN_DUAL_POOL_FAMILIES[name]
         suffix = f"{family}/{name}_{expected_version}_{arch}.deb"
@@ -184,10 +235,11 @@ def package_metadata(output, name, expected_version, arch, distribution="ubuntu"
             "source": fields.get("Source", name)}
 
 
-def ubuntu_sources(arch):
+def ubuntu_sources(arch, *, firmware_only=False):
+    suites = "noble-updates" if firmware_only else "noble noble-updates"
     return f"""Types: deb
 URIs: {ARCHIVE}/
-Suites: noble noble-updates noble-security
+Suites: {suites}
 Components: main
 Architectures: {arch}
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
@@ -269,10 +321,14 @@ def download_archive_packages(work, arch, distribution, sources_text, versions):
         fields = package_metadata(metadata, name, version, package_arch, distribution)
         download = apt / name
         download.mkdir()
-        command(["apt-get", *opts, "download", spec], download, timeout=90, capture=False, env=env)
-        [payload] = download.glob("*.deb")
-        require(payload.stat().st_size == fields["size"] and digest(payload) == fields["sha256"],
-                f"{name} downloaded bytes differ from the authenticated index")
+        if distribution == "ubuntu":
+            payload = download / PurePosixPath(fields["archive_filename"]).name
+            acquire_ubuntu_deb(payload, fields, arch, f"{arch}/{name}")
+        else:
+            command(["apt-get", *opts, "download", spec], download, timeout=90, capture=False, env=env)
+            [payload] = download.glob("*.deb")
+            require(payload.stat().st_size == fields["size"] and digest(payload) == fields["sha256"],
+                    f"{name} downloaded bytes differ from the authenticated index")
         payload.rename(work / f"{name}.deb")
         packages[name] = fields
     return packages
@@ -283,7 +339,8 @@ def prepare_dependencies(work, arch, distribution="ubuntu"):
         packages = download_archive_packages(work, arch, distribution, debian_sources(work, arch), DEBIAN_PACKAGE_VERSIONS)
         firmware = None
         if arch == "arm64":
-            assets = download_archive_packages(work, arch, "ubuntu", ubuntu_sources(arch), {FIRMWARE_PACKAGE: FIRMWARE_VERSION})
+            assets = download_archive_packages(work, arch, "ubuntu", ubuntu_sources(arch, firmware_only=True),
+                                               {FIRMWARE_PACKAGE: FIRMWARE_VERSION})
             firmware = assets[FIRMWARE_PACKAGE]
     else:
         versions = PACKAGE_VERSIONS if arch == "amd64" else {**PACKAGE_VERSIONS, FIRMWARE_PACKAGE: FIRMWARE_VERSION}

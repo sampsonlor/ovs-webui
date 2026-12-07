@@ -125,7 +125,7 @@ jobs:
             status="$(git status --porcelain)"
             test -z "$status"
             pnpm install --frozen-lockfile --no-runtime
-            pnpm frontend:build
+            OVS_WEBUI_SPA_SOURCE_REVISION="$commit" pnpm frontend:build
             status="$(git status --porcelain)"
             test -z "$status"
             binaries="$GITHUB_WORKSPACE/outputs/package-binaries/$slot"

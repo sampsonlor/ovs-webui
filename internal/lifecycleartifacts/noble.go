@@ -1,6 +1,8 @@
 package lifecycleartifacts
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 
 	"github.com/sampsonlor/ovs-webui/internal/lifecycle"
@@ -55,6 +57,22 @@ var nobleBuilds = map[string][2]pinnedNobleBuild{
 			python:    pinnedFile{"python3-openvswitch.deb", 1030954, "ed1aa87526344a2eebea3bb7a7f5b4bb705c3f606e833d815b1d98c219fb29dd"},
 		},
 	},
+}
+
+// The label, architecture, ordered roles and pinned hashes define a complete
+// archive set. Source and target have the same role ordering.
+func nobleArchiveSetSHA256(arch string, pins [2]pinnedNobleBuild) string {
+	hash := sha256.New()
+	for _, value := range []string{"ovs-webui.noble-stock-archive-set.v1", arch} {
+		hash.Write([]byte(value + "\n"))
+	}
+	for _, build := range pins {
+		hash.Write([]byte(build.release + "\n"))
+		for _, role := range []pinnedFile{build.common, build.network, build.python} {
+			hash.Write([]byte(role.name + "=" + role.hash + "\n"))
+		}
+	}
+	return hex.EncodeToString(hash.Sum(nil))
 }
 
 func acceptsNobleBuild(pin pinnedNobleBuild, build lifecycle.Build) bool {

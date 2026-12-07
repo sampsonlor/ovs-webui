@@ -147,9 +147,20 @@ func run() int {
 	tacacsPAPTrial := flag.String(qualifyTACACSPAPFlag, "", "Root-only TACACS+ test of one reviewed provider account; accepts password via a private stdin pipe")
 	tacacsLiveTLSPin := flag.String(tacacsLiveTLSPinFlag, "", "Independently approved SHA-256 for the TACACS+ live TLS manifest")
 	profileRecovery := registerProfileBindingRecoveryFlags(flag.CommandLine)
+	tacacsBindingStage := flag.String(stageTACACSBindingFlag, "", "Offline root action to stage one exact reviewed TACACS+ principal binding")
+	tacacsBindingInspect := flag.String(inspectTACACSBindingFlag, "", "Offline root action to recheck one staged TACACS+ principal binding")
+	tacacsBindingPin := flag.String(tacacsBindingPinFlag, "", "Independently approved SHA-256 for the TACACS+ principal binding manifest")
+	tacacsReadiness := flag.String(inspectTACACSReadinessFlag, "", "Offline root action to recheck reviewed TACACS+ cutover inputs")
+	tacacsReadinessPin := flag.String(tacacsReadinessPinFlag, "", "Independently approved SHA-256 for the TACACS+ readiness manifest")
 	flag.Parse()
 	if profileRecovery.requested(flag.CommandLine) {
 		return runProfileBindingRecovery(flag.CommandLine, profileRecovery, *database, *authKeyPath, os.Stdout, os.Stderr)
+	}
+	if requestedTACACSReadiness(flag.CommandLine) {
+		return runTACACSReadiness(flag.CommandLine, *tacacsReadiness, *tacacsReadinessPin, *database, *authKeyPath, *secretDir, os.Stdout, os.Stderr)
+	}
+	if requestedTACACSBinding(flag.CommandLine) {
+		return runTACACSBinding(flag.CommandLine, *tacacsBindingStage, *tacacsBindingInspect, *tacacsBindingPin, *database, *authKeyPath, os.Stdout, os.Stderr)
 	}
 	if requestedTACACSLiveTLS(flag.CommandLine) {
 		return runTACACSLiveTLS(flag.CommandLine, *tacacsLiveTLS, *tacacsPAPTrial, *tacacsLiveTLSPin, *database, *secretDir, os.Stdin, os.Stdout, os.Stderr)

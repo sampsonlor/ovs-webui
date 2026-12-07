@@ -14,7 +14,7 @@
   import { isMirrorOperation, mirrorMessage } from './mirror';
   import { isQoSOperation, qosMessage } from './qos';
   import { isTelemetryOperation, telemetryMessage } from './telemetry';
-  import { label, type Locale } from './preferences';
+  import { changeStateLabel, formatTime, label, type Locale } from './preferences';
   let {
     model,
     expert,
@@ -217,6 +217,7 @@
 {:else if page === 'validations'}
   <LoadNotice load={model.validation} {locale} />
   {#if v}
+    {@const expiry = formatTime(locale, v.expires_at)}
     <div class="summary">
       <Status value={v.state} /><span
         >{v.usable ? copy('Usable for this revision', '可用于当前版本') : copy('Not usable for execution', '无法用于执行')}</span
@@ -224,8 +225,15 @@
         href={`/operations/jobs/${v.job_ref.id}`}>{copy('Validation Job', '校验作业')}</Link
       >
     </div>
-    <p>{copy(`Expires at ${v.expires_at}. Validation success and Job completion do not mean that configuration has been applied.`,
-      `有效期至 ${v.expires_at}。请查看事务证据，确认配置是否已应用。`)}</p>
+    <p>
+      {#if expiry}
+        {copy('Expires at', '有效期至')} <time datetime={v.expires_at}>{expiry}</time>{copy('.', '。')}
+      {:else}
+        {copy('Validation expiry is unknown.', '校验有效期未知。')}
+      {/if}
+      {copy('Validation success and Job completion do not mean that configuration has been applied.',
+        '请查看事务证据，确认配置是否已应用。')}
+    </p>
     {#each validationGates as gate}<div
         class="notice"
         class:warning={gate.state !== 'allowed'}
@@ -298,7 +306,7 @@
   <LoadNotice load={model.transaction} {locale} />
   {#if t}
     <div class="summary">
-      <Status value={t.safe_apply} /><span class="mono">{t.id}</span><Link
+      <Status value={t.safe_apply} text={changeStateLabel(locale, t.safe_apply)} /><span class="mono">{t.id}</span><Link
         href={`/operations/jobs/${t.job_ref.id}`}>{copy('Execution Job', '执行作业')}</Link
       >
     </div>
@@ -307,22 +315,24 @@
       {#if !transactionFresh}<p class="notice warning">{copy('This observation is stale. Decisions require fresh server evidence.', '当前观测已过期。请取得最新服务端证据后再决定。')}</p>{/if}
       <dl class="state-grid">
         <dt>{copy('Knowledge', '结果是否已知')}</dt>
-        <dd><Status value={t.knowledge} /></dd>
+        <dd><Status value={t.knowledge} text={changeStateLabel(locale, t.knowledge)} /></dd>
         <dt>{copy('OVSDB commit', 'OVSDB 提交')}</dt>
-        <dd><Status value={t.commit_outcome} /></dd>
+        <dd><Status value={t.commit_outcome} text={changeStateLabel(locale, t.commit_outcome)} /></dd>
         <dt>{copy('Applied', '应用结果')}</dt>
-        <dd><Status value={t.applied_outcome} /></dd>
+        <dd><Status value={t.applied_outcome} text={changeStateLabel(locale, t.applied_outcome)} /></dd>
         <dt>{copy('Health', '健康状态')}</dt>
-        <dd><Status value={t.health} /></dd>
+        <dd><Status value={t.health} text={changeStateLabel(locale, t.health)} /></dd>
         <dt>{copy('Safe Apply', '安全应用')}</dt>
-        <dd data-testid="safe-state"><Status value={t.safe_apply} /></dd>
+        <dd data-testid="safe-state"><Status value={t.safe_apply} text={changeStateLabel(locale, t.safe_apply)} /></dd>
         <dt>{copy('Server sequence', '服务端序号')}</dt>
         <dd>{t.sequence}</dd>
       </dl>
-      {#if t.confirmation_deadline}<div class="notice">
+      {#if t.safe_apply === 'awaiting-confirmation' && t.confirmation_deadline}<div class="notice">
           <strong>{copy('Server confirmation deadline', '服务端确认截止时间')}</strong>
           <p>
-            {t.confirmation_deadline} · {copy(`${left ?? 'Unknown'} seconds estimated remaining`, left === null ? '剩余时间未知' : `预计剩余 ${left} 秒`)}
+            <time datetime={t.confirmation_deadline}>{formatTime(locale, t.confirmation_deadline) ?? t.confirmation_deadline}</time>
+            · {left === null ? copy('Remaining time unknown', '剩余时间未知')
+              : copy(`${left} seconds estimated remaining`, `预计剩余 ${left} 秒`)}
           </p>
           <p>{copy('The countdown is informational. Expiry does not imply rollback completion.', '倒计时仅供参考。是否已完成回滚，请查看服务端证据。')}</p>
         </div>{/if}

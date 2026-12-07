@@ -94,6 +94,7 @@ func (o lifecycleObservationOptions) connect(ctx context.Context, native *runtim
 			packages := (*reader)(ctx, scope)
 			result.TargetArtifacts = packages.TargetArtifacts
 			result.TransitionArchives = packages.TransitionArchives
+			result.TransitionArchiveSetSHA256 = packages.TransitionArchiveSetSHA256
 		}
 		return result
 	}

@@ -8,6 +8,102 @@ The server validates the client certificate chain. The fixture first authenticat
 
 [Applicable certificate requirements](https://www.rfc-editor.org/rfc/rfc9887.html#section-3.4) · [Pinned marker handling](https://github.com/tacplus-ng/event-driven-servers/blob/27afb13b003d2cf198124a81968f97481d846809/tac_plus-ng/main.c#L1050-L1170) · [Pinned TLS configuration](https://github.com/tacplus-ng/event-driven-servers/blob/27afb13b003d2cf198124a81968f97481d846809/tac_plus-ng/config.c#L2260-L2264)
 
+## Manager compatibility against pinned upstream
+
+Run the opt-in check on a disposable GitHub-hosted Ubuntu 24.04 amd64 or arm64
+runner with the same build prerequisites as the native qualification. Build
+Manager from the reviewed checkout, record its SHA-256 in the trusted build
+step, and use the independently reviewed upstream archive.
+
+```sh
+go build -trimpath -o "$RUNNER_TEMP/ovs-mgrd" ./cmd/ovs-mgrd
+manager="$RUNNER_TEMP/ovs-mgrd"
+manager_sha="$(sha256sum "$manager" | cut -d ' ' -f 1)"
+python3 -I -B tests/tacacs_qualification/native_qualification.py \
+  --archive "$approved_tacacs_archive" \
+  --manager-binary "$manager" --manager-sha256 "$manager_sha" \
+  > "$RUNNER_TEMP/manager-compatibility.json"
+```
+
+The check first runs the existing native qualification. The Manager check
+uses a fresh PID and network namespace with a single allowed listener at
+`127.0.0.1:1300`. It copies the digest-verified Manager executable into a
+root-owned private directory, initializes a disposable database and key store,
+and admits a client certificate signed for Manager's public CSR by the
+ephemeral fixture CA. Both certificate chains and their current full signed
+CRLs come from this fixture. The upstream server and standalone control client
+run with the unprivileged runner identity.
+
+The standalone client must receive PAP PASS and FAIL from the same upstream
+listener. The real Manager command must observe the bound TLS controls, accept
+the correct synthetic password, reject the wrong password, and leave all
+Manager session grants, authentication grants and API tokens empty. Manager
+receives each password through standard input. The JSON report contains only
+the build digests, stable outcomes and credential counts.
+
+Exit 0 requires all compatibility checks. Exit 3 preserves a valid report with
+compatibility withheld. An explicit missing post-handshake ticket, including
+one missing from the actual PAP connection, has its own outcome. A general
+timeout remains unclassified as to ticket receipt. Exit 1 indicates invalid
+input, fixture setup failure or invalid evidence. The optional hosted workflow
+runs both architectures when dispatched with `qualify` and
+`manager_compatibility` enabled. It preserves the JSON report on failure so
+the refusal reason can be reviewed.
+
+### Fixture-only client-certificate handshake proof
+
+Add `--prove-fixture-client-certificate` to the Manager qualification command
+above to build a second daemon from the same digest-verified source. This
+additional check compares three independently isolated runs with the same
+generated profile and Manager executable.
+
+| Daemon and selection | Expected Manager observation |
+| --- | --- |
+| Stock daemon | Required authenticated empty-certificate alert unobserved |
+| Patched daemon with default settings | Required authenticated empty-certificate alert unobserved |
+| Patched daemon with the explicit fixture opt-in | Both negative controls verified, then positive receipt unobserved |
+
+The opt-in changes an individual TLS connection only on the private IPv4
+loopback listener at `127.0.0.1:1300`. The eligibility checks require explicit
+TACACS+ over TLS 1.3, certificate chain and peer SAN validation, and no automatic
+TLS detection, PSK, proxy, SNI realm selection or custom certificate types.
+The fixture code adds OpenSSL's missing-client-certificate requirement to the
+already configured verification mode. It keeps the existing verification
+callback, certificate and CRL tests, and ticket behavior. Every run requires
+standalone PAP PASS and FAIL and zero stored credentials.
+
+The proof exits 0 when the treatment accounts for the changed outcome. The
+stock Manager compatibility result still records its failure. An unproven
+comparison exits 3 and preserves its report. The pinned daemon explicitly
+sets its TLS 1.3 ticket count to zero on OpenSSL, leaving the admitted-client
+receipt and the Manager PAP exchange unresolved. The patched binary is an
+isolated test fixture. [Pinned ticket handling](https://github.com/tacplus-ng/event-driven-servers/blob/27afb13b003d2cf198124a81968f97481d846809/tac_plus-ng/main.c#L2139-L2147)
+
+### Fixture-only receipt and Manager PAP proof
+
+Add `--prove-fixture-manager-pap` to the Manager qualification command to
+include a third build from the same pinned upstream archive. It runs only
+after the earlier client-certificate handshake comparison proves the two
+negative controls. The second patch sends one TLS 1.3 ticket from the exact
+private listener after its client certificate, SAN and revocation checks.
+Automatic tickets and server-side caching remain off. The patched connection
+uses OpenSSL's stateful ticket format and requires a full handshake on a
+returning client.
+
+The standalone transport control observes exactly one ticket on an accepted
+connection. It observes the same ticket identity in two fresh ClientHello
+messages, verifies a fresh certificate exchange with the authorized client,
+and verifies refusal when the client offers the ticket without a certificate.
+It also checks that a client with a fresh revocation marker receives no ticket.
+The control sends no application data and retains the ticket only in process
+memory. Receipt-enabled Manager PAP trials run only after this control passes.
+
+Exit 0 requires real Manager PAP acceptance and rejection with zero stored
+grants on the patched fixture. The report still records the stock and strict
+handshake-only results. An OpenSSL build that suppresses the ticket, a partial
+native flush, or any observed recovery of a session prevents the PAP trial.
+The test does not affect default provider behavior.
+
 ## Staged server trust preflight
 
 An operator can review an independently approved snapshot of the server's
@@ -110,6 +206,40 @@ The observations apply individually to the reviewed connections, including
 when one endpoint and certificate front several server processes.
 [TLS 1.3 post-handshake messages](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.6)
 
+## Stage an exact external principal mapping
+
+The Manager can retain a dormant binding while the production login chain
+continues to use Local. Review the external username and transport profile
+with the provider administrator. In Manager, obtain the existing account's
+ID, current revision and capabilities. Keep a separate enabled Local
+administrator for emergency recovery.
+
+Use a root-owned manifest with format `ovs-webui.tacacs-principal-binding.v1`.
+It contains `provider_manifest` as a pinned reference to the reviewed
+`ovs-webui.tacacs-live-tls.v1` transport manifest, the exact case-sensitive
+`external_subject`, the Manager `principal_id` and `principal_revision`,
+and the explicitly reviewed `capability_ceiling` array from that account's
+Manager permissions. A fully capable Local administrator cannot be the
+binding target. The operation records the hashed subject, exact provider
+approval and Manager authorization evidence, with an audit entry.
+
+Use the approved maintenance window and stop Manager before staging.
+
+```sh
+sudo /usr/libexec/ovs-mgrd --stage-tacacs-principal-binding /etc/ovs-webui/tacacs-binding.json \
+  --tacacs-principal-binding-sha256 "$reviewed_binding_manifest_sha256"
+```
+
+Invoke `--inspect-tacacs-principal-binding` with the same file and digest to
+verify the current staged record. Exact retries preserve the original ID.
+Principal, role and auth epoch changes invalidate the review. Changed
+subjects or targets cannot replace this staged record, and subjects that
+differ only by ASCII case cannot form separate bindings on one provider.
+The command writes
+no roles or grants and performs no provider connection. Provider activation
+still needs a durable trial, verified provider account and realm semantics,
+and a separate, verified Local emergency login.
+
 ## One-time provider login trial
 
 An approved root operator can test a dedicated provider account before any
@@ -129,3 +259,32 @@ the admitted client certificate. Session resumption remains disabled.
 It reports accepted, rejected, provider error or withheld observation. A
 trial creates no Manager grant and leaves the active chain unchanged. Record
 the result and keep the separately verified Local sign-in available.
+
+## Offline cutover readiness review
+
+After staging a binding, a root operator can verify that it uses the same
+approved transport as the dedicated login trial. Prepare a separately pinned
+manifest with format `ovs-webui.tacacs-cutover-readiness.v1`. Its
+`principal_binding` and `login_trial` fields are root-owned file references
+with an absolute `path` and independently approved `sha256`. Use the exact
+binding manifest already staged in Manager and the approved PAP trial manifest.
+
+```sh
+sudo /usr/libexec/ovs-mgrd --inspect-tacacs-cutover-readiness /etc/ovs-webui/tacacs-readiness.json \
+  --tacacs-cutover-readiness-sha256 "$reviewed_readiness_manifest_sha256"
+```
+
+Run this command with Manager stopped in the approved maintenance window.
+Under the offline database guard, it rechecks the exact staged binding,
+current auth epoch and capability ceiling, and the enabled Local
+administrator record. It requires matching destination, server trust digest
+and admitted client manifest digest, and rejects trial subjects that match
+the staged external subject exactly or by case. It checks both certificate
+chains and signed revocation material at the same instant.
+
+The offline operation uses local approval files and Manager stores and
+reports only scope, status and reason. Exit 0 with `inputs-verified` confirms
+these checks at review time. Establish provider realm and alias semantics
+with the provider administrator. Verify the actual Local emergency sign-in
+in a separate session and run the approved provider login trial separately.
+Production activation also requires durable policy trial and recovery.

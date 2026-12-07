@@ -115,11 +115,24 @@ async function apply(page: Page, label: string) {
   await expect(
     page.getByRole('heading', { name: 'Candidate Workspace', exact: true }),
   ).toBeVisible();
-  await expect(
-    page.getByRole('table', {
-      name: 'Original → Current → Yours · immutable objects and native settings',
-    }),
-  ).toContainText('Mirror');
+  const comparison = page.getByRole('table', {
+    name: 'Original → Current → Yours · immutable objects and native settings',
+  });
+  await expect(comparison).toContainText('Mirror');
+  if (label === 'configure') {
+    const review = page.getByRole('region', { name: 'Native topology Diff', exact: true });
+    const row = comparison.getByRole('row', { name: /^mi-ui-data Mirror/ });
+    const proposed = row.getByRole('cell').nth(2);
+    await expect(review.getByRole('heading', { name: 'Native topology · Configure Mirror session', exact: true })).toBeVisible();
+    await expect(proposed.getByText('Mirror selectors and output', { exact: true })).toBeVisible();
+    await expect(proposed.getByText('output_vlan', { exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: 'Standard', exact: true }).click();
+    await expect(review.getByText('mirror.session.configure', { exact: true })).toBeVisible();
+    await expect(proposed.getByText('output_vlan', { exact: true })).toBeVisible();
+    await expect(proposed.getByText('200', { exact: true })).toBeVisible();
+    await expect(proposed.getByText('128 bytes', { exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Expert', exact: true }).click();
+  }
   await screen(page, 'candidate-' + label);
   await page
     .getByRole('button', { name: 'Validate Candidate', exact: true })

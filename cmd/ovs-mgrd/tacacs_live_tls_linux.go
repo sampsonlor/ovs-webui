@@ -39,10 +39,11 @@ type approvedTACACSLiveTLS struct {
 }
 
 type tacacsLiveReview struct {
-	destination netip.AddrPort
-	server      tacacstrustpreview.LiveServerTrust
-	client      tacacstrustpreview.ClientTrust
-	principal   string
+	destination  netip.AddrPort
+	server       tacacstrustpreview.LiveServerTrust
+	serverSHA256 string
+	client       tacacstrustpreview.ClientTrust
+	principal    string
 }
 
 func requestedTACACSLiveTLS(flags *flag.FlagSet) bool {
@@ -175,5 +176,6 @@ func loadTACACSLiveReview(ctx context.Context, raw []byte, trial bool, read func
 	if err != nil {
 		return tacacsLiveReview{}, err
 	}
-	return tacacsLiveReview{destination: destination, server: server, client: client, principal: manifest.TrialPrincipal}, nil
+	return tacacsLiveReview{destination: destination, server: server, serverSHA256: manifest.ServerTrust.SHA256,
+		client: client, principal: manifest.TrialPrincipal}, nil
 }

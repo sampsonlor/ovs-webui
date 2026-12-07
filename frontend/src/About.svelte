@@ -6,13 +6,13 @@
   import { healthRoute } from './management-observation';
   import { diagnosticsRoute } from './diagnostics';
   import { label, type Locale } from './preferences';
+  import { frontendSourceRevision, implementationDocsURL, projectSourceURL, projectURL } from './project-documentation';
 
   let { locale, expert, contract, runtime, showHealth, showDiagnostics }: {
     locale: Locale; expert: boolean; contract: Load<ContractInfo>; runtime: Load<Runtime>;
     showHealth: boolean; showDiagnostics: boolean;
   } = $props();
   const t = (en: string, zh: string) => label(locale, en, zh);
-  const docs = 'https://github.com/sampsonlor/ovs-webui/blob/main/docs/implementation/';
 </script>
 
 <header class="page-heading">
@@ -60,9 +60,17 @@
 
 <section class="panel">
   <h2>{t('Documentation', '文档')}</h2>
+  <dl>
+    <dt>{t('Frontend source revision', '前端源代码提交')}</dt>
+    <dd>{#if frontendSourceRevision}<code>{frontendSourceRevision}</code>{:else}{t('Unbound', '未绑定')}{/if}</dd>
+  </dl>
+  {#if !frontendSourceRevision}
+    <p>{t('These links open the project’s current documentation.', '以下链接打开项目当前的文档。')}</p>
+  {/if}
   <ul>
-    <li><a href={docs + 'PHASE1_OPERATOR_GUIDE_v0.1.md'} rel="noreferrer">{t('Administrator and API guide', '管理员与 API 手册')}</a></li>
-    <li><a href={docs + 'PHASE1_RELEASE_GATE_v0.1.md'} rel="noreferrer">{t('Support matrix and release checks', '支持矩阵与发布核对')}</a></li>
-    <li><a href="https://github.com/sampsonlor/ovs-webui/blob/main/README.md#license" rel="noreferrer">{t('Project license status', '项目许可状态')}</a></li>
+    <li><a href={implementationDocsURL + 'PHASE1_OPERATOR_GUIDE_v0.1.md'} rel="noreferrer">{t('Administrator and API guide', '管理员与 API 手册')}</a></li>
+    <li><a href={implementationDocsURL + 'PHASE1_RELEASE_GATE_v0.1.md'} rel="noreferrer">{t('Support matrix and release checks', '支持矩阵与发布核对')}</a></li>
+    <li><a href={projectSourceURL + 'README.md#license'} rel="noreferrer">{t('Project license status', '项目许可状态')}</a></li>
+    <li><a href={projectURL + '/issues'} rel="noreferrer">{t('Project issues', '项目议题')}</a></li>
   </ul>
 </section>

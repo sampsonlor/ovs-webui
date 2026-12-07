@@ -7,6 +7,13 @@ on:
         description: Attempt a same-boot read-only DNF solve from the frozen signed metadata
         type: boolean
         default: false
+      dry_solve_profile:
+        description: Reviewed signed metadata to use for the requested read-only solve
+        type: choice
+        default: historical
+        options:
+          - historical
+          - review-20261207
       rpm_lifecycle:
         description: Select the isolated native OVS reboot proof, full DNF lifecycle or full manual tar lifecycle
         type: choice
@@ -16,6 +23,13 @@ on:
           - ovs-only
           - full
           - full-tar
+      rpm_evidence_profile:
+        description: Reviewed source of the native OVS inputs for the isolated package pilot
+        type: choice
+        default: historical
+        options:
+          - historical
+          - review-20261207
       package_run_id:
         description: Linux package upgrade pairs run ID for this exact dispatch revision
         type: string
@@ -61,6 +75,7 @@ jobs:
       STOCK_QEMU: ${{ matrix.qemu }}
       STOCK_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
       STOCK_DRY_SOLVE: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_solve }}
+      STOCK_METADATA_PROFILE: ${{ inputs.dry_solve_profile || 'historical' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -86,7 +101,8 @@ jobs:
           if test "$STOCK_DRY_SOLVE" = true; then
             metadata="$RUNNER_TEMP/alma-solve-metadata"
             solution="$RUNNER_TEMP/alma-stock-solver.json"
-            if timeout 180s python3 -B tests/packaging/alma9_solver_metadata.py --arch "$STOCK_ARCH" --output "$metadata" > "$RUNNER_TEMP/alma-metadata-result.json"; then
+            if timeout 180s python3 -B tests/packaging/alma9_solver_metadata.py --arch "$STOCK_ARCH" --output "$metadata" \
+              --profile "$STOCK_METADATA_PROFILE" > "$RUNNER_TEMP/alma-metadata-result.json"; then
               sum="$(sha256sum "$metadata/metadata.json")"
               solver=(--solve-metadata "$metadata" --solve-metadata-sha256 "${sum%% *}" --solve-report "$solution")
             else
@@ -129,6 +145,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Require the requested dry-solve observation
+        if: env.STOCK_DRY_SOLVE == 'true'
+        shell: bash
+        run: |
+          python3 -B - "$RUNNER_TEMP/alma-stock-solver.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="ascii") as report:
+              receipt = json.load(report)
+          if receipt.get("state") != "observed":
+              sys.exit("The requested AlmaLinux dry solve did not produce verified evidence. See the dry-solve artifact.")
+          PY
+
   rpm_lifecycle:
     name: AlmaLinux ${{ inputs.rpm_lifecycle == 'full-tar' && 'tar' || 'RPM' }} VM pilot (${{ matrix.arch }})
     if: ${{ github.repository == 'sampsonlor/ovs-webui' && github.event_name == 'workflow_dispatch' && (inputs.rpm_lifecycle == 'ovs-only' || inputs.rpm_lifecycle == 'full' || inputs.rpm_lifecycle == 'full-tar') }}
@@ -156,6 +186,7 @@ jobs:
       PILOT_MODE: ${{ inputs.rpm_lifecycle }}
       PILOT_FORMAT: ${{ inputs.rpm_lifecycle == 'full-tar' && 'tar' || 'rpm' }}
       PILOT_EVIDENCE_MODE: ${{ inputs.rpm_lifecycle == 'full-tar' && 'full' || inputs.rpm_lifecycle }}
+      PILOT_STOCK_PROFILE: ${{ inputs.rpm_evidence_profile || 'historical' }}
       PACKAGE_RUN_ID: ${{ inputs.package_run_id }}
       CANDIDATE_COMMIT: ${{ github.sha }}
     steps:
@@ -176,9 +207,13 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(uname -m)" = "$PILOT_MACHINE"
           test "$(git rev-parse HEAD)" = "$CANDIDATE_COMMIT"
+          if [[ ! "$PACKAGE_RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::error::Supply the Linux package upgrade pairs run ID for the exact candidate revision.'
+            exit 1
+          fi
           python3 -B tests/packaging/alma9_rpm_pilot_inputs.py --arch "$PILOT_ARCH" \
             --candidate "$CANDIDATE_COMMIT" --package-run "$PACKAGE_RUN_ID" --format "$PILOT_FORMAT" \
-            --output "$RUNNER_TEMP/alma-pilot-inputs"
+            --evidence-profile "$PILOT_STOCK_PROFILE" --output "$RUNNER_TEMP/alma-pilot-inputs"
       - name: Prepare QEMU on the disposable runner
         shell: bash
         run: |

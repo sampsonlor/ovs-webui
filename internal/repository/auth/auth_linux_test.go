@@ -181,6 +181,44 @@ func TestLastLocalAdministratorAndStrongPreconditions(t *testing.T) {
 		t.Fatal("rejection damaged authority or changed user")
 	}
 }
+
+func TestLocalAAADamagedVerifierCannotCountAsRecoveryAccount(t *testing.T) {
+	r, _ := fixture(t)
+	admin := login(t, r, "admin", true)
+	backupID := createUser(t, r, admin, "backup-admin", roleID(t, r, admin, "Administrator"))
+	backup := login(t, r, "backup-admin", false)
+	if view := read(t, r, backup, "/aaa"); view["local_admin_sign_in_at"] == nil {
+		t.Fatal("healthy backup administrator has no sign-in evidence")
+	}
+	damage := func(principalID string) {
+		t.Helper()
+		if err := r.store.Write(testContext, func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, "UPDATE principals SET password_verifier=? WHERE id=?",
+				[]byte(passwordPrefix+"truncated"), principalID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	damage(backupID)
+	if view := read(t, r, backup, "/aaa"); view["local_administrator"] != "present" || view["local_admin_sign_in_at"] != nil {
+		t.Fatal("expired proof from damaged backup account or healthy administrator was lost")
+	}
+	_, err := r.Authenticate(testContext, authn.Login{Provider: "local", Username: "backup-admin", Password: testPassword})
+	wantCode(t, err, "AUTHENTICATION_REJECTED")
+	path := "/users/" + admin.Claims.PrincipalID
+	user := read(t, r, admin, path)
+	_, err = r.ExecuteAuth(testContext, admin.Grant, request(t, r, "PATCH", path,
+		map[string]any{"disabled": true, "role_ids": user["role_ids"]}, `"`+user["revision"].(string)+`"`))
+	wantCode(t, err, "LAST_LOCAL_ADMINISTRATOR")
+	healthy := login(t, r, "admin", false)
+	damage(admin.Claims.PrincipalID)
+	if view := read(t, r, healthy, "/aaa"); view["state"] != "degraded" ||
+		view["local_administrator"] != "missing" || view["local_admin_sign_in_at"] != nil {
+		t.Fatal("AAA still reports a working recovery account")
+	}
+}
+
 func TestCurrentPermissionsGrantCeilingAndRoleTemplates(t *testing.T) {
 	r, _ := fixture(t)
 	admin := login(t, r, "admin", true)

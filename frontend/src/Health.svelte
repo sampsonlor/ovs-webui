@@ -6,7 +6,7 @@
   import { controller, type Model } from './model';
   import { has } from './policy';
   import { canObserveDiagnostics, diagnosticsRoute } from './diagnostics';
-  import { label, type Locale } from './preferences';
+  import { formatTime, label, type Locale } from './preferences';
   import {
     capabilitiesRoute,
     componentName,
@@ -18,6 +18,7 @@
   let { model, expert, desktop, locale }: { model: Model; expert: boolean; desktop: boolean; locale: Locale } = $props();
   const managementPlane = $derived(model.path === managementPlaneRoute);
   const t = (en: string, zh: string) => label(locale, en, zh);
+  const numbers = $derived(new Intl.NumberFormat(locale));
   let password = $state('');
   let duration = $state<300 | 600 | 900>(300);
   let service = $state<ManagementServiceRestartCommand['service']>('web');
@@ -88,13 +89,14 @@
       <dt>{t('Configuration readiness', '配置就绪情况')}</dt>
       <dd>{health.configuration_ready === true ? t('Ready for validation', '可以进行校验') : t('Readiness not established', '尚未确认就绪')}</dd>
       {#if expert}
+        {@const observedAt = formatTime(locale, health.source.observed_at)}
         <dt>{t('Provider', '提供方')}</dt><dd>{health.source.provider_id}</dd>
         <dt>{t('Authority', '证据依据')}</dt><dd>{health.source.authority}</dd>
         <dt>{t('Confidence', '置信度')}</dt><dd>{health.source.confidence}</dd>
         <dt>{t('Observed', '观测时间')}</dt>
         <dd>
-          {#if health.source.observed_at}
-            <time datetime={health.source.observed_at}>{health.source.observed_at}</time>
+          {#if observedAt && health.source.observed_at}
+            <time datetime={health.source.observed_at}>{observedAt}</time>
           {:else}{t('Not sampled', '尚未采样')}{/if}
         </dd>
       {/if}
@@ -126,19 +128,26 @@
                   {#if component.reason}{observationReason(component.reason, locale)}{/if}
                   {#if component.active !== undefined || component.capacity !== undefined}
                     <div class="activity">
-                      {#if component.active !== undefined}<span>{t(`${component.active} active`, `活动请求 ${component.active}`)}</span>{/if}
-                      {#if component.capacity !== undefined}<span>{t(`${component.capacity} capacity`, `容量 ${component.capacity}`)}</span>{/if}
+                      {#if component.active !== undefined}
+                        {@const active = numbers.format(component.active)}
+                        <span>{t(`${active} active`, `活动请求 ${active}`)}</span>
+                      {/if}
+                      {#if component.capacity !== undefined}
+                        {@const capacity = numbers.format(component.capacity)}
+                        <span>{t(`${capacity} capacity`, `容量 ${capacity}`)}</span>
+                      {/if}
                     </div>
                   {/if}
                   {#if expert && component.reason}<small>{component.reason}</small>{/if}
                 </td>
                 {#if expert}
+                  {@const observedAt = formatTime(locale, component.source.observed_at)}
                   <td>
                     {component.source.provider_id}
                     <small>{component.source.authority}</small>
                     <small>{component.source.freshness} / {component.source.confidence}</small>
-                    {#if component.source.observed_at}
-                      <small><time datetime={component.source.observed_at}>{component.source.observed_at}</time></small>
+                    {#if observedAt && component.source.observed_at}
+                      <small><time datetime={component.source.observed_at}>{observedAt}</time></small>
                     {:else}<small>{t('Not sampled', '尚未采样')}</small>{/if}
                   </td>
                 {/if}

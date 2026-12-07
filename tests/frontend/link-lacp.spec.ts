@@ -6,6 +6,8 @@ import type {
   LinkLACPDiagnosticCommand,
   LinkLACPDiagnosticResult,
 } from '../../clients/typescript/public-v1.generated';
+import { postExample } from './operator-guide-examples';
+import { expectObservationTime } from './observation-time';
 
 const fixturePath = process.env.OVS_FRONTEND_FIXTURE;
 if (!fixturePath)
@@ -20,6 +22,7 @@ test('Link and LACP observes an exact native Port through one durable Job', asyn
   page,
 }) => {
   const diagnostic = '/api/v1/diagnostics/link-lacp';
+  const example = postExample<LinkLACPDiagnosticCommand>(diagnostic);
   const target = fixture.isolation;
   const account = 'browser-interfaces';
   expect(
@@ -51,10 +54,10 @@ test('Link and LACP observes an exact native Port through one durable Job', asyn
   await expect(page.getByLabel('Maximum ports', { exact: true })).toHaveValue(
     '10',
   );
-  await page.getByLabel('Maximum ports', { exact: true }).selectOption('1');
+  await page.getByLabel('Maximum ports', { exact: true }).selectOption(String(example.port_limit));
   await page
     .getByLabel('Observation budget', { exact: true })
-    .selectOption({ label: '10 seconds' });
+    .selectOption(String(example.sample_seconds));
 
   const posts: LinkLACPDiagnosticCommand[] = [];
   page.on('request', (request) => {
@@ -77,10 +80,9 @@ test('Link and LACP observes an exact native Port through one durable Job', asyn
   });
   expect(posts).toEqual([
     {
+      ...example,
       request_id: accepted.request_id,
-      target_ref: accepted.resource_ref,
-      sample_seconds: 10,
-      port_limit: 1,
+      target_ref: { ...example.target_ref, id: target.management_id },
     },
   ]);
   expect(await acceptedReply.request().headerValue('Idempotency-Key')).toBe(
@@ -116,7 +118,12 @@ test('Link and LACP observes an exact native Port through one durable Job', asyn
     authority: 'ovsdb-structured',
     truncated: false,
   });
+  const jobDetails = page.getByRole('heading', { name: job.operation, exact: true }).locator('..');
+  await expectObservationTime(jobDetails.locator('time').first(), 'en-US', String(job.created_at));
+  await expectObservationTime(jobDetails.locator('time').last(), 'en-US', String(job.updated_at));
   expect(['complete', 'partial']).toContain(result.state);
+  expect(result.observed_at).toBeTruthy();
+  await expectObservationTime(panel.locator('time'), 'en-US', result.observed_at);
   expect(result.ports).toHaveLength(1);
   expect(result.ports[0].port_ref).toEqual(accepted.resource_ref);
   expect(result.ports[0].members).toHaveLength(1);
@@ -150,11 +157,25 @@ test('Link and LACP observes an exact native Port through one durable Job', asyn
     await expect(localized.getByText('结果已达到输出上限，可能还有其他端口或接口。', { exact: true })).toBeVisible();
     await expect(localized.getByText('FIXTURE_OUTPUT_LIMIT', { exact: true })).toBeVisible();
     await expect(localized.getByRole('columnheader', { name: '当前 LACP 状态', exact: true })).toBeVisible();
+    await expectObservationTime(localized.locator('time'), 'zh-CN', result.observed_at);
+    await page.setViewportSize({ width: 900, height: 844 });
+    await expectObservationTime(localized.locator('time'), 'zh-CN', result.observed_at);
     await expect(localized.getByRole('link', { name: `端口 · ${target.management_id}`, exact: true }).first())
       .toHaveAttribute('href', `/ports/${target.management_id}`);
     expect(posts).toHaveLength(1);
   } finally {
     release();
+    await page.unroute(apiResult);
+  }
+  await page.route(apiResult, route => route.fulfill({ json: {
+    ...result, state: 'evidence-unavailable', observed_at: undefined, authority: undefined, ports: [],
+  } }));
+  try {
+    await page.reload();
+    const localized = page.getByRole('region', { name: '链路与 LACP 结果', exact: true });
+    await expect(localized.getByText('尚未采样', { exact: true })).toBeVisible();
+    await expect(localized.locator('time')).toHaveCount(0);
+  } finally {
     await page.unroute(apiResult);
   }
   await page.route(apiResult, route => route.fulfill({ status: 403, json: { code: 'CAPABILITY_DENIED' } }));

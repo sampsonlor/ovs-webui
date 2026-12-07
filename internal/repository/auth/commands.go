@@ -268,7 +268,7 @@ func (r *Repository) lastAdministrator(ctx context.Context, tx *sql.Tx) error {
 			rows.Close()
 			return err
 		}
-		if strings.HasPrefix(string(v), passwordPrefix) {
+		if _, _, valid := parsePasswordVerifier(v); valid {
 			ids = append(ids, id)
 		}
 	}

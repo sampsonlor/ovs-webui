@@ -22,10 +22,10 @@ from ubuntu_qemu_pilot import package_filename
 
 assets, metadata, rpmdb, stock = acquisition.assets, acquisition.metadata, acquisition.rpmdb, acquisition.stock
 REPOSITORY = "sampsonlor/ovs-webui"
-STOCK_RUN = 46208168761
-STOCK_COMMIT = "ac8f4c46bde8b48ffa9cbd36a5cf1b82df893494"
-STOCK_ATTEMPT = 1
-REVIEWED = Path(__file__).with_name(f"alma9_native_solve_{STOCK_RUN}.json")
+STOCK_SOURCES = {
+    metadata.HISTORICAL_PROFILE_NAME: (46208168761, "ac8f4c46bde8b48ffa9cbd36a5cf1b82df893494", 1),
+    metadata.REFRESHED_PROFILE_NAME: (47776942944, "961a2922c2bd5aabca675028fe93970e33319ea8", 1),
+}
 STOCK_WORKFLOW = ".github/workflows/alma-stock-preflight.yml"
 PACKAGE_WORKFLOW = ".github/workflows/linux-packages.yml"
 PRIOR_COMMIT = "33e31ba1d9c8d31e9546e7a9495efa44871b514b"
@@ -171,18 +171,31 @@ def package_inputs(work, api, row, commit, arch, kind="rpm"):
                    doc["packages"]["candidate"]["formats"][kind]["sha256"], f"native {kind} pair bytes must differ")
 
 
-def stage(args, api):
-    arch = args.arch
-    reviewed = json.loads(assets.read_asset(REVIEWED, assets.MAX_METADATA))
+def reviewed_stock(profile_name, arch, api):
+    assets.require(profile_name in STOCK_SOURCES, "unknown reviewed stock source")
+    run_id, commit, attempt = STOCK_SOURCES[profile_name]
+    reviewed_path = Path(__file__).with_name(f"alma9_native_solve_{run_id}.json")
+    reviewed = json.loads(assets.read_asset(reviewed_path, assets.MAX_METADATA))
     assets.require((reviewed["run_id"], reviewed["run_attempt"], reviewed["head"], reviewed["event"]) ==
-                   (STOCK_RUN, STOCK_ATTEMPT, STOCK_COMMIT, "workflow_dispatch") and
+                   (run_id, attempt, commit, "workflow_dispatch") and
+                   reviewed["scope"] == "alma-hosted-rpm-acquisition-only" and
                    set(reviewed["architectures"]) == set(assets.NATIVE_ARCH), "unexpected reviewed stock source")
     pins = reviewed["architectures"][arch]
-    run = api.json(run_route(STOCK_RUN))
-    check_run(run, STOCK_RUN, STOCK_COMMIT, STOCK_WORKFLOW, {"workflow_dispatch"})
-    assets.require(run["conclusion"] == "success" and run["run_attempt"] == STOCK_ATTEMPT,
+    run = api.json(run_route(run_id))
+    check_run(run, run_id, commit, STOCK_WORKFLOW, {"workflow_dispatch"})
+    assets.require(run["conclusion"] == "success" and run["run_attempt"] == attempt,
                    "reviewed stock solver attempt did not succeed")
     job = exact_job(api, run, f"AlmaLinux 9.9 stock preflight ({arch})")
+    if profile_name == metadata.REFRESHED_PROFILE_NAME:
+        assets.require(job["id"] == pins["native_job_id"] and
+                       pins["metadata_sha256"] == metadata.REFRESHED_PROFILE.receipts[arch],
+                       "refreshed native solver job or metadata receipt differs")
+    return run, job, pins
+
+
+def stage(args, api):
+    arch = args.arch
+    run, job, pins = reviewed_stock(args.evidence_profile, arch, api)
     layouts = {
         "report": (f"alma-9.9-stock-preflight-{arch}", {"alma-stock-preflight.json": stock.MAX_REPORT}),
         "rpmdb": (f"alma-9.9-stock-rpmdb-{arch}", {rpmdb.RECEIPT: assets.MAX_METADATA, rpmdb.HEADERS: rpmdb.MAX_EXPORT}),
@@ -209,7 +222,7 @@ def stage(args, api):
             unpack(archive, destination, layouts[key][1])
 
         tree = work / "metadata"
-        digest = metadata.materialize(arch, tree, args.signed_indices, args.objects)
+        digest = metadata.materialize(arch, tree, args.signed_indices, args.objects, profile_name=args.evidence_profile)
         assets.require(digest == pins["metadata_sha256"], "signed repositories differ from the observed solve")
         keys = work / "keys"
         keys.mkdir(mode=0o700)
@@ -222,17 +235,20 @@ def stage(args, api):
         ready = work / "ready"
         ready.mkdir(mode=0o700)
         raw_stock = work / "report/alma-stock-preflight.json"
-        acquisition.materialize(SimpleNamespace(arch=arch, commit=STOCK_COMMIT, run_id=STOCK_RUN, run_attempt=STOCK_ATTEMPT,
-                                stock_report=raw_stock, rpmdb_evidence=work / "rpmdb", solver_report=work / "solver/alma-stock-solver.json",
-                                solver_sha256=pins["solver_sha256"], metadata=tree, metadata_sha256=digest, keys=keys,
-                                output=ready / "inputs", rpm_cache=args.rpm_cache, fetch=True))
+        acquisition_args = SimpleNamespace(
+            arch=arch, commit=run["head_sha"], run_id=run["id"], run_attempt=run["run_attempt"],
+            stock_report=raw_stock, rpmdb_evidence=work / "rpmdb", solver_report=work / "solver/alma-stock-solver.json",
+            solver_sha256=pins["solver_sha256"], metadata=tree, metadata_sha256=digest, keys=keys,
+            output=ready / "inputs", rpm_cache=args.rpm_cache, fetch=True,
+        )
+        acquisition.materialize(acquisition_args, profile_name=args.evidence_profile)
         receipt = ready / "inputs/acquisition.json"
         assets.require(stock.digest(receipt) == pins["acquisition_sha256"], "materialized signed RPM receipt differs from the review")
         raw_stock.rename(ready / "inputs/stock.json")
         package_inputs(work, api, pair, args.candidate, arch, args.format)
         (work / "pair").rename(ready / "pair")
         # Never retain private downloads or credentials in the staged outputs.
-        identity = {"stock_run": STOCK_RUN, "evidence_commit": STOCK_COMMIT, "acquisition_sha256": pins["acquisition_sha256"],
+        identity = {"stock_run": run["id"], "evidence_commit": run["head_sha"], "acquisition_sha256": pins["acquisition_sha256"],
                     "candidate": args.candidate, "architecture": arch, "package_run": args.package_run,
                     "package_artifact": {"id": pair["id"], "digest": pair["digest"]}}
         if args.format == "tar":
@@ -246,6 +262,7 @@ def main():
     parser.add_argument("--arch", choices=assets.NATIVE_ARCH, required=True)
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--package-run", type=int, required=True)
+    parser.add_argument("--evidence-profile", choices=STOCK_SOURCES, default=metadata.HISTORICAL_PROFILE_NAME)
     parser.add_argument("--format", choices=("rpm", "tar"), default="rpm")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--signed-indices", type=Path, help="optional already-reviewed frozen signed indices and public keys")

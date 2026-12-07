@@ -1,0 +1,118 @@
+diff --git a/vswitchd/ovs-webui-flow-slot.inc b/vswitchd/ovs-webui-flow-slot.inc
+--- a/vswitchd/ovs-webui-flow-slot.inc
++++ b/vswitchd/ovs-webui-flow-slot.inc
+@@ -20,6 +20,15 @@
+ 
+ #ifdef ENABLE_OVS_WEBUI_LAB_FLOW_CAS
+ static bool webui_flow_cas_probe;
++static bool webui_flow_receipt_probe;
++
++/* Main-loop-owned evidence for the last acknowledged fixture commit.
++ * Restart or replacement of this receipt leaves the outcome unresolved. */
++static struct {
++    bool valid;
++    char args[12][65];
++    uint64_t committed_version;
++} webui_flow_receipt;
+ 
+ static bool
+ webui_flow_cas_private_namespace(void)
+@@ -50,9 +59,23 @@
+ }
+ 
+ static void
++webui_flow_reply_receipt(struct unixctl_conn *conn)
++{
++    struct json *reply = json_object_create();
++    json_object_put_string(reply, "schema_version", "ovs-webui.lab-flow-cas.v1");
++    json_object_put_string(reply, "nonce", webui_flow_receipt.args[5]);
++    json_object_put_string(reply, "status", "commit-ack");
++    webui_number(reply, "tables_version", webui_flow_receipt.committed_version);
++    char *text = json_to_string(reply, JSSF_SORT);
++    unixctl_command_reply(conn, text);
++    free(text);
++    json_destroy(reply);
++}
++
++static void
+ webui_flow_cas(struct unixctl_conn *conn, const char *argv[],
+                const struct bridge *br, const struct uuid *runtime_uuid,
+-               uint64_t datapath_id, uint64_t authority)
++               uint64_t datapath_id, uint64_t authority, bool receipt_only)
+ {
+     bool expected_present = !strcmp(argv[7], "drop-to-empty");
+     uint64_t binding, configuration, idl_epoch, connection, tables;
+@@ -68,6 +91,25 @@
+     if (hmap_count(&all_bridges) != 1 || strcmp(br->name, "br-flow-slot") ||
+         br->cfg->n_controller || binding != br->webui.binding_epoch ||
+         configuration != br->webui.configuration_epoch || idl_epoch != authority) {
++        unixctl_command_reply_error(conn, receipt_only
++                                    ? "LAB_FLOW_CAS_RECEIPT_UNAVAILABLE"
++                                    : "LAB_FLOW_CAS_REFUSED");
++        return;
++    }
++    if (receipt_only) {
++        bool matches = webui_flow_receipt.valid;
++        for (size_t i = 0; matches && i < ARRAY_SIZE(webui_flow_receipt.args);
++             i++) {
++            matches = !strcmp(argv[i + 1], webui_flow_receipt.args[i]);
++        }
++        if (matches) {
++            webui_flow_reply_receipt(conn);
++        } else {
++            unixctl_command_reply_error(conn, "LAB_FLOW_CAS_RECEIPT_UNAVAILABLE");
++        }
++        return;
++    }
++    if (webui_flow_receipt.valid && !strcmp(argv[6], webui_flow_receipt.args[5])) {
+         unixctl_command_reply_error(conn, "LAB_FLOW_CAS_REFUSED");
+         return;
+     }
+@@ -80,15 +122,13 @@
+                                     : "LAB_FLOW_CAS_REFUSED");
+         return;
+     }
+-    struct json *reply = json_object_create();
+-    json_object_put_string(reply, "schema_version", "ovs-webui.lab-flow-cas.v1");
+-    json_object_put_string(reply, "nonce", argv[6]);
+-    json_object_put_string(reply, "status", "commit-ack");
+-    webui_number(reply, "tables_version", tables + 1);
+-    char *text = json_to_string(reply, JSSF_SORT);
+-    unixctl_command_reply(conn, text);
+-    free(text);
+-    json_destroy(reply);
++    /* All fields have bounded canonical encodings at this point. */
++    for (size_t i = 0; i < ARRAY_SIZE(webui_flow_receipt.args); i++) {
++        memcpy(webui_flow_receipt.args[i], argv[i + 1], strlen(argv[i + 1]) + 1);
++    }
++    webui_flow_receipt.committed_version = tables + 1;
++    webui_flow_receipt.valid = true;
++    webui_flow_reply_receipt(conn);
+ }
+ #endif
+ 
+@@ -156,8 +196,9 @@
+         return;
+     }
+ #ifdef ENABLE_OVS_WEBUI_LAB_FLOW_CAS
+-    if (aux == &webui_flow_cas_probe) {
+-        webui_flow_cas(conn, argv, br, &runtime_uuid, datapath_id, authority);
++    if (aux == &webui_flow_cas_probe || aux == &webui_flow_receipt_probe) {
++        webui_flow_cas(conn, argv, br, &runtime_uuid, datapath_id, authority,
++                       aux == &webui_flow_receipt_probe);
+         return;
+     }
+ #endif
+@@ -245,6 +286,12 @@
+                     "datapath-id nonce transition binding configuration idl "
+                     "connection tables-version",
+                     12, 12, webui_flow_show, &webui_flow_cas_probe);
++                unixctl_command_register(
++                    "ovs-webui/lab-flow-cas-receipt-v1",
++                    "bridge-uuid daemon-uuid runtime-uuid ovsdb-root-uuid "
++                    "datapath-id nonce transition binding configuration idl "
++                    "connection tables-version",
++                    12, 12, webui_flow_show, &webui_flow_receipt_probe);
+             }
+ #endif
+         }

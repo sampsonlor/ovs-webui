@@ -144,9 +144,20 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
   read the active Local-only chain, Local administrator record status and
   explicit Local sign-in path. Verify emergency access by signing in through
   a separate browser profile or private window, then open AAA in that window.
+  In the emergency profile, **Verify Local emergency sign-in** should show
+  the time for that session. An unavailable TACACS+ attempt leaves the
+  emergency profile signed out. Select Local explicitly to recover access.
+  If the Local administrator is reported missing or the sign-in proof stays
+  unverified, keep the original administrator session open and use the
+  independent console to check the account and recovery path before any
+  authentication change.
   Before reviewing a future TACACS+ provider, use the Manager's offline trust
   preflight to verify the approved server chain, exact peer name and signed
   revocation lists. [Offline TACACS+ trust preflight](../../tests/tacacs_qualification/README.md)
+  The offline mapping command can review a dormant binding from one
+  exact provider subject to an existing Manager principal. Review the local
+  authorization ceiling and preserve a separate emergency administrator.
+  [Staged principal mapping](../../tests/tacacs_qualification/README.md#stage-an-exact-external-principal-mapping)
   During an approved maintenance window, Manager can prepare the public
   client certificate request and retain its private key in the privileged
   SecretStore. [Manager client certificate request](../../tests/tacacs_qualification/README.md#manager-client-certificate-request)
@@ -196,6 +207,27 @@ admitted by the host's current capabilities. [Phase 1 scope and acceptance mappi
   Packet Capture is separately opt-in, with an elevated session and a reviewed
   allowlist, and exposes bounded Ethernet headers for selected protocols.
   [Native diagnostics and Support Bundle](NATIVE_DIAGNOSTICS_v0.1.md)
+
+### Run a diagnostic and check a Support Bundle
+
+1. Open **Operations → Diagnostics**. For a Link/LACP review, choose **Port**
+   as the target type, find the Port by name and select the returned identity.
+   To review one Port, choose **1** for **Maximum ports** and **10 seconds**
+   for the observation budget. Select **Run diagnostic** once.
+2. On the resulting Job, check the Port reference and the Link and LACP
+   result. Read the individual runtime and configured states. When a source
+   is unavailable or the result is partial, preserve the Job reference and
+   its reported collection boundary.
+3. Open **Operations → Support Bundle**. Select the sections needed for the
+   incident. To collect a small review bundle, select **Runtime** and
+   **Events**, then use **Create Support Bundle**.
+4. In the bundle manifest, check the selected sections and expiry. Open
+   **Expert** view to review the SHA-256 and redaction policy. Use
+   **Download verified ZIP** to save the archive.
+   **Review Job** links the archive to its original collection. If the
+   original command reply is lost, recover that request and use its Job or
+   artifact reference. Access to the archive ends at expiry or when its
+   owner loses the required permissions.
 
 ## Maintenance and recovery
 
@@ -290,6 +322,31 @@ the browser CSRF token.
 Recover the original revocation receipt and check its token and Job references.
 Use an isolated client to verify that the old bearer returns HTTP 401 for the
 same inventory request. Check the browser session separately.
+
+**Run Link/LACP and collect support evidence.** With an authorized browser
+session, use the current management request epoch and a distinct request ID
+for each command. Resolve the exact active Port from inventory before
+running Link/LACP. Follow the returned `job_id` for both commands. Inspect
+the diagnostic result or the artifact manifest before downloading.
+
+<!-- example POST /api/v1/diagnostics/link-lacp -->
+```json
+{
+  "request_id":"01900a00-0000-7000-8000-000000000007",
+  "target_ref":{"kind":"port","id":"10000000-0000-4000-8000-000000000002"},
+  "sample_seconds":10,
+  "port_limit":1
+}
+```
+
+<!-- example POST /api/v1/support-bundles -->
+```json
+{
+  "request_id":"01900a00-0000-7000-8000-000000000008",
+  "include_kinds":["runtime","events"],
+  "redact":true
+}
+```
 
 **Stage and apply.** Read `GET /api/v1/ports` and `GET /api/v1/candidate`. Use the
 Port's complete binding and current Candidate ETag. `PATCH /api/v1/candidate`

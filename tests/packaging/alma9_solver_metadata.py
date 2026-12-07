@@ -48,6 +48,51 @@ FILES = {"primary": "primary.xml.gz", "filelists": "filelists.xml.gz", "modules"
 
 
 @dataclass(frozen=True)
+class SolverMetadataProfile:
+    indexes: dict
+    receipts: dict
+    max_file: int
+    max_open: int
+    max_tree: int
+
+
+HISTORICAL_PROFILE_NAME = "historical"
+REFRESHED_PROFILE_NAME = "review-20261207"
+REFRESHED_PROFILE = SolverMetadataProfile(
+    indexes={
+        "amd64": {
+            "BaseOS": "cff19b6cf520580cc5ca09ef42e8ab2f9ac84075954a2841f6fee0d3576f4a53",
+            "AppStream": "8be4c38d07cee16e35a6cb6bfc5aa58d938523936bd97c9d4700a581703953cd",
+            "CRB": "f5124aa8cc71548c9335ee1ca4ed0fb67f0e8da9c2dd01bca50ab9d649eccc7a",
+            "nfv": "56fd1bf203a6555fa4dc8b5f1a25799624e19f2c69194a0fb06e458b6acf2b74",
+        },
+        "arm64": {
+            "BaseOS": "1fef18af7ee3e25cb093027956e589304016622b6e5337a67c58cf0917f3f577",
+            "AppStream": "a0e9835f0a63b73bc37d90c6b3d8cb6f49a57d1d0c8efd83bbd90b2dee0449c1",
+            "CRB": "97de67d4a8871c15a52ccc1360a245fdca473843646ea9fb0d8399ef89b6516b",
+            "nfv": "4a8d2e44978b2f31d72b724a804940c32850f9e43949b7d60c44108faae56da0",
+        },
+    },
+    receipts={
+        "amd64": "eda60851f12b3b8b5ba52989d2f9cd9ed10e7ae115b735082082e36899baf67f",
+        "arm64": "ec45d006accf68ea0832abb94ba72533a4b59055ad4c839a057cad7dd2172e06",
+    },
+    # Maximum signed sizes observed on Dec 7 were 12,773,509 bytes packed,
+    # 190,656,374 bytes expanded, and 34,361,924 bytes per architecture.
+    max_file=13 << 20,
+    max_open=192 << 20,
+    max_tree=33 << 20,
+)
+
+
+def metadata_profile(name):
+    if name == HISTORICAL_PROFILE_NAME:
+        return SolverMetadataProfile(PINS, {}, MAX_FILE, MAX_OPEN, MAX_TREE)
+    assets.require(name == REFRESHED_PROFILE_NAME, "unknown solver metadata profile")
+    return REFRESHED_PROFILE
+
+
+@dataclass(frozen=True)
 class Item:
     kind: str
     href: str
@@ -68,7 +113,7 @@ def source(name, arch):
     return f"{ALMA}/9.9/{name}/{native}/os/", assets.ALMA_KEY
 
 
-def references(data, name):
+def references(data, name, *, max_file=MAX_FILE, max_open=MAX_OPEN):
     assets.require(len(data) <= assets.MAX_METADATA and b"<!" not in data, "invalid repomd XML")
     node = ElementTree.fromstring(data)
     ns = "{http://linux.duke.edu/metadata/repo}"
@@ -92,7 +137,7 @@ def references(data, name):
         assets.require(checksum.get("type") == open_checksum.get("type") == "sha256" and
                        assets.SHA256.fullmatch(checksum.text) and assets.SHA256.fullmatch(open_checksum.text) and
                        href == f"repodata/{checksum.text}-{FILES[kind]}" and
-                       0 < size <= MAX_FILE and 0 < open_size <= MAX_OPEN,
+                       0 < size <= max_file and 0 < open_size <= max_open,
                        "invalid solver metadata identity or size")
         items[kind] = Item(kind, href, size, checksum.text, open_size, open_checksum.text)
     assets.require(set(items) == required, "required signed solver metadata missing")
@@ -145,10 +190,10 @@ def archive_index(directory, name, arch, suffix):
     return directory / (stem + ".xml" + suffix)
 
 
-def substrate(root, arch, verify_open):
+def substrate(root, arch, verify_open, profile):
     document = {"format": FORMAT, "architecture": arch, "image_sha256": assets.IMAGE_SHA256[arch], "repositories": {}}
     total = 0
-    for name, expected in PINS[arch].items():
+    for name, expected in profile.indexes[arch].items():
         prefix, signer = source(name, arch)
         local = root / name
         assets.require(local.resolve(strict=True) == local and {entry.name for entry in local.iterdir()} == {"repodata"},
@@ -157,9 +202,9 @@ def substrate(root, arch, verify_open):
         repomd = assets.read_asset(repository / "repomd.xml", assets.MAX_METADATA)
         assets.require(digest(repomd) == expected, "reviewed repomd digest differs")
         signature = assets.read_asset(repository / "repomd.xml.asc", assets.MAX_METADATA)
-        items = references(repomd, name)
+        items = references(repomd, name, max_file=profile.max_file, max_open=profile.max_open)
         total += sum(item.size for item in items)
-        assets.require(total <= MAX_TREE, "solver metadata aggregate exceeds bound")
+        assets.require(total <= profile.max_tree, "solver metadata aggregate exceeds bound")
         assets.require({file.name for file in repository.iterdir()} ==
                        {"repomd.xml", "repomd.xml.asc", *(Path(item.href).name for item in items)},
                        "unexpected solver metadata file")
@@ -170,7 +215,8 @@ def substrate(root, arch, verify_open):
     return document
 
 
-def materialize(arch, output, indices=None, objects=None, fetch=download):
+def materialize(arch, output, indices=None, objects=None, fetch=download, *, profile_name=HISTORICAL_PROFILE_NAME):
+    profile = metadata_profile(profile_name)
     parent = output.parent
     assets.require(parent.resolve(strict=True) == parent and not os.path.lexists(output), "use a new canonical metadata directory")
     with tempfile.TemporaryDirectory(prefix="alma-metadata-", dir=parent) as temp:
@@ -191,7 +237,7 @@ def materialize(arch, output, indices=None, objects=None, fetch=download):
             assets.gpg(home, "--output", str(keyring), "--dearmor", str(key))
             keyrings[signer] = str(keyring)
         total = 0
-        for name, expected in PINS[arch].items():
+        for name, expected in profile.indexes[arch].items():
             base, signer = source(name, arch)
             repository = tree / name / "repodata"
             repository.mkdir(mode=0o700, parents=True)
@@ -207,26 +253,35 @@ def materialize(arch, output, indices=None, objects=None, fetch=download):
             status = assets.gpg(home, "--no-default-keyring", "--keyring", keyrings[signer], "--status-fd", "1",
                                 "--verify", str(signature), str(repomd))
             assets.verify_signature_status(status, signer)
-            for item in references(data, name):
+            for item in references(data, name, max_file=profile.max_file, max_open=profile.max_open):
                 total += item.size
-                assets.require(total <= MAX_TREE, "solver metadata aggregate exceeds bound")
+                assets.require(total <= profile.max_tree, "solver metadata aggregate exceeds bound")
                 local = tree / name / item.href
                 copied = objects / Path(item.href).name if objects is not None else None
                 if copied is not None and os.path.lexists(copied):
                     local.write_bytes(assets.read_asset(copied, item.size))
                 else:
                     fetch(base + item.href, local, item.size)
-        data = (json.dumps(substrate(tree, arch, True), sort_keys=True, indent=2) + "\n").encode("ascii")
+        data = (json.dumps(substrate(tree, arch, True, profile), sort_keys=True, indent=2) + "\n").encode("ascii")
+        receipt = digest(data)
+        if profile.receipts:
+            assets.require(receipt == profile.receipts[arch], "reviewed solver metadata receipt differs")
         (tree / RECEIPT).write_bytes(data)
         tree.rename(output)
-    return digest(data)
+    return receipt
 
 
-def verify_materialized(root, arch, expected):
+def verify_materialized(root, arch, expected, *, dry_solve=False, profile_name=HISTORICAL_PROFILE_NAME):
+    profile = metadata_profile(profile_name)
+    if dry_solve and expected == REFRESHED_PROFILE.receipts[arch]:
+        profile = REFRESHED_PROFILE
+    if profile.receipts:
+        assets.require(expected == profile.receipts[arch], "reviewed solver metadata receipt differs")
     assets.require(root.resolve(strict=True) == root and assets.SHA256.fullmatch(expected) and
-                   {p.name for p in root.iterdir()} == {RECEIPT, *PINS[arch]}, "unexpected solver metadata root")
+                   {p.name for p in root.iterdir()} == {RECEIPT, *profile.indexes[arch]}, "unexpected solver metadata root")
     raw = assets.read_asset(root / RECEIPT, assets.MAX_METADATA)
-    assets.require(digest(raw) == expected and json.loads(raw) == substrate(root, arch, False), "solver metadata receipt differs")
+    assets.require(digest(raw) == expected and json.loads(raw) == substrate(root, arch, False, profile),
+                   "solver metadata receipt differs")
     return json.loads(raw)
 
 
@@ -234,11 +289,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", choices=assets.NATIVE_ARCH, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--profile", choices=(HISTORICAL_PROFILE_NAME, REFRESHED_PROFILE_NAME),
+                        default=HISTORICAL_PROFILE_NAME)
     parser.add_argument("--signed-indices", type=Path, help="reuse the frozen signed repomd files and two public keys")
     parser.add_argument("--objects", type=Path, help="optional existing compressed objects, named by their signed path basenames")
     args = parser.parse_args()
     os.umask(0o077)
-    receipt = materialize(args.arch, args.output.absolute(), args.signed_indices, args.objects)
+    receipt = materialize(args.arch, args.output.absolute(), args.signed_indices, args.objects, profile_name=args.profile)
     print(json.dumps({"state": "observed", "scope": FORMAT, "architecture": args.arch, "receipt_sha256": receipt}))
 
 

@@ -7,6 +7,7 @@ import type {
   SupportBundleMetadata,
   SupportCommand,
 } from '../../clients/typescript/public-v1.generated';
+import { postExample } from './operator-guide-examples';
 
 const fixturePath = process.env.OVS_FRONTEND_FIXTURE;
 if (!fixturePath)
@@ -20,6 +21,10 @@ test('Support Bundle saves only explicitly selected redacted sections after veri
   const route = '/operations/support-bundle';
   const legacy = '/operations/support-bundles';
   const api = '/api/v1/support-bundles';
+  const example = postExample<SupportCommand>(api);
+  const sectionLabels: Record<SupportCommand['include_kinds'][number], string> = {
+    runtime: 'Runtime', ovs: 'OVS', health: 'System Health', events: 'Events', audit: 'Audit',
+  };
   const account = 'browser-bridge';
   expect((await page.goto(fixture.origin + route))?.status()).toBe(200);
   await page.getByLabel('Username', { exact: true }).fill(account);
@@ -41,8 +46,9 @@ test('Support Bundle saves only explicitly selected redacted sections after veri
     exact: true,
   });
   await expect(create).toBeDisabled();
-  await page.getByRole('checkbox', { name: 'Runtime', exact: true }).check();
-  await page.getByRole('checkbox', { name: 'Events', exact: true }).check();
+  for (const section of example.include_kinds) {
+    await page.getByRole('checkbox', { name: sectionLabels[section], exact: true }).check();
+  }
   await expect(page.getByText(/Redaction is always on/)).toBeVisible();
 
   const requestedParts: string[] = [];
@@ -63,9 +69,8 @@ test('Support Bundle saves only explicitly selected redacted sections after veri
   const approval: Accepted = await accepted.json();
   const command: SupportCommand = accepted.request().postDataJSON();
   expect(command).toEqual({
+    ...example,
     request_id: approval.request_id,
-    include_kinds: ['runtime', 'events'],
-    redact: true,
   });
   expect(approval.resource_ref).toEqual({
     kind: 'artifact',
@@ -85,12 +90,16 @@ test('Support Bundle saves only explicitly selected redacted sections after veri
   );
   expect(fetched.status()).toBe(200);
   const metadata: SupportBundleMetadata = await fetched.json();
-  expect(metadata.manifest.sections.map((section) => section.kind)).toEqual([
-    'runtime',
-    'events',
-  ]);
+  expect(metadata.manifest.sections.map((section) => section.kind)).toEqual(example.include_kinds);
   expect(metadata.bytes).toBeGreaterThan(0);
   expect(metadata.bytes).toBeLessThanOrEqual(512 * 1024);
+  expect(requestedParts).toEqual([]);
+
+  await page.getByRole('button', { name: 'Standard', exact: true }).click();
+  await expect(manifest.getByText(metadata.sha256, { exact: true })).toBeVisible();
+  await manifest.getByText('Redaction policy', { exact: true }).click();
+  await expect(manifest.getByText(metadata.manifest.redaction.policy, { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Expert', exact: true }).click();
   expect(requestedParts).toEqual([]);
 
   const saving = page.waitForEvent('download');

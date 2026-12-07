@@ -56,6 +56,37 @@ class AlmaRPMPilotInputsTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 inputs.exact_job(api, self.run, self.job["name"])
 
+    def test_reviews_select_only_committed_architecture_and_run_pins(self):
+        for profile, expected_id, expected_head, jobs in (
+            ("historical", 46208168761, "ac8f4c46bde8b48ffa9cbd36a5cf1b82df893494", (141175559737, 141175560090)),
+            ("review-20261207", 47776942944, "961a2922c2bd5aabca675028fe93970e33319ea8", (146486362137, 146486361608)),
+        ):
+            for arch, job_id in zip(("amd64", "arm64"), jobs):
+                run = {**self.run, "id": expected_id, "head_sha": expected_head, "run_attempt": 1,
+                       "path": inputs.STOCK_WORKFLOW, "event": "workflow_dispatch", "conclusion": "success"}
+                job = {**self.job, "run_id": expected_id, "head_sha": expected_head, "run_attempt": 1,
+                       "name": f"AlmaLinux 9.9 stock preflight ({arch})", "id": job_id}
+                api = Mock()
+                api.json.side_effect = [run, {"total_count": 1, "jobs": [job]}]
+                with self.subTest(profile=profile, arch=arch):
+                    exact_run, exact_job, pins = inputs.reviewed_stock(profile, arch, api)
+                    self.assertEqual((exact_run, exact_job), (run, job))
+                    self.assertEqual(set(pins["artifacts"]), {"report", "rpmdb", "solver"})
+                    self.assertEqual(api.json.call_args_list[0].args[0], inputs.run_route(expected_id))
+                    if profile == "review-20261207":
+                        self.assertEqual(pins["metadata_sha256"], inputs.metadata.REFRESHED_PROFILE.receipts[arch])
+                        api.json.side_effect = [run, {"total_count": 1, "jobs": [{**job, "id": job_id + 1}]}]
+                        with self.assertRaisesRegex(ValueError, "native solver job"):
+                            inputs.reviewed_stock(profile, arch, api)
+                    api.json.side_effect = [{**run, "head_sha": "b" * 40}]
+                    with self.assertRaisesRegex(ValueError, "exact revision differs"):
+                        inputs.reviewed_stock(profile, arch, api)
+
+        api = Mock()
+        with self.assertRaisesRegex(ValueError, "unknown reviewed stock source"):
+            inputs.reviewed_stock("47776942944", "amd64", api)
+        api.json.assert_not_called()
+
     def test_artifact_requires_exact_native_job_provenance_and_independent_pins(self):
         api = Mock()
         api.json.return_value = dict(total_count=1, artifacts=[self.artifact])

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Model } from './model';
   import { formatTime, label, type Locale } from './preferences';
+  import { frontendSourceRevision, implementationDocsURL } from './project-documentation';
   import { backupRestoreEvidence, type BackupRestoreEvidence } from './backup-restore';
 
   let { model, locale, tick }: { model: Model; locale: Locale; tick: number } = $props();
@@ -15,7 +16,7 @@
     'other-reconciliation': ['OVSDB inventory is awaiting reconciliation for another reason.', 'OVSDB 库存因其他原因待核对。'],
     stale: ['Inventory evidence is stale. The retained generation is shown below.', '库存证据已过期，下方显示上次保留的代次。'],
   };
-  const guide = 'https://github.com/sampsonlor/ovs-webui/blob/main/docs/implementation/MANAGEMENT_BACKUP_v0.1.md';
+  const guide = implementationDocsURL + 'MANAGEMENT_BACKUP_v0.1.md';
 </script>
 
 <header class="page-heading">
@@ -30,11 +31,12 @@
   <h2 id="restore-evidence-heading">{t('OVSDB reconciliation', 'OVSDB 核对')}</h2>
   <p class="notice" role="status">{t(...status[evidence.state])}</p>
   {#if 'scope' in evidence}
+    {@const formatted = formatTime(locale, evidence.scope.observedAt)}
     <dl class="kv restore-scope">
       <dt>{evidence.state === 'current' ? t('Current generation', '当前实例代次') : t('Retained generation', '上次保留的实例代次')}</dt>
       <dd><code>{evidence.scope.generation}</code></dd>
       <dt>{t('Observed at', '观测时间')}</dt>
-      <dd>{formatTime(locale, evidence.scope.observedAt) ?? t('Unknown', '未知')}</dd>
+      <dd>{#if formatted}<time datetime={evidence.scope.observedAt}>{formatted}</time>{:else}{t('Unknown', '未知')}{/if}</dd>
     </dl>
   {/if}
 </section>
@@ -46,6 +48,9 @@
       '在本机维护控制台创建并校验 Manager 与 Web 的封存双库备份。两端匹配的密钥材料分别保存在各自的私有存储中。')}</p>
     <p>{t('For in-place restore, follow the guide for service isolation, staging, owner preparation and reviewed installation. Complete OVSDB reconciliation before reactivating the management services. Sign in again and verify inventory and forwarding.',
       '原位恢复应按手册完成服务隔离、封存备份暂存、各所有者准备及审阅安装。在重新启动管理服务前完成 OVSDB 核对，然后重新登录，检查当前库存与转发。')}</p>
+    {#if !frontendSourceRevision}
+      <p>{t('This link opens the project’s current backup guide.', '以下链接打开项目当前的备份手册。')}</p>
+    {/if}
     <p><a href={guide} rel="noreferrer">{t('Management backup and restore guide', '管理数据库备份与恢复手册')}</a></p>
   </section>
 {/if}
