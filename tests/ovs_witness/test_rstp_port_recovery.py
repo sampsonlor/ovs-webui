@@ -27,7 +27,7 @@ REPLY = {
 
 
 class RecoveryProbe(unittest.TestCase):
-    def verify_stale(self, code, source=None):
+    def verify_stale(self, code, source=None, expected_source="RTNL_IPV4_ADDRESS"):
         def read(_fixture, _module, _targets, diagnostics):
             diagnostics[probe.TARGET] = {"code": code}
             if source is not None:
@@ -35,7 +35,7 @@ class RecoveryProbe(unittest.TestCase):
             return REPLY
         report = {}
         with patch.object(qual, "settled_bridge", return_value=KNOWN), patch.object(qual, "collect_port_samples", side_effect=read):
-            refused = probe.observe_stale_capture(None, None, SOURCE, TARGETS, INSTANCES, report)
+            refused = probe.observe_stale_capture(None, None, SOURCE, TARGETS, INSTANCES, expected_source, report)
         return refused, report
 
     def test_requires_exact_witness_of_netdev_sequence_advance(self):
@@ -43,7 +43,11 @@ class RecoveryProbe(unittest.TestCase):
         self.assertEqual(refused["state"], "withheld")
         self.assertEqual(report["stale_diagnostic"], "CAPTURE_NETDEV_SEQ_CHANGED")
         self.assertEqual(report["stale_sequence_source"], "RTNL_IPV4_ADDRESS")
-        self.assertNotIn("stale_sequence_source", self.verify_stale(probe.STALE_DIAGNOSTIC)[1])
+        _, ipv6 = self.verify_stale(probe.STALE_DIAGNOSTIC, "RTNL_IPV6_ADDRESS", "RTNL_IPV6_ADDRESS")
+        self.assertEqual(ipv6["stale_sequence_source"], "RTNL_IPV6_ADDRESS")
+        for source in (None, "RTNL_IPV6_ADDRESS", "UNATTRIBUTED"):
+            with self.subTest(source=source), self.assertRaisesRegex(qual.QualificationError, "injected address event"):
+                self.verify_stale(probe.STALE_DIAGNOSTIC, source)
         for code in ("CAPTURE_IFINDEX_CHANGED", "CAPTURE_ENGINE_CHANGED", "DIAGNOSTIC_MISSING"):
             with self.subTest(code=code), self.assertRaisesRegex(qual.QualificationError, "different diagnostic reason"):
                 self.verify_stale(code)
@@ -52,7 +56,7 @@ class RecoveryProbe(unittest.TestCase):
         replaced = {**KNOWN, "configuration": {**KNOWN["configuration"], "epoch": "13"}}
         with patch.object(qual, "settled_bridge", return_value=replaced):
             with self.assertRaisesRegex(qual.QualificationError, "Bridge source advanced"):
-                probe.observe_stale_capture(None, None, SOURCE, TARGETS, INSTANCES, {})
+                probe.observe_stale_capture(None, None, SOURCE, TARGETS, INSTANCES, "RTNL_IPV4_ADDRESS", {})
 
     def test_requires_exact_single_idempotent_source_sync(self):
         updated = {**SOURCE, "root_next_cfg": "6", "configuration_epoch": "13"}

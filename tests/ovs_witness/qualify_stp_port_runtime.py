@@ -486,6 +486,20 @@ def expect_unregistered(fixture, module, command, args):
             "this control build did not prove the command was unregistered")
 
 
+def prepare_rstp_ports(fixture):
+    fixture.vsctl("set", "Bridge", BRIDGE, "stp_enable=false", "rstp_enable=true")
+    for name, peer in PORTS.items():
+        fixture.network("link", "add", name, "type", "veth", "peer", "name", peer)
+        for device in (name, peer):
+            # Avoid asynchronous automatic link-local changes in this controlled
+            # topology. The recovery fixture injects explicit IPv6 events.
+            fixture.network("link", "set", device, "addrgenmode", "none")
+            fixture.network("link", "set", device, "up")
+        cost = COST_BEFORE if name == "owp-a" else COST_SIBLING
+        fixture.vsctl("add-port", BRIDGE, name, "--", "set", "Interface", name, "type=system", "--",
+                      "set", "Port", name, f"other_config:rstp-path-cost={cost}")
+
+
 def run_fixture(args, module, cases):
     with module.Fixture(args.build, args.source, decoder=str(args.decoder)) as fixture:
         if args.mode == "default-denial":
@@ -497,13 +511,7 @@ def run_fixture(args, module, cases):
             cases.append({"name": "default_build_exposes_neither_optional_witness"})
             args.phase = "fixture-cleanup"
             return
-        fixture.vsctl("set", "Bridge", BRIDGE, "stp_enable=false", "rstp_enable=true")
-        for name, peer in PORTS.items():
-            fixture.network("link", "add", name, "type", "veth", "peer", "name", peer)
-            fixture.network("link", "set", name, "up")
-            fixture.network("link", "set", peer, "up")
-            fixture.vsctl("add-port", BRIDGE, name, "--", "set", "Interface", name, "type=system", "--",
-                          "set", "Port", name, "other_config:rstp-path-cost=" + str(COST_BEFORE if name == "owp-a" else COST_SIBLING))
+        prepare_rstp_ports(fixture)
         incarnations = {}
         previous_proofs = {}
 

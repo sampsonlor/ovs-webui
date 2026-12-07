@@ -18,7 +18,12 @@ import qualify_stp_port_runtime as qual
 
 
 TARGET, SIBLING = "owp-a", "owp-b"
-ADDRESS = "192.0.2.1/32"
+ADDRESS_EVENTS = {
+    "ipv4": (("192.0.2.1/32", "dev", TARGET, "scope", "link", "noprefixroute", "label", TARGET),
+             "RTNL_IPV4_ADDRESS"),
+    "ipv6": (("2001:db8::1/128", "dev", TARGET, "scope", "link", "noprefixroute", "nodad"),
+             "RTNL_IPV6_ADDRESS"),
+}
 PORT_COSTS = {TARGET: qual.COST_BEFORE, SIBLING: qual.COST_SIBLING}
 EXPECTED_REFINEMENT = "e57e60ff6b8c8a7c242f2132881d83b8facb7b722b221461ce0128a0c9bf6a17"
 STALE_REASON = "PORT_BINDING_UNPROVEN"
@@ -31,6 +36,7 @@ PROBE_CHECKS = {
     "sibling runtime identity changed during the address event",
     "target runtime identity rotated without a withheld stale capture",
     "target was withheld for a different diagnostic reason",
+    "stale capture did not identify the injected address event",
     "address notification did not prove stale capture before the deadline",
     "sync advanced something besides the reviewed counters",
     "sync did not advance the root next_cfg exactly once",
@@ -63,7 +69,7 @@ def require_exact_sync(before, after):
                  "sync did not produce a fresh configuration epoch")
 
 
-def observe_stale_capture(fixture, module, source, targets, previous, report):
+def observe_stale_capture(fixture, module, source, targets, previous, sequence_source, report):
     deadline = time.monotonic() + 6
     while time.monotonic() < deadline:
         qual.require(qual.fence(qual.settled_bridge(fixture)) == source,
@@ -85,6 +91,8 @@ def observe_stale_capture(fixture, module, source, targets, previous, report):
                 report["stale_sequence_source"] = diagnostic["sequence_source"]
             qual.require(response["reason"] == STALE_REASON and code == STALE_DIAGNOSTIC,
                          "target was withheld for a different diagnostic reason")
+            qual.require(diagnostic.get("sequence_source") == sequence_source,
+                         "stale capture did not identify the injected address event")
             return response
         instance = qual.port_observation(response, source, targets[TARGET][0], PORT_COSTS[TARGET])
         qual.require(instance == previous[TARGET], "target runtime identity rotated without a withheld stale capture")
@@ -101,13 +109,7 @@ def read_targets(fixture, module):
 def run_probe(args, module, report):
     report["phase"] = "private-fixture"
     with module.Fixture(args.build, args.source, decoder=str(args.decoder)) as fixture:
-        fixture.vsctl("set", "Bridge", qual.BRIDGE, "stp_enable=false", "rstp_enable=true")
-        for name, peer in qual.PORTS.items():
-            fixture.network("link", "add", name, "type", "veth", "peer", "name", peer)
-            fixture.network("link", "set", name, "up")
-            fixture.network("link", "set", peer, "up")
-            fixture.vsctl("add-port", qual.BRIDGE, name, "--", "set", "Interface", name, "type=system", "--",
-                          "set", "Port", name, "other_config:rstp-path-cost=" + str(PORT_COSTS[name]))
+        qual.prepare_rstp_ports(fixture)
 
         report["phase"] = "initial-strict-proof"
         source = qual.fence(qual.settled_bridge(fixture))
@@ -120,9 +122,9 @@ def run_probe(args, module, report):
         )
 
         report["phase"] = "private-address-notification"
-        fixture.network("address", "add", ADDRESS, "dev", TARGET, "scope", "link", "noprefixroute",
-                        "label", TARGET)
-        refused = observe_stale_capture(fixture, module, old_fence, targets, old_instances, report)
+        address_arguments, sequence_source = ADDRESS_EVENTS[args.family]
+        fixture.network("address", "add", *address_arguments)
+        refused = observe_stale_capture(fixture, module, old_fence, targets, old_instances, sequence_source, report)
         qual.require(read_targets(fixture, module) == targets, "private fixture graph or kernel Port identities changed")
         qual.require(qual.installed_costs(fixture, module) == PORT_COSTS, "private fixture installed costs changed")
         require_rejected(lambda: qual.load_port_reply(json.dumps(old_proofs[TARGET]), refused["nonce"]),
@@ -173,6 +175,7 @@ def describe_failure(error):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--disposable-vm", action="store_true", required=True)
+    parser.add_argument("--family", choices=ADDRESS_EVENTS, default="ipv4")
     for name in ("repo", "source", "build", "manifest", "decoder", "report"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--manifest-sha256", required=True)
@@ -190,7 +193,8 @@ def main():
     args.version = "3.3.9"
     args.variant = "sanitized"
     report = {"build_commit": args.build_commit, "architecture": platform.machine(), "phase": "build-provenance",
-              "result": "failed", "manager_write_admission": False, "independent_recovery_probe": True}
+              "result": "failed", "manager_write_admission": False, "independent_recovery_probe": True,
+              "address_family": args.family}
     try:
         qual.require(qual.sha256(args.repo / "extensions/ovs-witness/3.3.9/rstp-port-witness-3.3.9.patch")
                      == EXPECTED_REFINEMENT, "this probe requires the exact refined diagnostic patch")

@@ -123,17 +123,19 @@ if ! sudo -- env \
   --build-commit "$FIXTURE_REVISION" --report "$report/$stage.json" > "$out/$stage.log" 2>&1; then
   owned_attach_failed=1
 fi
-stage=native-explicit-recovery
-status started
-recovery_failed=0
-if ! sudo -- env \
-  ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
-  unshare --net -- python3 -I -B "$tests/rstp_port_recovery_native.py" \
-  --disposable-vm --repo "$repo" --source "$patched" --build "$out/sanitized" \
-  --manifest "$manifest" --manifest-sha256 "$manifest_digest" --decoder "$out/decoder" \
-  --build-commit "$FIXTURE_REVISION" --report "$report/$stage.json" > "$out/$stage.log" 2>&1; then
-  recovery_failed=1
-fi
+recovery_failure_stage=
+for family in ipv4 ipv6; do
+  stage="native-explicit-recovery-$family"
+  status started
+  if ! sudo -- env \
+    ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1 \
+    unshare --net -- python3 -I -B "$tests/rstp_port_recovery_native.py" \
+    --disposable-vm --family "$family" --repo "$repo" --source "$patched" --build "$out/sanitized" \
+    --manifest "$manifest" --manifest-sha256 "$manifest_digest" --decoder "$out/decoder" \
+    --build-commit "$FIXTURE_REVISION" --report "$report/$stage.json" > "$out/$stage.log" 2>&1; then
+    recovery_failure_stage="$stage"
+  fi
+done
 for mode in baseline default legacy enabled sanitized; do
   stage="native-$mode"
   status started
@@ -162,8 +164,8 @@ if [[ "$owned_attach_failed" != 0 ]]; then
   stage=native-owned-vport-attach
   false
 fi
-if [[ "$recovery_failed" != 0 ]]; then
-  stage=native-explicit-recovery
+if [[ -n "$recovery_failure_stage" ]]; then
+  stage="$recovery_failure_stage"
   false
 fi
 stage=completed
