@@ -380,6 +380,7 @@ test('Management Network reads the host-selected observation without accepting a
 
 test('Backup and Restore uses authenticated inventory and offers the offline procedure', async ({ page }) => {
   const route = '/admin/backup-restore';
+  const guide = 'https://github.com/sampsonlor/ovs-webui/blob/main/docs/implementation/MANAGEMENT_BACKUP_v0.1.md';
   await login(page, 'browser-management-backup', route);
   await expect(page.getByRole('heading', { name: 'Backup & Restore', exact: true })).toBeVisible();
   const read = await page.request.get(fixture.origin + '/api/v1/inventory');
@@ -387,7 +388,19 @@ test('Backup and Restore uses authenticated inventory and offers the offline pro
   const { instance_generation: generation } = await read.json() as { instance_generation?: string };
   expect(generation).toMatch(/^[a-f0-9-]{36}$/);
   await expect(page.getByText(generation ?? '', { exact: true }).first()).toBeVisible();
+  await expectObservationTime(page.getByRole('region', { name: 'OVSDB reconciliation' }).locator('time'), 'en-US');
+  await expect(page.getByText('This link opens the project’s current backup guide.', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Management backup and restore guide', exact: true }))
-    .toHaveAttribute('href', /\/docs\/implementation\/MANAGEMENT_BACKUP_v0\.1\.md$/);
+    .toHaveAttribute('href', guide);
   await expect(page.getByRole('button', { name: /^(?:Backup|Restore|Validate)/ })).toHaveCount(0);
+
+  await page.goto(fixture.origin + '/admin/settings');
+  await page.getByLabel('Language', { exact: true }).selectOption('zh-CN');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(fixture.origin + route);
+  await expect(page.getByRole('heading', { name: '备份与恢复', exact: true })).toBeVisible();
+  await expectObservationTime(page.getByRole('region', { name: 'OVSDB 核对' }).locator('time'), 'zh-CN');
+  await expect(page.getByText('以下链接打开项目当前的备份手册。', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: '管理数据库备份与恢复手册', exact: true }))
+    .toHaveAttribute('href', guide);
 });
