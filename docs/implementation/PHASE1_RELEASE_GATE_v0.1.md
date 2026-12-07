@@ -135,3 +135,13 @@ Core Gate 覆盖声明的 userspace 和内核环境。DPDK、实际 NIC offload�
 在 [#51](https://github.com/sampsonlor/ovs-webui/issues/51) 汇总上游 #42–#50、关联主单 #20–#28，
 以及 #52–#55 的处置。当前 #49 的生产写入与恢复尚待验收。#53 需完成条件处置，缺少权威证明时保留 Observe。
 逐页验收、管理员/API 手册演练及发布审阅完成后，再记录最终发布结论。
+
+### 2026-12-07 PR #158 候选及专项证据
+
+| 项目 | 精确提交与验收范围 |
+| --- | --- |
+| 签名 OVS 升级与回退 | `55e125c` 的 Noble 24.04 amd64 和 arm64 一次性虚拟机均完成单次升级派发、回复丢失后跨重启核对、受审阅三包反向恢复及私有 ext4 竞争写入对照。适用范围为隔离来宾。现场执行器及实体管理接口仍由 #49 跟踪。 [双架构原件](https://github.com/sampsonlor/ovs-webui/actions/runs/47770603691#artifacts) |
+| TACACS+ | `090691d` 的固定参考服务器双架构通过 TLS 1.3/PAP 和签名撤销验证，另通过真实 Manager 互操作夹具。真实提供方试切、当前 Local 应急登录与持久恢复由 #27 跟踪。 [参考客户端](https://github.com/sampsonlor/ovs-webui/actions/runs/47773283656) · [Manager 互操作](https://github.com/sampsonlor/ovs-webui/actions/runs/47773672179) |
+| OpenFlow | `090691d` 的双架构各通过 13 项原生条件写入用例。同一守护进程的回执绑定精确请求，回复丢失后还需独立核对流表后态。守护进程重启后回执不可用。正式产品维持 Observe，生产独占授权和持久恢复由 #53 跟踪。 [双架构原件](https://github.com/sampsonlor/ovs-webui/actions/runs/47773308553#artifacts) |
+| RSTP 端口 | `090691d` 的常规见证两种架构各通过 9 项。amd64 严格校验在相邻端口 IPv6 地址事件后拒绝旧证明，arm64 在显式恢复阶段因目标端口 IPv6 地址事件拒绝新证明。端口写入继续关闭，持续归属和严格恢复由 #43 跟踪。 [双架构原件](https://github.com/sampsonlor/ovs-webui/actions/runs/47773283677#artifacts) |
+| AlmaLinux 9.9 | `55e125c` 的完整 RPM 作业在来宾启动前缺少已过期的历史解析归档。`090691d` 的双架构库存检查及 RPMDB 导出通过，固定签名仓库元数据不可用，重新采集未产生依赖解析证据。 [完整 RPM 作业](https://github.com/sampsonlor/ovs-webui/actions/runs/47773207530) · [库存与解析归档](https://github.com/sampsonlor/ovs-webui/actions/runs/47773564511#artifacts) |

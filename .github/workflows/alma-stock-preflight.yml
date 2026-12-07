@@ -129,6 +129,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Require the requested dry-solve observation
+        if: env.STOCK_DRY_SOLVE == 'true'
+        shell: bash
+        run: |
+          python3 -B - "$RUNNER_TEMP/alma-stock-solver.json" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="ascii") as report:
+              receipt = json.load(report)
+          if receipt.get("state") != "observed":
+              sys.exit("The requested AlmaLinux dry solve did not produce verified evidence. See the dry-solve artifact.")
+          PY
+
   rpm_lifecycle:
     name: AlmaLinux ${{ inputs.rpm_lifecycle == 'full-tar' && 'tar' || 'RPM' }} VM pilot (${{ matrix.arch }})
     if: ${{ github.repository == 'sampsonlor/ovs-webui' && github.event_name == 'workflow_dispatch' && (inputs.rpm_lifecycle == 'ovs-only' || inputs.rpm_lifecycle == 'full' || inputs.rpm_lifecycle == 'full-tar') }}
@@ -176,6 +190,10 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$(uname -m)" = "$PILOT_MACHINE"
           test "$(git rev-parse HEAD)" = "$CANDIDATE_COMMIT"
+          if [[ ! "$PACKAGE_RUN_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo '::error::Supply the Linux package upgrade pairs run ID for the exact candidate revision.'
+            exit 1
+          fi
           python3 -B tests/packaging/alma9_rpm_pilot_inputs.py --arch "$PILOT_ARCH" \
             --candidate "$CANDIDATE_COMMIT" --package-run "$PACKAGE_RUN_ID" --format "$PILOT_FORMAT" \
             --output "$RUNNER_TEMP/alma-pilot-inputs"

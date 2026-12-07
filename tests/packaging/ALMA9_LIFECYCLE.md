@@ -99,6 +99,12 @@ run before those VM tests are available.
 Dispatch **AlmaLinux stock VM preflight** for the exact candidate revision.
 Supply the ID of that revision's **Linux package upgrade pairs** run.
 The two native pair-build jobs must have published their artifacts.
+The reviewed solver run must still provide the stock, RPMDB and dry-solve
+artifacts for each architecture. If the pinned artifacts have expired, refresh
+and review the signed snapshot and solver evidence before retrying a pilot.
+The optional dry-solve dispatch preserves its stock artifacts even when the
+requested solver evidence is unavailable. In that case the dry-solve check
+fails and the separate solver artifact records the reason.
 
 - Select `ovs-only` to rehearse the two-boot native OVS fixture.
 - Select `full` to qualify the application RPMs through DNF.
