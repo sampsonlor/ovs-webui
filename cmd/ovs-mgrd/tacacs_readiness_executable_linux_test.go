@@ -5,7 +5,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"io"
 	"net/netip"
 	"strings"
@@ -16,7 +15,7 @@ import (
 	"github.com/sampsonlor/ovs-webui/internal/repository/sqlite"
 )
 
-func verifyTACACSReadinessFixture(t *testing.T, dir string, trial approvedTACACSLiveTLS, trialFile approvedTACACSFile, run func(int, io.Reader, ...string) []byte, withManagerGuard func(func(*sqlite.Store))) {
+func verifyTACACSReadinessFixture(t *testing.T, dir string, trial approvedTACACSLiveTLS, trialFile approvedTACACSFile, withheldTrials []withheldTACACSTrial, run func(int, io.Reader, ...string) []byte, withManagerGuard func(func(*sqlite.Store))) {
 	t.Helper()
 	const emergency = "synthetic-emergency-admin"
 	const mapped = "Synthetic.Provider.Reader"
@@ -48,44 +47,47 @@ func verifyTACACSReadinessFixture(t *testing.T, dir string, trial approvedTACACS
 		t.Helper()
 		return writeTACACSTrialFixtureFile(t, dir, name, encodeTACACSTrialFixture(t, v))
 	}
-	provider := trial
-	provider.Format, provider.TrialPrincipal = tacacsLiveTLSFormat, ""
-	binding := writeManifest("readiness-binding.json", approvedTACACSPrincipalBinding{
-		Format:            tacacsBindingFormat,
-		ProviderManifest:  writeManifest("readiness-provider.json", provider),
-		ExternalSubject:   mapped,
-		PrincipalID:       principalID,
-		PrincipalRevision: revision,
-		CapabilityCeiling: []string{"inventory.read"},
-	})
-	preflight := func(name string, referencedTrial approvedTACACSFile, exit int, status, reason string) {
+	writeBinding := func(name string, profile approvedTACACSLiveTLS) approvedTACACSFile {
+		t.Helper()
+		profile.Format, profile.TrialPrincipal = tacacsLiveTLSFormat, ""
+		return writeManifest(name+"-binding.json", approvedTACACSPrincipalBinding{
+			Format:            tacacsBindingFormat,
+			ProviderManifest:  writeManifest(name+"-provider.json", profile),
+			ExternalSubject:   mapped,
+			PrincipalID:       principalID,
+			PrincipalRevision: revision,
+			CapabilityCeiling: []string{"inventory.read"},
+		})
+	}
+	preflight := func(name string, binding, referencedTrial approvedTACACSFile, exit int, status, reason string) {
 		t.Helper()
 		input := writeManifest(name, approvedTACACSReadiness{
 			Format: tacacsReadinessFormat, Binding: binding, Trial: referencedTrial,
 		})
-		var report map[string]string
 		raw := run(exit, nil, "--"+inspectTACACSReadinessFlag, input.Path, "--"+tacacsReadinessPinFlag, input.SHA256)
-		if json.Unmarshal(raw, &report) != nil || len(report) != 3 ||
-			report["scope"] != "tacacs-offline-cutover-readiness" ||
-			report["status"] != status || report["reason"] != reason {
-			t.Fatalf("offline readiness did not report %s", reason)
-		}
+		expectTACACSFixtureReport(t, raw, "tacacs-offline-cutover-readiness", status, reason)
 	}
-	preflight("unstaged-readiness.json", trialFile, 1, "withheld", "TACACS_BINDING_NOT_STAGED")
+	binding := writeBinding("current", trial)
+	preflight("unstaged-readiness.json", binding, trialFile, 1, "withheld", "TACACS_BINDING_NOT_STAGED")
 	run(0, nil, "--"+stageTACACSBindingFlag, binding.Path, "--"+tacacsBindingPinFlag, binding.SHA256)
-	preflight("verified-readiness.json", trialFile, 0, "inputs-verified", "TACACS_CUTOVER_INPUTS_VERIFIED")
-	preflight("verified-retry-readiness.json", trialFile, 0, "inputs-verified", "TACACS_CUTOVER_INPUTS_VERIFIED")
+	preflight("verified-readiness.json", binding, trialFile, 0, "inputs-verified", "TACACS_CUTOVER_INPUTS_VERIFIED")
+	for _, withheld := range withheldTrials {
+		changedBinding := writeBinding(withheld.name, withheld.profile)
+		run(0, nil, "--"+stageTACACSBindingFlag, changedBinding.Path, "--"+tacacsBindingPinFlag, changedBinding.SHA256)
+		preflight(withheld.name+"-readiness.json", changedBinding, withheld.file, 1, "withheld", "TACACS_LIVE_SERVER_TRUST_UNPROVEN")
+	}
+	preflight("verified-retry-readiness.json", binding, trialFile, 0, "inputs-verified", "TACACS_CUTOVER_INPUTS_VERIFIED")
 	withManagerGuard(func(_ *sqlite.Store) {
-		preflight("locked-readiness.json", trialFile, 1, "withheld", "TACACS_CUTOVER_REVIEW_UNAVAILABLE")
+		preflight("locked-readiness.json", binding, trialFile, 1, "withheld", "TACACS_CUTOVER_REVIEW_UNAVAILABLE")
 	})
 
 	changedTrial := trial
 	addr := netip.MustParseAddrPort(trial.Destination)
 	changedTrial.Destination = netip.AddrPortFrom(netip.MustParseAddr("127.0.0.2"), addr.Port()).String()
-	preflight("mismatched-readiness.json", writeManifest("different-endpoint.json", changedTrial), 1, "withheld", "TACACS_CUTOVER_TRIAL_TRANSPORT_MISMATCH")
+	preflight("mismatched-readiness.json", binding, writeManifest("different-endpoint.json", changedTrial), 1, "withheld", "TACACS_CUTOVER_TRIAL_TRANSPORT_MISMATCH")
 	changedTrial = trial
 	changedTrial.TrialPrincipal = strings.ToUpper(mapped)
-	preflight("overlapping-readiness.json", writeManifest("overlapping-trial.json", changedTrial), 1, "withheld", "TACACS_CUTOVER_TRIAL_IDENTITY_OVERLAP")
+	preflight("overlapping-readiness.json", binding, writeManifest("overlapping-trial.json", changedTrial), 1, "withheld", "TACACS_CUTOVER_TRIAL_IDENTITY_OVERLAP")
 
 	withManagerGuard(func(store *sqlite.Store) {
 		if err := store.Write(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
@@ -97,7 +99,7 @@ func verifyTACACSReadinessFixture(t *testing.T, dir string, trial approvedTACACS
 				"tacacs-binding-stage").Scan(&audits); err != nil {
 				return err
 			}
-			if bindings != 1 || audits != 1 {
+			if want := 1 + len(withheldTrials); bindings != want || audits != want {
 				t.Fatalf("preflight changed dormant binding state: %d bindings, %d stage audits", bindings, audits)
 			}
 			_, err := tx.ExecContext(ctx, "UPDATE principals SET disabled=1 WHERE name=?", emergency)
@@ -106,6 +108,6 @@ func verifyTACACSReadinessFixture(t *testing.T, dir string, trial approvedTACACS
 			t.Fatal(err)
 		}
 	})
-	preflight("no-recovery-readiness.json", trialFile, 1, "withheld", "LAST_LOCAL_ADMINISTRATOR")
+	preflight("no-recovery-readiness.json", binding, trialFile, 1, "withheld", "LAST_LOCAL_ADMINISTRATOR")
 	t.Log("isolated Manager verified dormant mapping, exact trial transport, current client custody and Local emergency record without a provider connection")
 }

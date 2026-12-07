@@ -49,7 +49,10 @@ func TestHostedOfflineTACACSExecutable(t *testing.T) {
 	opts := sqlite.Options{Path: database, Kind: repository.Manager, SoftwareVersion: buildinfo.SoftwareVersion()}
 	runInput := func(exit int, input io.Reader, args ...string) []byte {
 		t.Helper()
-		options := append([]string{"--database", database}, args...)
+		options := args
+		if args[0] != "--"+inspectTACACSTrustFlag {
+			options = append([]string{"--database", database}, args...)
+		}
 		cmd := exec.CommandContext(ctx, binary, options...)
 		cmd.Dir = dir
 		cmd.Stdin = input

@@ -35,7 +35,7 @@ func verifyTACACSLoginTrialFixture(t *testing.T, dir string, clientAdmission app
 	t.Helper()
 	const user = "synthetic-provider-account"
 	const password = "synthetic-approval-trial"
-	peerTrust, serverTLS := reviewedTACACSTrialFixtureServer(t, dir)
+	peerTrust, withheldTrust, serverTLS := reviewedTACACSTrialFixtureServer(t, dir)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -72,9 +72,26 @@ func verifyTACACSLoginTrialFixture(t *testing.T, dir string, clientAdmission app
 		ServerTrust: peerTrust, ClientAdmission: clientAdmission, TrialPrincipal: user,
 	}
 	manifest := writeTACACSTrialFixtureFile(t, dir, "login-trial.json", encodeTACACSTrialFixture(t, trial))
-	verifyTACACSReadinessFixture(t, dir, trial, manifest, run, withManagerGuard)
-	if acceptedConnections.Load() != 0 {
-		t.Fatal("offline cutover readiness connected to the provider fixture")
+	withheldTrials := make([]withheldTACACSTrial, 0, len(withheldTrust))
+	for _, review := range withheldTrust {
+		raw := run(1, nil, "--"+inspectTACACSTrustFlag, review.file.Path, "--"+tacacsTrustPinFlag, review.file.SHA256)
+		expectTACACSFixtureReport(t, raw, "staged-tacacs-server-trust", "withheld", review.reason)
+		changed := trial
+		changed.ServerTrust = review.file
+		file := writeTACACSTrialFixtureFile(t, dir, review.name+"-trial.json", encodeTACACSTrialFixture(t, changed))
+		withheldTrials = append(withheldTrials, withheldTACACSTrial{review.name, changed, file})
+	}
+	verifyTACACSReadinessFixture(t, dir, trial, manifest, withheldTrials, run, withManagerGuard)
+	if acceptedConnections.Load() != 0 || handshakes.Load() != 0 || requests.Load() != 0 {
+		t.Fatal("offline cutover readiness reached the provider fixture")
+	}
+	for _, withheld := range withheldTrials {
+		file := withheld.file
+		raw := run(1, strings.NewReader(password+"\n"), "--"+qualifyTACACSPAPFlag, file.Path, "--"+tacacsLiveTLSPinFlag, file.SHA256)
+		expectTACACSFixtureReport(t, raw, "tacacs-provider-login-trial", "withheld", "TACACS_LIVE_SERVER_TRUST_UNPROVEN")
+		if acceptedConnections.Load() != 0 || handshakes.Load() != 0 || requests.Load() != 0 {
+			t.Fatalf("PAP trial reached the provider with %s trust", withheld.name)
+		}
 	}
 	args := []string{"--qualify-tacacs-login", manifest.Path, "--tacacs-live-tls-sha256", manifest.SHA256}
 	for _, tc := range []struct {
@@ -89,11 +106,10 @@ func verifyTACACSLoginTrialFixture(t *testing.T, dir string, clientAdmission app
 		{"synthetic-extra\nline\n", "withheld", "TACACS_PAP_TRIAL_INVALID_INPUT", 1, 4, 16},
 	} {
 		raw := run(tc.exit, strings.NewReader(tc.input), args...)
-		var report map[string]string
-		if json.Unmarshal(raw, &report) != nil || len(report) != 3 || report["scope"] != "tacacs-provider-login-trial" ||
-			report["status"] != tc.status || report["reason"] != tc.reason ||
-			requests.Load() != tc.requests || handshakes.Load() != tc.handshakes {
-			t.Fatalf("provider trial did not produce %q after %d exchanges and %d handshakes", tc.reason, requests.Load(), handshakes.Load())
+		expectTACACSFixtureReport(t, raw, "tacacs-provider-login-trial", tc.status, tc.reason)
+		if requests.Load() != tc.requests || handshakes.Load() != tc.handshakes || acceptedConnections.Load() != tc.handshakes {
+			t.Fatalf("provider trial reported %q with %d exchanges, %d handshakes and %d connections", tc.reason,
+				requests.Load(), handshakes.Load(), acceptedConnections.Load())
 		}
 		if tc.reason == "TACACS_PAP_TRIAL_TIMED_OUT" {
 			select {
@@ -106,7 +122,17 @@ func verifyTACACSLoginTrialFixture(t *testing.T, dir string, clientAdmission app
 			}
 		}
 	}
-	t.Log("isolated Manager CLI distinguished PAP rejection, transport loss and reply timeout with exactly one exchange per trial")
+	t.Log("isolated Manager CLI withheld revoked or stale peer trust before any socket and distinguished PAP rejection, transport loss and reply timeout with the valid profile")
+}
+
+func expectTACACSFixtureReport(t *testing.T, raw []byte, scope, status, reason string) {
+	t.Helper()
+	var report map[string]string
+	if json.Unmarshal(raw, &report) != nil || len(report) != 3 ||
+		report["scope"] != scope || report["status"] != status || report["reason"] != reason {
+		t.Fatalf("expected redacted Manager report %s/%s/%s, got %q/%q/%q",
+			scope, status, reason, report["scope"], report["status"], report["reason"])
+	}
 }
 
 func replyToFixtureLogin(conn *tls.Conn, user, password string, requests *atomic.Int32, withheldClosed chan<- int) {
@@ -155,7 +181,18 @@ func replyToFixtureLogin(conn *tls.Conn, user, password string, requests *atomic
 	_, _ = conn.Write(reply[:])
 }
 
-func reviewedTACACSTrialFixtureServer(t *testing.T, dir string) (approvedTACACSFile, *tls.Config) {
+type withheldTACACSTrust struct {
+	name, reason string
+	file         approvedTACACSFile
+}
+
+type withheldTACACSTrial struct {
+	name    string
+	profile approvedTACACSLiveTLS
+	file    approvedTACACSFile
+}
+
+func reviewedTACACSTrialFixtureServer(t *testing.T, dir string) (approvedTACACSFile, []withheldTACACSTrust, *tls.Config) {
 	t.Helper()
 	now := time.Now()
 	const name = "provider.example.test"
@@ -185,12 +222,6 @@ func reviewedTACACSTrialFixtureServer(t *testing.T, dir string) (approvedTACACSF
 	if err != nil {
 		t.Fatal(err)
 	}
-	crl, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
-		Number: big.NewInt(1), ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour),
-	}, root, caKey)
-	if err != nil {
-		t.Fatal(err)
-	}
 	clientAnchorDER, err := os.ReadFile(filepath.Join(dir, "issuer.der"))
 	if err != nil {
 		t.Fatal(err)
@@ -201,13 +232,36 @@ func reviewedTACACSTrialFixtureServer(t *testing.T, dir string) (approvedTACACSF
 	}
 	clientRoots := x509.NewCertPool()
 	clientRoots.AddCert(clientAnchor)
-	manifest := writeTACACSTrialFixtureFile(t, dir, "server-trust.json", encodeTACACSTrialFixture(t, approvedTACACSTrust{
+	trust := approvedTACACSTrust{
 		Format: tacacsTrustFormat, PeerName: name,
 		Anchor: writeTACACSTrialFixtureFile(t, dir, "server-ca.der", rootDER),
 		Chain:  []approvedTACACSFile{writeTACACSTrialFixtureFile(t, dir, "server.der", leafDER)},
-		CRLs:   []approvedTACACSFile{writeTACACSTrialFixtureFile(t, dir, "server-crl.der", crl)},
-	}))
-	return manifest, &tls.Config{
+	}
+	writeTrust := func(name string, list *x509.RevocationList) approvedTACACSFile {
+		t.Helper()
+		crl, err := x509.CreateRevocationList(rand.Reader, list, root, caKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trust.CRLs = []approvedTACACSFile{writeTACACSTrialFixtureFile(t, dir, name+"-crl.der", crl)}
+		return writeTACACSTrialFixtureFile(t, dir, name+"-server-trust.json", encodeTACACSTrialFixture(t, trust))
+	}
+	current := writeTrust("current", &x509.RevocationList{
+		Number: big.NewInt(1), ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour),
+	})
+	revoked := writeTrust("revoked", &x509.RevocationList{
+		Number: big.NewInt(2), ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour),
+		RevokedCertificateEntries: []x509.RevocationListEntry{{
+			SerialNumber: leaf.SerialNumber, RevocationTime: now.Add(-2 * time.Minute), ReasonCode: 1,
+		}},
+	})
+	stale := writeTrust("stale", &x509.RevocationList{
+		Number: big.NewInt(3), ThisUpdate: now.Add(-30 * time.Minute), NextUpdate: now.Add(-10 * time.Minute),
+	})
+	return current, []withheldTACACSTrust{
+		{"revoked", "TACACS_PEER_REVOKED", revoked},
+		{"stale", "TACACS_REVOCATION_UNVERIFIED", stale},
+	}, &tls.Config{
 		MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert,
 		ClientCAs: clientRoots, Certificates: []tls.Certificate{{Certificate: [][]byte{leafDER}, PrivateKey: serverKey}},
 	}
