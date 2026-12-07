@@ -7,6 +7,13 @@ on:
         description: Attempt a same-boot read-only DNF solve from the frozen signed metadata
         type: boolean
         default: false
+      dry_solve_profile:
+        description: Reviewed signed metadata to use for the requested read-only solve
+        type: choice
+        default: historical
+        options:
+          - historical
+          - review-20261207
       rpm_lifecycle:
         description: Select the isolated native OVS reboot proof, full DNF lifecycle or full manual tar lifecycle
         type: choice
@@ -61,6 +68,7 @@ jobs:
       STOCK_QEMU: ${{ matrix.qemu }}
       STOCK_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
       STOCK_DRY_SOLVE: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_solve }}
+      STOCK_METADATA_PROFILE: ${{ inputs.dry_solve_profile || 'historical' }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -86,7 +94,8 @@ jobs:
           if test "$STOCK_DRY_SOLVE" = true; then
             metadata="$RUNNER_TEMP/alma-solve-metadata"
             solution="$RUNNER_TEMP/alma-stock-solver.json"
-            if timeout 180s python3 -B tests/packaging/alma9_solver_metadata.py --arch "$STOCK_ARCH" --output "$metadata" > "$RUNNER_TEMP/alma-metadata-result.json"; then
+            if timeout 180s python3 -B tests/packaging/alma9_solver_metadata.py --arch "$STOCK_ARCH" --output "$metadata" \
+              --profile "$STOCK_METADATA_PROFILE" > "$RUNNER_TEMP/alma-metadata-result.json"; then
               sum="$(sha256sum "$metadata/metadata.json")"
               solver=(--solve-metadata "$metadata" --solve-metadata-sha256 "${sum%% *}" --solve-report "$solution")
             else

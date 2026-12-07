@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 import ast
 import errno
@@ -68,6 +69,51 @@ class AlmaSolverMetadataTests(unittest.TestCase):
             (output / "BaseOS" / ref).write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "signed metadata digest differs"):
                 metadata.verify_materialized(output, "amd64", receipt)
+
+    def test_refreshed_profile_requires_an_explicit_dry_solve_and_exact_receipt(self):
+        tree = {f"repodata/{metadata.digest(body)}-{metadata.FILES[kind]}": body
+                for kind, _, body in self.objects}
+        refreshed_index = self.repomd + b"\n"
+        tree.update({"repodata/repomd.xml": refreshed_index, "repodata/repomd.xml.asc": b"synthetic-signature"})
+        origin = metadata.source("BaseOS", "amd64")[0]
+        updated = {"amd64": {"BaseOS": metadata.digest(refreshed_index)}}
+
+        def fetch(url, path, _limit):
+            path.write_bytes(tree[url.removeprefix(origin)] if url.startswith(origin) else b"synthetic-key")
+
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(metadata.assets, "gpg"),
+              patch.object(metadata.assets, "verify_key"), patch.object(metadata.assets, "verify_signature_status")):
+            root = Path(tmp).resolve()
+            with patch.object(metadata, "PINS", updated):
+                digest = metadata.materialize("amd64", root / "fixture", fetch=fetch)
+            profile = replace(metadata.REFRESHED_PROFILE, indexes=updated, receipts={"amd64": digest})
+            with patch.object(metadata, "PINS", self.pins), patch.object(metadata, "REFRESHED_PROFILE", profile):
+                refreshed = root / "refreshed"
+                self.assertEqual(metadata.materialize("amd64", refreshed, fetch=fetch,
+                                                      profile_name=metadata.REFRESHED_PROFILE_NAME), digest)
+                self.assertEqual(metadata.verify_materialized(refreshed, "amd64", digest, dry_solve=True),
+                                 json.loads((refreshed / metadata.RECEIPT).read_bytes()))
+                with self.assertRaisesRegex(ValueError, "reviewed repomd digest differs"):
+                    metadata.verify_materialized(refreshed, "amd64", digest)
+                with self.assertRaisesRegex(ValueError, "receipt differs"):
+                    metadata.verify_materialized(refreshed, "amd64", "f" * 64, dry_solve=True)
+
+                tree["repodata/repomd.xml.asc"] = b"unexpected-detached-signature"
+                refused = root / "refused"
+                with self.assertRaisesRegex(ValueError, "reviewed solver metadata receipt differs"):
+                    metadata.materialize("amd64", refused, fetch=fetch, profile_name=metadata.REFRESHED_PROFILE_NAME)
+                self.assertFalse(refused.exists())
+
+    def test_refreshed_limits_do_not_change_historical_limits(self):
+        old = metadata.metadata_profile(metadata.HISTORICAL_PROFILE_NAME)
+        reviewed = metadata.metadata_profile(metadata.REFRESHED_PROFILE_NAME)
+        self.assertEqual((old.max_file, old.max_open, old.max_tree), (12 << 20, 170 << 20, 32 << 20))
+        new_index = self.repomd.replace(b"<open-size>7</open-size>",
+                                        b"<open-size>190656374</open-size>", 1)
+        with self.assertRaisesRegex(ValueError, "metadata identity or size"):
+            metadata.references(new_index, "BaseOS")
+        self.assertTrue(metadata.references(new_index, "BaseOS", max_file=reviewed.max_file,
+                                            max_open=reviewed.max_open))
 
     def test_rejects_missing_metadata_path_rewrites_and_decompression_mismatch(self):
         with self.assertRaisesRegex(ValueError, "metadata missing"):

@@ -106,6 +106,12 @@ The optional dry-solve dispatch preserves its stock artifacts even when the
 requested solver evidence is unavailable. In that case the dry-solve check
 fails and the separate solver artifact records the reason.
 
+Select `dry_solve=true`, `dry_solve_profile=review-20261207` and
+`rpm_lifecycle=off` to rehearse the separately pinned December 7 snapshot.
+This refresh uses the same signed stock image and OVS selection roots. A
+new solve is evidence for the reviewed snapshot. RPM and tar pilot inputs
+continue to require their separately reviewed historical solver receipt.
+
 - Select `ovs-only` to rehearse the two-boot native OVS fixture.
 - Select `full` to qualify the application RPMs through DNF.
 - Select `full-tar` to qualify the manual tar archives on both architectures.

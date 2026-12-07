@@ -252,7 +252,7 @@ def observe_in_guest(work, port, nonce, observed, report, raw, run_id, attempt, 
     root = f"/run/ovs-webui-alma-solver-{nonce}"
     arch = identity["architecture"]
     try:
-        tree = metadata.verify_materialized(metadata_root, arch, repo_digest)
+        tree = metadata.verify_materialized(metadata_root, arch, repo_digest, dry_solve=True)
         raw_path = work / "alma-solver-stock.json"
         raw_path.write_bytes(raw)
         evidence = work / "alma-solver-rpmdb"
@@ -452,7 +452,7 @@ def main():
     assets.require(headers is not None, "portable stock RPM database unavailable")
     report_stage("metadata-evidence")
     repository_root = args.metadata.absolute()
-    metadata.verify_materialized(repository_root, args.arch, args.metadata_sha256)
+    metadata.verify_materialized(repository_root, args.arch, args.metadata_sha256, dry_solve=True)
     os.umask(0o077)
     report_stage("native-bindings")
     import dnf

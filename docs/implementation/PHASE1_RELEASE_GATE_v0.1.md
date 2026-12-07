@@ -138,6 +138,11 @@ Core Gate 覆盖声明的 userspace 和内核环境。DPDK、实际 NIC offload�
 
 ### 2026-12-07 PR #158 候选及专项证据
 
+`450e15f` 的 RSTP 专项在 amd64 和 arm64 均通过。每种架构的 ASan/UBSan
+严格场景通过 9 项，独立 IPv4 和 IPv6 用例分别核对精确地址事件、旧证明拒绝、一次
+同步及有效新证明。这些结果覆盖隔离来宾。正式端口写入仍需持续 vport 归属及生产写入权威。
+[双架构原件](https://github.com/sampsonlor/ovs-webui/actions/runs/47775688363#artifacts)
+
 | 项目 | 精确提交与验收范围 |
 | --- | --- |
 | 签名 OVS 升级与回退 | `55e125c` 的 Noble 24.04 amd64 和 arm64 一次性虚拟机均完成单次升级派发、回复丢失后跨重启核对、受审阅三包反向恢复及私有 ext4 竞争写入对照。适用范围为隔离来宾。现场执行器及实体管理接口仍由 #49 跟踪。 [双架构原件](https://github.com/sampsonlor/ovs-webui/actions/runs/47770603691#artifacts) |
