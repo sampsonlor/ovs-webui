@@ -91,14 +91,17 @@ if [[ "${OVS_FLOW_CAS_QUALIFICATION:-}" == 1 ]]; then
   test "${GITHUB_EVENT_NAME:-}" = workflow_dispatch
   cas_patch="$extension/lab-flow-cas.patch"
   fence_patch="$extension/lab-flow-cas-fixture-fence.patch"
+  receipt_patch="$extension/lab-flow-cas-receipt.patch"
   fence_digest='315b1724ebf3699a767f178c980c1eb2379a9386e405c30d01e2cdb21209934c'
   cas_digest='ca2d5e6c0a3624714d16ddc8286018692aede0bbd673d37b75c1d7098725699e'
+  receipt_digest='64490f55e87d4f081e9dc6a3191773583af2d03945b63057c6a7729bd590b285'
   cas_source="$out/cas-source"
   cas_build="$out/cas"
   printf '%s  %s\n' "$cas_digest" "$cas_patch" | sha256sum --check --status
   printf '%s  %s\n' "$fence_digest" "$fence_patch" | sha256sum --check --status
-  printf 'lab_cas_patch_sha256=%s\nlab_cas_fixture_fence_sha256=%s\n' \
-    "$cas_digest" "$fence_digest" >> "$report/source.txt"
+  printf '%s  %s\n' "$receipt_digest" "$receipt_patch" | sha256sum --check --status
+  printf 'lab_cas_patch_sha256=%s\nlab_cas_fixture_fence_sha256=%s\nlab_cas_receipt_sha256=%s\n' \
+    "$cas_digest" "$fence_digest" "$receipt_digest" >> "$report/source.txt"
   cp -a "$source" "$cas_source"
   mkdir "$cas_build"
   (
@@ -108,6 +111,8 @@ if [[ "${OVS_FLOW_CAS_QUALIFICATION:-}" == 1 ]]; then
     git apply --whitespace=error-all "$cas_patch"
     git apply --check --whitespace=error-all "$fence_patch"
     git apply --whitespace=error-all "$fence_patch"
+    git apply --check --whitespace=error-all "$receipt_patch"
+    git apply --whitespace=error-all "$receipt_patch"
     sha256sum lib/ovs-webui-witness.h ofproto/ofproto.c vswitchd/bridge.c \
       vswitchd/ovs-webui-flow-slot.inc \
       > "$report/lab-cas-inputs.sha256"
