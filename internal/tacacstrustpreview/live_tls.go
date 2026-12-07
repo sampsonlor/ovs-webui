@@ -54,6 +54,17 @@ func ValidProbeDestination(address netip.AddrPort) bool {
 		ip.Zone() == "" && !ip.Is4In6() && (ip.IsGlobalUnicast() || ip.IsLoopback())
 }
 
+// VerifyStagedTransportTrust checks the pinned public server chain and
+// revocation material together with the exact admitted client credential.
+// Both checks use the same instant and require no network access.
+func VerifyStagedTransportTrust(server LiveServerTrust, client ClientTrust, stored secret.Value, now time.Time) error {
+	if _, err := newLiveServer(server, now); err != nil {
+		return err
+	}
+	_, err := loadAdmittedClientTLS(stored, client, now)
+	return err
+}
+
 // ProbeMutualTLS makes three fresh, bounded TLS 1.3 handshakes. The controls
 // require authenticated refusal of empty and unrelated client identities. The
 // reviewed connection requires a peer ticket after requesting the sealed

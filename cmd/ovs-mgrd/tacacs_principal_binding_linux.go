@@ -90,7 +90,7 @@ func runTACACSBinding(flags *flag.FlagSet, stageManifest, inspectManifest, pin, 
 		BindingID string `json:"binding_id,omitempty"`
 	}{"staged-tacacs-principal-binding", "withheld", "TACACS_BINDING_REVIEW_INVALID", ""}
 	if raw, ok := runtimehost.ReadApprovedHostFile(ctx, manifest, pin, 16<<10); ok {
-		review, err := loadTACACSBindingReview(ctx, raw, pin, runtimehost.ReadApprovedHostFile)
+		review, _, err := loadTACACSBindingReview(ctx, raw, pin, runtimehost.ReadApprovedHostFile)
 		if err == nil {
 			report.BindingID, err = reviewTACACSBinding(ctx, database, authKey, review, stage)
 		}
@@ -114,26 +114,27 @@ func runTACACSBinding(flags *flag.FlagSet, stageManifest, inspectManifest, pin, 
 	return 0
 }
 
-func loadTACACSBindingReview(ctx context.Context, raw []byte, pin string, read func(context.Context, string, string, int64) ([]byte, bool)) (auth.TACACSPrincipalReview, error) {
+func loadTACACSBindingReview(ctx context.Context, raw []byte, pin string, read func(context.Context, string, string, int64) ([]byte, bool)) (auth.TACACSPrincipalReview, tacacsLiveReview, error) {
 	var manifest approvedTACACSPrincipalBinding
 	var empty auth.TACACSPrincipalReview
 	if ipc.DecodeStrict(raw, &manifest) != nil || manifest.Format != tacacsBindingFormat {
-		return empty, apitypes.Fail(422, "TACACS_BINDING_REVIEW_INVALID")
+		return empty, tacacsLiveReview{}, apitypes.Fail(422, "TACACS_BINDING_REVIEW_INVALID")
 	}
 	provider, ok := read(ctx, manifest.ProviderManifest.Path, manifest.ProviderManifest.SHA256, 16<<10)
 	if !ok {
-		return empty, apitypes.Fail(422, "TACACS_BINDING_PROVIDER_UNPROVEN")
+		return empty, tacacsLiveReview{}, apitypes.Fail(422, "TACACS_BINDING_PROVIDER_UNPROVEN")
 	}
 	// Load only the pinned transport profile and its approval files. This
 	// command never connects or accepts the distinct PAP trial manifest.
-	if _, err := loadTACACSLiveReview(ctx, provider, false, read); err != nil {
-		return empty, apitypes.Fail(422, "TACACS_BINDING_PROVIDER_UNPROVEN")
+	transport, err := loadTACACSLiveReview(ctx, provider, false, read)
+	if err != nil {
+		return empty, tacacsLiveReview{}, apitypes.Fail(422, "TACACS_BINDING_PROVIDER_UNPROVEN")
 	}
 	return auth.TACACSPrincipalReview{
 		ProviderSHA256: manifest.ProviderManifest.SHA256, Subject: manifest.ExternalSubject,
 		PrincipalID: manifest.PrincipalID, PrincipalRevision: manifest.PrincipalRevision,
 		CapabilityCeiling: manifest.CapabilityCeiling, ReviewSHA256: pin,
-	}, nil
+	}, transport, nil
 }
 
 func reviewTACACSBinding(ctx context.Context, database, authKey string, review auth.TACACSPrincipalReview, stage bool) (string, error) {

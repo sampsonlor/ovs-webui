@@ -16,7 +16,7 @@ func TestTACACSBindingLoaderRejectsTrialScopedProvider(t *testing.T) {
 		}
 		return []byte(`{"format":"ovs-webui.tacacs-pap-trial.v1","trial_principal":"example","destination":"127.0.0.1:300"}`), true
 	}
-	if review, err := loadTACACSBindingReview(t.Context(), []byte(raw), strings.Repeat("a", 64), read); err == nil ||
+	if review, _, err := loadTACACSBindingReview(t.Context(), []byte(raw), strings.Repeat("a", 64), read); err == nil ||
 		err.Error() != "TACACS_BINDING_PROVIDER_UNPROVEN" || review.ProviderSHA256 != "" {
 		t.Fatal("account-specific trial manifest was accepted as a provider binding", err)
 	}

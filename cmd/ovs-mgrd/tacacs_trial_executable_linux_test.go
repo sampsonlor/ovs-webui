@@ -22,6 +22,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/sampsonlor/ovs-webui/internal/repository/sqlite"
 )
 
 const (
@@ -29,7 +31,7 @@ const (
 	fixturePAPWithheldReply    = "synthetic-withhold-after-request"
 )
 
-func verifyTACACSLoginTrialFixture(t *testing.T, dir string, clientAdmission approvedTACACSFile, run func(int, io.Reader, ...string) []byte) {
+func verifyTACACSLoginTrialFixture(t *testing.T, dir string, clientAdmission approvedTACACSFile, run func(int, io.Reader, ...string) []byte, withManagerGuard func(func(*sqlite.Store))) {
 	t.Helper()
 	const user = "synthetic-provider-account"
 	const password = "synthetic-approval-trial"
@@ -39,7 +41,7 @@ func verifyTACACSLoginTrialFixture(t *testing.T, dir string, clientAdmission app
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
-	var requests, handshakes atomic.Int32
+	var requests, handshakes, acceptedConnections atomic.Int32
 	withheldClosed := make(chan int, 1)
 	serverTLS.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
 		handshakes.Add(1)
@@ -52,6 +54,7 @@ func verifyTACACSLoginTrialFixture(t *testing.T, dir string, clientAdmission app
 			if err != nil {
 				return
 			}
+			acceptedConnections.Add(1)
 			_ = raw.SetDeadline(time.Now().Add(2 * time.Second))
 			conn := tls.Server(raw, serverTLS)
 			if conn.Handshake() == nil {
@@ -64,10 +67,15 @@ func verifyTACACSLoginTrialFixture(t *testing.T, dir string, clientAdmission app
 		_ = listener.Close()
 		<-done
 	})
-	manifest := writeTACACSTrialFixtureFile(t, dir, "login-trial.json", encodeTACACSTrialFixture(t, approvedTACACSLiveTLS{
+	trial := approvedTACACSLiveTLS{
 		Format: tacacsPAPTrialFormat, Destination: listener.Addr().String(),
 		ServerTrust: peerTrust, ClientAdmission: clientAdmission, TrialPrincipal: user,
-	}))
+	}
+	manifest := writeTACACSTrialFixtureFile(t, dir, "login-trial.json", encodeTACACSTrialFixture(t, trial))
+	verifyTACACSReadinessFixture(t, dir, trial, manifest, run, withManagerGuard)
+	if acceptedConnections.Load() != 0 {
+		t.Fatal("offline cutover readiness connected to the provider fixture")
+	}
 	args := []string{"--qualify-tacacs-login", manifest.Path, "--tacacs-live-tls-sha256", manifest.SHA256}
 	for _, tc := range []struct {
 		input, status, reason string

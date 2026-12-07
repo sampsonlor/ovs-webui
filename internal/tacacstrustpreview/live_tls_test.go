@@ -102,6 +102,27 @@ func TestLiveTLSRechecksCurrentRevocationCoverage(t *testing.T) {
 	}
 }
 
+func TestOfflineStagedTransportTrustRechecksBothApprovedSides(t *testing.T) {
+	f := newLiveTLSFixture(t)
+	now := time.Now()
+	if err := VerifyStagedTransportTrust(f.server, f.client, f.stored, now); err != nil {
+		t.Fatal("admitted material was withheld", err)
+	}
+	if err := VerifyStagedTransportTrust(f.server, f.client, f.pending, now); !errors.Is(err, LiveClientNotAdmitted) {
+		t.Fatal("pending key was accepted", err)
+	}
+	client := f.client
+	client.ManifestSHA256 = strings.Repeat("b", 64)
+	if err := VerifyStagedTransportTrust(f.server, client, f.stored, now); !errors.Is(err, ClientAdmissionConflict) {
+		t.Fatal("a different client approval was accepted", err)
+	}
+	server := f.server
+	server.CRLs = nil
+	if err := VerifyStagedTransportTrust(server, f.client, f.stored, now); !errors.Is(err, LiveServerUnproven) {
+		t.Fatal("server without revocation coverage was accepted", err)
+	}
+}
+
 type liveTLSFixture struct {
 	server             LiveServerTrust
 	client             ClientTrust

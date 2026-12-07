@@ -259,3 +259,32 @@ the admitted client certificate. Session resumption remains disabled.
 It reports accepted, rejected, provider error or withheld observation. A
 trial creates no Manager grant and leaves the active chain unchanged. Record
 the result and keep the separately verified Local sign-in available.
+
+## Offline cutover readiness review
+
+After staging a binding, a root operator can verify that it uses the same
+approved transport as the dedicated login trial. Prepare a separately pinned
+manifest with format `ovs-webui.tacacs-cutover-readiness.v1`. Its
+`principal_binding` and `login_trial` fields are root-owned file references
+with an absolute `path` and independently approved `sha256`. Use the exact
+binding manifest already staged in Manager and the approved PAP trial manifest.
+
+```sh
+sudo /usr/libexec/ovs-mgrd --inspect-tacacs-cutover-readiness /etc/ovs-webui/tacacs-readiness.json \
+  --tacacs-cutover-readiness-sha256 "$reviewed_readiness_manifest_sha256"
+```
+
+Run this command with Manager stopped in the approved maintenance window.
+Under the offline database guard, it rechecks the exact staged binding,
+current auth epoch and capability ceiling, and the enabled Local
+administrator record. It requires matching destination, server trust digest
+and admitted client manifest digest, and rejects trial subjects that match
+the staged external subject exactly or by case. It checks both certificate
+chains and signed revocation material at the same instant.
+
+The offline operation uses local approval files and Manager stores and
+reports only scope, status and reason. Exit 0 with `inputs-verified` confirms
+these checks at review time. Establish provider realm and alias semantics
+with the provider administrator. Verify the actual Local emergency sign-in
+in a separate session and run the approved provider login trial separately.
+Production activation also requires durable policy trial and recovery.

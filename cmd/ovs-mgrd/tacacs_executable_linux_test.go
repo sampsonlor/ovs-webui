@@ -136,7 +136,7 @@ func TestHostedOfflineTACACSExecutable(t *testing.T) {
 	if !bytes.Equal(admitted, envelope()) || !bytes.Equal(public, run(0, prepare...)) {
 		t.Fatal("admission replay changed the encrypted record or retained CSR")
 	}
-	verifyTACACSLoginTrialFixture(t, dir, manifest, runInput)
+	verifyTACACSLoginTrialFixture(t, dir, manifest, runInput, withManagerGuard)
 	if !bytes.Equal(admitted, envelope()) {
 		t.Fatal("provider trial changed the client secret")
 	}
