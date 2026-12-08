@@ -53,6 +53,7 @@ type PairUseObservation struct {
 // configuration and the Linux management path.
 type RecoveryEvidence struct {
 	TargetArtifacts, TransitionArchives, PreviousPackages, LiveManagementPath, RecoverablePath BoundObservation
+	ResolverPlan                                                                               ResolverPlanObservation
 	TransitionArchiveSetSHA256                                                                 string
 	NativeConfiguration                                                                        NativeRecoveryObservation
 	PairIntegrity                                                                              PairIntegrityObservation
@@ -77,6 +78,7 @@ type PreflightReport struct {
 	observedAt                 time.Time
 	DurablePair                DurablePairIdentity
 	transitionArchiveSetSHA256 string
+	resolverPlan               ResolverPlanObservation
 	native                     runtimehost.OVSLifecycleEvidence
 	monitor                    OVSDBObservation
 }
@@ -180,6 +182,7 @@ func (o *PreflightObserver) check(ctx context.Context, policy *Policy, intent In
 	}
 	report := preflightReport(policy, now, intent, actual, reason, pair)
 	report.native = native
+	report.resolverPlan = recovery.ResolverPlan
 	if reason == "monitor-binding-current" {
 		report.monitor = after
 		report.transitionArchiveSetSHA256 = recovery.TransitionArchiveSetSHA256

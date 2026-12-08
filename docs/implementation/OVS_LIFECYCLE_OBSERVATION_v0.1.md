@@ -118,3 +118,24 @@ Manager 将一次有时限的观测、Job、请求回执和 Audit 共同提交�
 「一致」指两次采样到的审阅范围、OVS 运行身份、dpkg 状态、包集合和备份材料相符。观察间隔以及
 升级执行、排他租约和连通性恢复有单独的验收要求。无法核对当前审阅范围时，接口返回
 `LIFECYCLE_PREFLIGHT_SCOPE_UNPROVEN`。
+
+### 已审阅 APT 解析计划
+
+Ubuntu 24.04 上可在 root 持有的 `/etc/ovs-webui/runtime.env` 中同时设置 `LIFECYCLE_PACKAGE_PLAN` 和
+`LIFECYCLE_PACKAGE_PLAN_SHA256`。两项分别指向已审阅的常规文件与独立批准的 SHA-256。
+直接启动 Manager 时对应参数为 `--lifecycle-package-plan` 和 `--lifecycle-package-plan-sha256`。
+该配置依赖同一份 Lifecycle 审阅清单以及已验证的新旧六个 OVS DEB。
+
+计划文件是不超过 16 KiB 的严格 JSON，`format` 为 `ovs-webui.noble-resolver-plan.v1`。
+从隔离 APT 演练保留 `architecture`、`apt`、`dpkg_status_sha256`、`native_output_sha256` 和
+有序 `actions`。将 `review_sha256` 固定为同一次审阅清单的 SHA-256，并使用本产品计算的
+`archive_set_sha256`。构件集合以 ASCII 行连接，包含固定首行
+`ovs-webui.noble-stock-archive-set.v1`、架构行，然后依次为原版和目标版的发行版本行及三项
+`文件名=SHA-256` 行，文件顺序为 openvswitch-common.deb、openvswitch-switch.deb、
+python3-openvswitch.deb，每行以换行结束。对整段字节计算 SHA-256。
+
+Manager 会核对已审阅的 `apt 2.8.3` 和精确前向计划。动作仅允许当前架构的三个 OVS 包各一次
+`Inst`、随后各自一次 `Conf`，版本必须匹配固定目标集合。计划保留的 dpkg 摘要须与当前已核验的
+完整安装状态一致。预检和重新核对显示审阅计划与当前材料的一致性，具备完整暂存材料的 Job
+同时封存计划摘要。发送给客户端的结果仅包含状态与原因。启用执行仍需要受保护的原生写入、
+服务交接及回退证据。

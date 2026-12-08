@@ -2651,6 +2651,10 @@ type OVSLifecyclePreflightComparison struct {
 	State         string `json:"state"`
 	Reason        string `json:"reason"`
 }
+type OVSLifecycleReviewedPackagePlan struct {
+	State  string `json:"state"`
+	Reason string `json:"reason"`
+}
 type OVSLifecyclePreflightEvidence struct {
 	State                string                          `json:"state"`
 	Reason               string                          `json:"reason"`
@@ -2662,6 +2666,7 @@ type OVSLifecyclePreflightEvidence struct {
 	Checks               []OVSLifecyclePreflightCheck    `json:"checks,omitempty"`
 	Rollback             OVSLifecycleRollbackEvidence    `json:"rollback,omitempty"`
 	Comparison           OVSLifecyclePreflightComparison `json:"comparison,omitempty"`
+	ReviewedPackagePlan  OVSLifecycleReviewedPackagePlan `json:"reviewed_package_plan,omitempty"`
 }
 type OVSLifecycleEvidence struct {
 	Database     OVSLifecycleDaemonEvidence    `json:"database"`

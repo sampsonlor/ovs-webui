@@ -3,6 +3,7 @@
 package lifecycleartifacts
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,10 +12,12 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sampsonlor/ovs-webui/internal/inventory"
 	"github.com/sampsonlor/ovs-webui/internal/lifecycle"
 	"github.com/sampsonlor/ovs-webui/internal/repository"
+	"github.com/sampsonlor/ovs-webui/internal/runtimehost"
 )
 
 func TestNoblePackageSchemaUsesLiveSerialization(t *testing.T) {
@@ -114,7 +117,8 @@ func TestNativeReviewedNoblePackagePair(t *testing.T) {
 	if _, err := Open(ctx, root, review(wrong)); err == nil {
 		t.Fatal("approved package set matched a different target schema")
 	}
-	reader, err := Open(ctx, root, review(builds))
+	approved := review(builds)
+	reader, err := Open(ctx, root, approved)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +133,9 @@ func TestNativeReviewedNoblePackagePair(t *testing.T) {
 	if verified.PreviousPackages.State == lifecycle.ProofVerified {
 		t.Fatal("retained package inputs were misreported as verified package recovery")
 	}
+	t.Run("reviewed-resolver-plan", func(t *testing.T) {
+		checkNativeReviewedNobleResolver(t, approved, scope, reader)
+	})
 	moved := scope
 	moved.GenerationID = repository.NewID()
 	if other := reader(ctx, moved); other.TargetArtifacts.State == lifecycle.ProofVerified ||
@@ -177,6 +184,109 @@ func TestNativeReviewedNoblePackagePair(t *testing.T) {
 		proof.TransitionArchives.State == lifecycle.ProofVerified {
 		t.Fatal("replaced artifact reused startup proof")
 	}
+}
+
+// Package and schema evidence comes from the signed native rehearsal; daemon
+// and monitor identities and the installed status snapshot are controlled here.
+type nobleResolverFixtureSource struct {
+	native  runtimehost.OVSLifecycleEvidence
+	monitor lifecycle.OVSDBObservation
+}
+
+func (s nobleResolverFixtureSource) Observe(context.Context) runtimehost.OVSLifecycleEvidence {
+	return s.native
+}
+
+func (s nobleResolverFixtureSource) ReadLifecycleOVSDB() lifecycle.OVSDBObservation {
+	return s.monitor
+}
+
+func checkNativeReviewedNobleResolver(t *testing.T, review *lifecycle.ReviewedTransition, scope lifecycle.RecoveryEvidenceScope, reader lifecycle.RecoveryEvidenceReader) {
+	t.Helper()
+	ctx := t.Context()
+	decl, _ := review.Binding()
+	source := decl.From
+	arch := decl.Platform.Architecture
+	digest := func(raw []byte) string {
+		sum := sha256.Sum256(raw)
+		return hex.EncodeToString(sum[:])
+	}
+	installed := []byte(installedTupleFixture(arch, source.PackageRelease))
+	path := filepath.Join(t.TempDir(), "forward-resolver-plan.json")
+	plan := reviewedResolverFixture(arch)
+	plan.ReviewSHA256 = decl.ReviewSHA256
+	plan.DpkgStatusSHA256 = digest(installed)
+	raw, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	pin := digest(raw)
+	now := time.Now().UTC()
+	daemon := func(executable, identity string) runtimehost.OVSDaemonEvidence {
+		return runtimehost.OVSDaemonEvidence{
+			State: runtimehost.OVSProofVerified, VersionState: runtimehost.OVSProofVerified, ObservedAt: now,
+			Version: source.Version, ProcessIdentity: identity, ExecutableSHA256: executable,
+		}
+	}
+	sample := nobleResolverFixtureSource{
+		native: runtimehost.OVSLifecycleEvidence{
+			Database: daemon(source.DatabaseSHA256, strings.Repeat("a", 64)),
+			Switch:   daemon(source.SwitchSHA256, strings.Repeat("b", 64)),
+			Package: runtimehost.OVSPackageEvidence{
+				State: runtimehost.OVSProofVerified, ObservedAt: now, Source: string(source.Source),
+				Distribution: decl.Platform.Distribution, Release: decl.Platform.Release, Architecture: arch,
+				Version: source.Version, PackageRelease: source.PackageRelease, ManifestSHA256: source.ManifestSHA256,
+				DeclaredSchemaSHA256: source.SchemaSHA256, DatabaseSHA256: source.DatabaseSHA256, SwitchSHA256: source.SwitchSHA256,
+			},
+		},
+		monitor: lifecycle.OVSDBObservation{
+			Proof: lifecycle.Proof{State: lifecycle.ProofVerified, ObservedAt: now}, GenerationID: scope.GenerationID,
+			SchemaSHA256: scope.SchemaSHA256, RootUUID: scope.RootUUID, ProcessIdentity: strings.Repeat("a", 64),
+		},
+	}
+	observer := lifecycle.NewPreflightObserver(nil, sample, sample, func(ctx context.Context, scope lifecycle.RecoveryEvidenceScope) lifecycle.RecoveryEvidence {
+		evidence := reader(ctx, scope)
+		evidence.ResolverPlan = ReadApprovedNobleResolverPlan(ctx, path, pin)
+		return evidence
+	}).WithReviewedTransition(func(context.Context) *lifecycle.ReviewedTransition {
+		return review
+	}).WithInstalledPackageObserver(func(ctx context.Context, platform lifecycle.Platform, build lifecycle.Build) lifecycle.BoundObservation {
+		return lifecycle.BoundObservation{
+			Proof: lifecycle.Proof{State: readInstalledStatus(ctx, installed, platform.Architecture, build.PackageRelease), ObservedAt: now},
+			Value: digest(installed),
+		}
+	})
+	inspect := func(state lifecycle.ProofState, reason string) lifecycle.InspectionPlan {
+		t.Helper()
+		inspection, status, err := observer.InspectReviewed(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if status.ReviewedPackagePlan == nil || status.ReviewedPackagePlan.State != state || status.ReviewedPackagePlan.Reason != reason ||
+			status.Rollback == nil || status.Rollback.Effective == lifecycle.RollbackSupported {
+			t.Fatalf("unexpected reviewed resolver plan or rollback assessment: %+v %+v", status.ReviewedPackagePlan, status.Rollback)
+		}
+		return inspection
+	}
+	original := inspect(lifecycle.ProofVerified, "reviewed-resolver-inputs-match")
+	if original.PackageStatus != plan.DpkgStatusSHA256 || original.StageInputs != nil {
+		t.Fatal("verified resolver observation should identify exact installed state and still require the sealed backup")
+	}
+	if kept, err := os.ReadFile(path); err != nil || digest(kept) != pin {
+		t.Fatal("the reviewed observation changed its approved input")
+	}
+	installed = []byte(strings.Replace(string(installed), "Version: 1\n", "Version: 2\n", 1))
+	changed := inspect(lifecycle.ProofContradicted, "reviewed-resolver-inputs-changed")
+	if changed.PackageStatus == original.PackageStatus {
+		t.Fatal("an unrelated dpkg change escaped the full plan scope")
+	}
+	if err := os.WriteFile(path, append(raw, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	inspect(lifecycle.ProofUnknown, "reviewed-resolver-plan-unavailable")
 }
 
 func observedSchemaDigest(t *testing.T, root, role string) string {

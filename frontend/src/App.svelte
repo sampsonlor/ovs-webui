@@ -41,7 +41,7 @@
   import { openFlowControllersRoute } from './openflow-controllers';
   import OpenFlowControllers from './OpenFlowControllers.svelte';
   import { canUseVlanTransfer, vlanTransferRoute } from './vlan-transfer';
-  import { canReadOVSLifecycle, canRecordOVSLifecycle, canSampleLifecyclePreflight, lifecycleComparisonReason, lifecycleElevationActive, lifecyclePreflightLabels, lifecycleReason, ovsLifecycleRecheckPath, ovsLifecycleRoute } from './ovs-lifecycle';
+  import { canReadOVSLifecycle, canRecordOVSLifecycle, canSampleLifecyclePreflight, lifecycleComparisonReason, lifecycleElevationActive, lifecyclePackagePlanReason, lifecyclePreflightLabels, lifecycleReason, ovsLifecycleRecheckPath, ovsLifecycleRoute } from './ovs-lifecycle';
   import OVSLifecyclePreflightAction from './OVSLifecyclePreflightAction.svelte';
   import {
     statisticDetailID,
@@ -953,6 +953,10 @@
                     {/if}
                   </dl>
                   {#if reason}<p>{reason}</p>{/if}
+                  {#if assessment.reviewed_package_plan}
+                    <h3>{t('Reviewed package resolver plan', '已审阅的软件包解析计划')}</h3>
+                    <p>{lifecyclePackagePlanReason(assessment.reviewed_package_plan.reason, locale)}</p>
+                  {/if}
                   {#if assessment.comparison}
                     <h3>{t('Comparison with the original preflight', '与原预检比较')}</h3>
                     <p role="status">{lifecycleComparisonReason(assessment.comparison.reason, locale)}</p>
