@@ -30,7 +30,7 @@ EMPTY_CERT_CONTROL_UNPROVEN = "upstream-missing-certificate-control-unproven"
 POSITIVE_RECEIPT_UNOBSERVED = "upstream-receipt-unobserved"
 PROTOTYPES = {
     "pap.go": ("tacacstrustpreview", "b4427d2ef109bb2ea38377b539f1c28bea787d6c9886a90a77f6d52bdf8ccf38"),
-    "trust.go": ("tacacstrustpreview", "d8b100faab7f162cafac8048c9592cab48508acf9c1d6e6c761ac916fbae496e"),
+    "trust.go": ("tacacstrustpreview", "55390d81e04e36faa2c5f41877e4965c951df62f7e7d6b78530592cd14cd7e0b"),
 }
 CONFIG_REJECTED = "pinned tac_plus-ng TLS configuration rejected"
 CASE_RESULTS = {
