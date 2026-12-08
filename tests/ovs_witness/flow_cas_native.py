@@ -59,8 +59,8 @@ def cas(f, before):
     assert json.loads(reply["result"]) == expected_ack(args, before)
 
 
-def refuse(f, args, expected="LAB_FLOW_CAS_REFUSED"):
-    reply = f.control(COMMAND, args)
+def refuse(f, args, expected="LAB_FLOW_CAS_REFUSED", *, command=COMMAND):
+    reply = f.control(command, args)
     assert reply.get("result") is None and reply["error"] == expected + "\n", reply
 
 
@@ -100,7 +100,7 @@ def lose_reply(f, args):
         f.check_peer(peer, f.switch, f.switch_start, "ovs-vswitchd")
 
 
-def recover_reply(f, args, before, after):
+def recover_reply(f, args, before):
     reply = f.control(RECEIPT, args)
     if reply.get("error") is not None:
         assert reply["error"] in ("LAB_FLOW_CAS_RECEIPT_UNAVAILABLE\n",
@@ -108,6 +108,7 @@ def recover_reply(f, args, before, after):
         assert reply.get("result") is None
         return "recovery-required"
     assert json.loads(reply["result"]) == expected_ack(args, before)
+    after = context_sample(f, [before[field] for field in EXACT_IDENTITIES])
     if observed_result(before, after) != "post-image-observed":
         return "recovery-required"
     return "fixture-commit-observed"
@@ -166,26 +167,33 @@ def exercise(f, cases, mode):
     # Successful deletion can be reversed using the reviewed successor image.
     deleted = snapshot(f, identity)
     lost_attempt = params_for(deleted)
-    assert recover_reply(f, lost_attempt, deleted, deleted) == "recovery-required"
+    assert recover_reply(f, lost_attempt, deleted) == "recovery-required"
     lose_reply(f, lost_attempt)
     restored = snapshot(f, identity)
     assert observed_result(deleted, restored) == "post-image-observed"
-    assert recover_reply(f, lost_attempt, deleted, restored) == "fixture-commit-observed"
-    assert recover_reply(f, lost_attempt, deleted, restored) == "fixture-commit-observed"
+    assert recover_reply(f, lost_attempt, deleted) == "fixture-commit-observed"
+    assert recover_reply(f, lost_attempt, deleted) == "fixture-commit-observed"
     assert observed_result(deleted, snapshot(f, identity)) == "post-image-observed"
     cases.append("lost_restore_ack_bound_to_exact_attempt_and_post_image_without_replay")
     unmatched_attempt = list(lost_attempt)
     unmatched_attempt[5] = secrets.token_hex(32)
-    assert recover_reply(f, unmatched_attempt, deleted, restored) == "recovery-required"
+    assert recover_reply(f, unmatched_attempt, deleted) == "recovery-required"
     changed_attempt = list(lost_attempt)
     changed_attempt[7] = str(int(changed_attempt[7]) + 1)
-    assert recover_reply(f, changed_attempt, deleted, restored) == "recovery-required"
-    assert recover_reply(f, lost_attempt, deleted, deleted) == "recovery-required"
+    assert recover_reply(f, changed_attempt, deleted) == "recovery-required"
     cases.append("identical_post_image_without_matching_native_receipt_remains_unknown")
     with management_read_peer(f):
         active = sample_when(f, identity, **dict(IDLE, connections_present=True))
+        assert connection_epoch(active) > connection_epoch(restored)
+        assert active["tables_version"] == restored["tables_version"] and active["rule"] == restored["rule"]
+        refuse(f, lost_attempt, expected="LAB_FLOW_CAS_RECEIPT_UNAVAILABLE", command=RECEIPT)
         refuse(f, params_for(active))
     idle = snapshot(f, identity)
+    assert connection_epoch(idle) > connection_epoch(active)
+    assert idle["tables_version"] == restored["tables_version"] and idle["rule"] == restored["rule"]
+    refuse(f, lost_attempt, expected="LAB_FLOW_CAS_RECEIPT_UNAVAILABLE", command=RECEIPT)
+    assert recover_reply(f, lost_attempt, deleted) == "recovery-required"
+    cases.append("receipt_read_withholds_after_management_connection_epoch_changes")
     refuse(f, params_for(restored))
     assert observed_result(restored, idle) == "recovery-required"
     assert idle["state"] == "present"
@@ -193,7 +201,7 @@ def exercise(f, cases, mode):
     cas(f, idle)
     successor = snapshot(f, identity)
     assert observed_result(idle, successor) == "post-image-observed"
-    assert recover_reply(f, lost_attempt, deleted, successor) == "recovery-required"
+    assert recover_reply(f, lost_attempt, deleted) == "recovery-required"
     cases.append("reviewed_inverse_restore_after_create")
 
     f.seed("198.51.100.42", WRONG_COOKIE, "drop")
@@ -248,7 +256,7 @@ def exercise(f, cases, mode):
     refuse(f, params_for(restored_scope), expected="FLOW_SOURCE_UNAVAILABLE")
     assert context_sample(f, identity) is None
     new_identity = f.witness_identity()
-    assert recover_reply(f, lost_attempt, deleted, snapshot(f, new_identity)) == "recovery-required"
+    assert recover_reply(f, lost_attempt, deleted) == "recovery-required"
     assert observed_result(restored_scope, snapshot(f, new_identity)) == "recovery-required"
     assert new_identity[1] != identity[1] and new_identity[2] != identity[2]
     cases.append("restart_requires_fresh_identity_and_reconciliation")
