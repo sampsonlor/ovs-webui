@@ -158,3 +158,23 @@ Core Gate 覆盖声明的 userspace 和内核环境。DPDK、实际 NIC offload�
 签名者及官方来源与历史软件包集合一致。本轮把新工作流、两个原生 Job、六份
 原始归档和两份下载核验回执固定在独立的手动试验配置中。
 [原始归档](https://github.com/sampsonlor/ovs-webui/actions/runs/47776942944#artifacts)
+
+### 2026-12-08 主线复验与发布条件
+
+`52ec31319f85c483cebc9afb7a622152c1549b30` 的独立 CI 和固定上游 TACACS+ 在
+amd64、arm64 均通过。该提交新增的主机离线检查只验证当前 Local 记录与两端签名信任
+是否覆盖所审阅的切换窗口。 [独立 CI](https://github.com/sampsonlor/ovs-webui/actions/runs/47986605922) · [TACACS+](https://github.com/sampsonlor/ovs-webui/actions/runs/47986606013)
+
+发布审阅按相关事项保留以下结论所需的证据。
+
+| 事项 | 仍需核对的验收记录 |
+| --- | --- |
+| [#27](https://github.com/sampsonlor/ovs-webui/issues/27) | 真实提供方的互信、账号绑定及受控试切，独立 Local 应急会话和运行中恢复。 |
+| [#43](https://github.com/sampsonlor/ovs-webui/issues/43) | STP/RSTP 端口的持续 vport 归属、正式写入授权，以及失败与回滚的持久记录。 |
+| [#49](https://github.com/sampsonlor/ovs-webui/issues/49) | 实际物理接口管理路径迁移、带外控制台与独立连通性，以及生产包写入和回退的独占执行与恢复。 |
+| [#53](https://github.com/sampsonlor/ovs-webui/issues/53) | 保持 Observe。开放正式写入须有生产独占授权和跨进程恢复证据。 |
+| [#54](https://github.com/sampsonlor/ovs-webui/issues/54) | 按 53 页映射复核真实服务的状态、角色、键盘操作和各设备职责，并关联页面依赖的验收结论。 |
+| [#55](https://github.com/sampsonlor/ovs-webui/issues/55) | 用同一已安装候选按管理员手册执行完整联合验收，保留运行版本、原始证据和失败处置。 |
+
+[#29](https://github.com/sampsonlor/ovs-webui/issues/29) 汇总这些事项的验收处置。
+[#51](https://github.com/sampsonlor/ovs-webui/issues/51) 在同一候选上核对处置、六项门禁及发布审阅。
