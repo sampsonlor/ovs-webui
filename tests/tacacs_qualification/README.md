@@ -288,3 +288,22 @@ these checks at review time. Establish provider realm and alias semantics
 with the provider administrator. Verify the actual Local emergency sign-in
 in a separate session and run the approved provider login trial separately.
 Production activation also requires durable policy trial and recovery.
+
+For a planned maintenance window, use `ovs-webui.tacacs-cutover-readiness.v2`
+with the same references and a `valid_through` field. Set it to the approved
+future end time in UTC, in whole-second RFC 3339 form ending in `Z`. Pin the
+whole manifest and pass it to the same root-console command. The v1 format
+continues to report point-in-time checks.
+
+The v2 review verifies the same pinned certificate chains and revocation
+material at review time and at the requested deadline. The deadline must
+precede every issuer CRL's `NextUpdate`. Certificate validity uses the
+X.509 endpoints accepted by the existing verifier. Exit 0 with
+`window-verified` confirms validity of the supplied material through that
+instant. A deadline that is invalid or has passed reports
+`TACACS_CUTOVER_WINDOW_INVALID`. Material that is current but expires
+within the requested window reports `TACACS_CUTOVER_VALIDITY_INSUFFICIENT`.
+
+This is an offline observation of the supplied approvals. Provider reachability,
+new revocations and changes after review require their own evidence, as do Local
+sign-in and a recoverable authentication policy trial.
