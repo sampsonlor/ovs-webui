@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"io"
 	"net/netip"
 	"strings"
@@ -59,22 +60,64 @@ func verifyTACACSReadinessFixture(t *testing.T, dir string, trial approvedTACACS
 			CapabilityCeiling: []string{"inventory.read"},
 		})
 	}
-	preflight := func(name string, binding, referencedTrial approvedTACACSFile, exit int, status, reason string) {
+	preflightManifest := func(name string, manifest approvedTACACSReadiness, exit int, status, reason string) {
 		t.Helper()
-		input := writeManifest(name, approvedTACACSReadiness{
-			Format: tacacsReadinessFormat, Binding: binding, Trial: referencedTrial,
-		})
+		input := writeManifest(name, manifest)
 		raw := run(exit, nil, "--"+inspectTACACSReadinessFlag, input.Path, "--"+tacacsReadinessPinFlag, input.SHA256)
 		expectTACACSFixtureReport(t, raw, "tacacs-offline-cutover-readiness", status, reason)
+	}
+	preflight := func(name string, binding, referencedTrial approvedTACACSFile, exit int, status, reason string) {
+		t.Helper()
+		preflightManifest(name, approvedTACACSReadiness{
+			Format: tacacsReadinessFormat, Binding: binding, Trial: referencedTrial,
+		}, exit, status, reason)
 	}
 	binding := writeBinding("current", trial)
 	preflight("unstaged-readiness.json", binding, trialFile, 1, "withheld", "TACACS_BINDING_NOT_STAGED")
 	run(0, nil, "--"+stageTACACSBindingFlag, binding.Path, "--"+tacacsBindingPinFlag, binding.SHA256)
 	preflight("verified-readiness.json", binding, trialFile, 0, "inputs-verified", "TACACS_CUTOVER_INPUTS_VERIFIED")
+
+	now := time.Now().UTC().Truncate(time.Second)
+	deadline := func(at time.Time) json.RawMessage {
+		return encodeTACACSTrialFixture(t, at.Format(time.RFC3339))
+	}
+	window := approvedTACACSReadiness{
+		Format: tacacsReadinessWindowFormat, Binding: binding, Trial: trialFile,
+		ValidThrough: deadline(now.Add(15 * time.Minute)),
+	}
+	preflightManifest("verified-window.json", window, 0, "window-verified", "TACACS_CUTOVER_WINDOW_VERIFIED")
+	checked := window
+	checked.ValidThrough = deadline(now.Add(2 * time.Hour))
+	preflightManifest("insufficient-validity.json", checked, 1, "withheld", "TACACS_CUTOVER_VALIDITY_INSUFFICIENT")
+	checked = window
+	checked.Format = tacacsReadinessFormat
+	preflightManifest("v1-with-window.json", checked, 1, "withheld", "TACACS_CUTOVER_WINDOW_INVALID")
+	checked.ValidThrough = json.RawMessage("null")
+	preflightManifest("v1-with-null-window.json", checked, 1, "withheld", "TACACS_CUTOVER_WINDOW_INVALID")
+
+	for _, invalid := range []struct {
+		name string
+		raw  json.RawMessage
+	}{
+		{"missing-deadline", nil},
+		{"null-deadline", json.RawMessage("null")},
+		{"invalid-deadline", json.RawMessage(`"tomorrow"`)},
+		{"past-deadline", deadline(now.Add(-time.Hour))},
+		{"elapsed-current-second", deadline(now)},
+		{"offset-deadline", deadline(now.Add(15 * time.Minute).In(time.FixedZone("fixture-offset", 3600)))},
+		{"fractional-deadline", encodeTACACSTrialFixture(t, now.Add(15*time.Minute+time.Millisecond).Format(time.RFC3339Nano))},
+	} {
+		checked = window
+		checked.ValidThrough = invalid.raw
+		preflightManifest(invalid.name+".json", checked, 1, "withheld", "TACACS_CUTOVER_WINDOW_INVALID")
+	}
 	for _, withheld := range withheldTrials {
 		changedBinding := writeBinding(withheld.name, withheld.profile)
 		run(0, nil, "--"+stageTACACSBindingFlag, changedBinding.Path, "--"+tacacsBindingPinFlag, changedBinding.SHA256)
 		preflight(withheld.name+"-readiness.json", changedBinding, withheld.file, 1, "withheld", "TACACS_LIVE_SERVER_TRUST_UNPROVEN")
+		checked = window
+		checked.Binding, checked.Trial = changedBinding, withheld.file
+		preflightManifest(withheld.name+"-window.json", checked, 1, "withheld", "TACACS_LIVE_SERVER_TRUST_UNPROVEN")
 	}
 	preflight("verified-retry-readiness.json", binding, trialFile, 0, "inputs-verified", "TACACS_CUTOVER_INPUTS_VERIFIED")
 	withManagerGuard(func(_ *sqlite.Store) {

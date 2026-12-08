@@ -123,6 +123,45 @@ func TestOfflineStagedTransportTrustRechecksBothApprovedSides(t *testing.T) {
 	}
 }
 
+func TestOfflineTransportTrustRequiresCoverageThroughCutover(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		clientValidity, serverValidity time.Duration
+	}{
+		{"server CRL expires first", 40 * time.Minute, 20 * time.Minute},
+		{"client CRL expires first", 20 * time.Minute, 40 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newLiveTLSFixtureWithCRLValidity(t, tc.clientValidity, tc.serverValidity)
+			serverCRL, err := x509.ParseRevocationList(f.server.CRLs[0].DER)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clientCRL, err := x509.ParseRevocationList(f.client.CRLs[0].DER)
+			if err != nil {
+				t.Fatal(err)
+			}
+			through := serverCRL.NextUpdate
+			if clientCRL.NextUpdate.Before(through) {
+				through = clientCRL.NextUpdate
+			}
+			now := time.Now()
+			if err := VerifyStagedTransportTrustThrough(f.server, f.client, f.stored, now, through.Add(-time.Second)); err != nil {
+				t.Fatal("valid window withheld", err)
+			}
+			if err := VerifyStagedTransportTrustThrough(f.server, f.client, f.stored, now, through); !errors.Is(err, CutoverValidityTooShort) {
+				t.Fatal("window including the exact CRL expiry was accepted", err)
+			}
+			if err := VerifyStagedTransportTrustThrough(f.server, f.client, f.stored, now, now); !errors.Is(err, CutoverWindowInvalid) {
+				t.Fatal("non-future deadline was accepted", err)
+			}
+			if err := VerifyStagedTransportTrustThrough(f.server, f.client, f.pending, now, through); !errors.Is(err, LiveClientNotAdmitted) {
+				t.Fatal("the current-time rejection was replaced by a deadline result", err)
+			}
+		})
+	}
+}
+
 type liveTLSFixture struct {
 	server             LiveServerTrust
 	client             ClientTrust
@@ -134,6 +173,11 @@ type liveTLSFixture struct {
 }
 
 func newLiveTLSFixture(t *testing.T) liveTLSFixture {
+	t.Helper()
+	return newLiveTLSFixtureWithCRLValidity(t, 30*time.Minute, 30*time.Minute)
+}
+
+func newLiveTLSFixtureWithCRLValidity(t *testing.T, clientValidity, serverValidity time.Duration) liveTLSFixture {
 	t.Helper()
 	now := time.Now()
 	clientCA, clientKey := issueClientTestCA(t, now, 1, nil, nil)
@@ -155,7 +199,7 @@ func newLiveTLSFixture(t *testing.T) liveTLSFixture {
 	client := ClientTrust{
 		Identity: clientName, ManifestSHA256: strings.Repeat("a", 64), Anchor: admitTestPin(clientCA.Raw),
 		Chain: []Material{admitTestPin(clientLeaf.Raw)},
-		CRLs:  []Material{issueClientTestCRL(t, now, now.Add(30*time.Minute), clientCA, clientKey, nil)},
+		CRLs:  []Material{issueClientTestCRL(t, now, now.Add(clientValidity), clientCA, clientKey, nil)},
 	}
 	stored, changed, err := AdmitClientCertificate(pending, client, now)
 	if err != nil || !changed {
@@ -178,7 +222,7 @@ func newLiveTLSFixture(t *testing.T) liveTLSFixture {
 	return liveTLSFixture{
 		server: LiveServerTrust{
 			Identity: serverName, Anchor: admitTestPin(serverCA.Raw), Chain: []Material{admitTestPin(reviewed.Raw)},
-			CRLs: []Material{issueClientTestCRL(t, now, now.Add(30*time.Minute), serverCA, serverKey, nil)},
+			CRLs: []Material{issueClientTestCRL(t, now, now.Add(serverValidity), serverCA, serverKey, nil)},
 		},
 		client: client, stored: stored, pending: pending, clientRoots: roots,
 		serverCertificate:  tls.Certificate{Certificate: [][]byte{reviewed.Raw}, PrivateKey: leafKey},

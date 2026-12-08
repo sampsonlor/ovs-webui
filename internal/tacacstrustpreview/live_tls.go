@@ -29,6 +29,8 @@ const (
 	LiveUntrustedControl    ClientAdmissionError = "TACACS_LIVE_UNTRUSTED_CERTIFICATE_REFUSAL_UNPROVEN"
 	LiveReceiptUnknown      ClientAdmissionError = "TACACS_LIVE_PEER_RECEIPT_UNOBSERVED"
 	LiveUnexpectedData      ClientAdmissionError = "TACACS_LIVE_UNEXPECTED_APPLICATION_DATA"
+	CutoverWindowInvalid    ClientAdmissionError = "TACACS_CUTOVER_WINDOW_INVALID"
+	CutoverValidityTooShort ClientAdmissionError = "TACACS_CUTOVER_VALIDITY_INSUFFICIENT"
 )
 
 // LiveServerTrust is a separately approved, exact public server snapshot.
@@ -63,6 +65,22 @@ func VerifyStagedTransportTrust(server LiveServerTrust, client ClientTrust, stor
 	}
 	_, err := loadAdmittedClientTLS(stored, client, now)
 	return err
+}
+
+// VerifyStagedTransportTrustThrough checks the same pinned material at both
+// ends of the requested window. Current validation checks the start of its
+// validity interval. The second check requires it to cover the deadline.
+func VerifyStagedTransportTrustThrough(server LiveServerTrust, client ClientTrust, stored secret.Value, now, through time.Time) error {
+	if now.IsZero() || !through.After(now) {
+		return CutoverWindowInvalid
+	}
+	if err := VerifyStagedTransportTrust(server, client, stored, now); err != nil {
+		return err
+	}
+	if err := VerifyStagedTransportTrust(server, client, stored, through); err != nil {
+		return CutoverValidityTooShort
+	}
+	return nil
 }
 
 // ProbeMutualTLS makes three fresh, bounded TLS 1.3 handshakes. The controls

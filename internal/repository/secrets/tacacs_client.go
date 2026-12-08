@@ -117,13 +117,18 @@ func (s *Store) TestTACACSClientLogin(ctx context.Context, address netip.AddrPor
 }
 
 // ReviewTACACSClientTrust rechecks the admitted credential for an offline
-// preflight. The SecretStore retains custody and emits no credential.
-func (s *Store) ReviewTACACSClientTrust(ctx context.Context, server tacacstrustpreview.LiveServerTrust, client tacacstrustpreview.ClientTrust) error {
+// preflight. A deadline also checks coverage of the proposed window. The
+// SecretStore retains custody and emits no credential.
+func (s *Store) ReviewTACACSClientTrust(ctx context.Context, server tacacstrustpreview.LiveServerTrust, client tacacstrustpreview.ClientTrust, through time.Time) error {
 	value, err := s.stagedTACACSClient(ctx, client.Identity)
 	if err != nil {
 		return err
 	}
-	return tacacstrustpreview.VerifyStagedTransportTrust(server, client, value, time.Now())
+	now := time.Now()
+	if through.IsZero() {
+		return tacacstrustpreview.VerifyStagedTransportTrust(server, client, value, now)
+	}
+	return tacacstrustpreview.VerifyStagedTransportTrustThrough(server, client, value, now, through)
 }
 
 func (s *Store) stagedTACACSClient(ctx context.Context, identity string) (secret.Value, error) {
