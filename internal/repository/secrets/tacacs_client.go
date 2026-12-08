@@ -126,14 +126,6 @@ func (s *Store) ProbeTACACSClientTLS(ctx context.Context, address netip.AddrPort
 	return tacacstrustpreview.ProbeMutualTLS(ctx, address, server, client, value)
 }
 
-func (s *Store) TestTACACSClientLogin(ctx context.Context, address netip.AddrPort, server tacacstrustpreview.LiveServerTrust, client tacacstrustpreview.ClientTrust, principal string, password []byte) (tacacstrustpreview.PAPTrialOutcome, error) {
-	value, err := s.stagedTACACSClient(ctx, client.Identity)
-	if err != nil {
-		return "", err
-	}
-	return tacacstrustpreview.TrialPAP(ctx, address, server, client, value, principal, password)
-}
-
 // ReviewTACACSClientTrust rechecks the admitted credential for an offline
 // preflight. A deadline also checks coverage of the proposed window. The
 // SecretStore retains custody and emits no credential.

@@ -100,7 +100,7 @@ func runTACACSLiveTLS(flags *flag.FlagSet, manifest, trialManifest, pin, databas
 						return err
 					}
 					defer clear(password)
-					outcome, err = store.TestTACACSClientLogin(ctx, review.destination, review.server, review.client, review.principal, password)
+					outcome, err = store.TestTACACSClientLogin(ctx, review.destination, review.server, review.client, review.principal, pin, password)
 					return err
 				}
 				return store.ProbeTACACSClientTLS(ctx, review.destination, review.server, review.client)

@@ -82,7 +82,8 @@ func TestHostedOfflineTACACSExecutable(t *testing.T) {
 		var out []byte
 		withManagerGuard(func(db *sqlite.Store) {
 			if err := db.Read(ctx, func(ctx context.Context, q *sql.Conn) error {
-				return q.QueryRowContext(ctx, "SELECT envelope FROM secret_records WHERE partition=?", secret.Privileged).Scan(&out)
+				return q.QueryRowContext(ctx, "SELECT envelope FROM secret_records WHERE partition=? AND purpose=?",
+					secret.Privileged, "tacacs-client-certificate-request").Scan(&out)
 			}); err != nil {
 				t.Fatal(err)
 			}

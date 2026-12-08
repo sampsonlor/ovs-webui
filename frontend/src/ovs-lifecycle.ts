@@ -40,6 +40,17 @@ const comparisonLabels = {
   'staged-inputs-unproven': ['The two preflights lack a complete verified input set.', '两次预检未能取得完整可核验的输入。'],
 } as const;
 
+const packagePlanLabels = {
+  'reviewed-resolver-inputs-match': ['The reviewed plan matches the sampled packages and installed state.', '已审阅计划与本次采集的软件包和安装状态一致。'],
+  'reviewed-resolver-inputs-changed': ['The reviewed plan inputs changed.', '已审阅计划的输入发生变化。'],
+  'reviewed-resolver-plan-unavailable': ['The reviewed plan or its inputs could not be verified.', '无法核验已审阅计划或其输入。'],
+} as const;
+
+export function lifecyclePackagePlanReason(reason: string, locale: Locale): string {
+  const text = Object.hasOwn(packagePlanLabels, reason) ? packagePlanLabels[reason as keyof typeof packagePlanLabels] : null;
+  return text ? label(locale, text[0], text[1]) : label(locale, 'Reviewed plan unavailable', '已审阅计划不可用');
+}
+
 export function lifecycleComparisonReason(reason: string, locale: Locale): string {
   const copy = Object.hasOwn(comparisonLabels, reason) ? comparisonLabels[reason as keyof typeof comparisonLabels] : null;
   return copy ? label(locale, copy[0], copy[1]) : label(locale, 'Comparison unavailable', '复核结果不可用');

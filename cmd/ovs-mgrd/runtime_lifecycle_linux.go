@@ -19,7 +19,7 @@ type lifecycleObservationOptions struct {
 	switchSocket, databaseExecutable, switchExecutable, manifest, manifestDigest string
 	review, reviewDigest                                                         string
 	backupRoot, backupUse, backupUseDigest                                       string
-	packageRoot                                                                  string
+	packageRoot, packagePlan, packagePlanDigest                                  string
 }
 
 func lifecycleObservationFlags() *lifecycleObservationOptions {
@@ -35,6 +35,8 @@ func lifecycleObservationFlags() *lifecycleObservationOptions {
 	flag.StringVar(&options.backupUse, "lifecycle-backup-pair-use", "", "Root-reviewed use of the exact sealed lifecycle backup pair")
 	flag.StringVar(&options.backupUseDigest, "lifecycle-backup-pair-use-sha256", "", "Independently approved SHA-256 of the lifecycle backup pair use declaration")
 	flag.StringVar(&options.packageRoot, "lifecycle-package-root", "", "Root-owned exact reviewed Noble upgrade and rollback package evidence")
+	flag.StringVar(&options.packagePlan, "lifecycle-package-plan", "", "Root-approved offline Noble APT resolver plan")
+	flag.StringVar(&options.packagePlanDigest, "lifecycle-package-plan-sha256", "", "Independently approved SHA-256 of that offline plan")
 	return options
 }
 
@@ -44,6 +46,9 @@ func (o lifecycleObservationOptions) nativeObserver(databaseSocket string, uid u
 	}
 	if o.packageRoot != "" && o.review == "" {
 		return nil, errors.New("lifecycle package inputs require an approved transition")
+	}
+	if (o.packagePlan == "") != (o.packagePlanDigest == "") || o.packagePlan != "" && o.packageRoot == "" {
+		return nil, errors.New("incomplete lifecycle resolver plan configuration")
 	}
 	if o.backupRoot != "" || o.backupUse != "" || o.backupUseDigest != "" {
 		if o.review == "" || o.backupRoot == "" || o.backupUse == "" || o.backupUseDigest == "" {
@@ -96,6 +101,7 @@ func (o lifecycleObservationOptions) connect(ctx context.Context, native *runtim
 			result.TransitionArchives = packages.TransitionArchives
 			result.TransitionArchiveSetSHA256 = packages.TransitionArchiveSetSHA256
 		}
+		result.ResolverPlan = lifecycleartifacts.ReadApprovedNobleResolverPlan(ctx, o.packagePlan, o.packagePlanDigest)
 		return result
 	}
 	view := lifecycle.NewPreflightObserver(nil, native, observed, recovery)

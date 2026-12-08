@@ -48683,6 +48683,32 @@
         ],
         "additionalProperties": false
       },
+      "OVSLifecycleReviewedPackagePlan": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "verified",
+              "unknown",
+              "contradicted"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "reviewed-resolver-inputs-match",
+              "reviewed-resolver-inputs-changed",
+              "reviewed-resolver-plan-unavailable"
+            ]
+          }
+        },
+        "required": [
+          "state",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
       "OVSLifecyclePreflightEvidence": {
         "type": "object",
         "properties": {
@@ -48734,6 +48760,9 @@
           },
           "comparison": {
             "$ref": "#/components/schemas/OVSLifecyclePreflightComparison"
+          },
+          "reviewed_package_plan": {
+            "$ref": "#/components/schemas/OVSLifecycleReviewedPackagePlan"
           }
         },
         "required": [

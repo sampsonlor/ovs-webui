@@ -53,6 +53,7 @@ type InspectionStageInputs struct {
 	SourceRelease      string
 	TargetRelease      string
 	TargetSchemaSHA256 string
+	ResolverPlanSHA256 string `json:"resolver_plan_sha256,omitempty"`
 }
 
 func reviewedStageInputs(now time.Time, decl Declaration, live OVSDBObservation, report PreflightReport) *InspectionStageInputs {
@@ -64,8 +65,10 @@ func reviewedStageInputs(now time.Time, decl Declaration, live OVSDBObservation,
 		return nil
 	}
 
+	_, planDigest := reviewedPackagePlan(now, decl, report)
 	inputs := &InspectionStageInputs{
-		ArchiveSetSHA256: report.transitionArchiveSetSHA256, ManagementBackup: report.DurablePair,
+		ResolverPlanSHA256: planDigest,
+		ArchiveSetSHA256:   report.transitionArchiveSetSHA256, ManagementBackup: report.DurablePair,
 		SourceRelease: decl.From.PackageRelease, TargetRelease: decl.To.PackageRelease,
 		TargetSchemaSHA256: decl.To.SchemaSHA256,
 	}
@@ -79,7 +82,7 @@ func (s *InspectionStageInputs) valid() bool {
 	return digest(s.ArchiveSetSHA256) && generationID.MatchString(s.ManagementBackup.PairID) &&
 		digest(s.ManagementBackup.ManifestSHA256) && digest(s.TargetSchemaSHA256) &&
 		packageRelease.MatchString(s.SourceRelease) && packageRelease.MatchString(s.TargetRelease) &&
-		s.SourceRelease != s.TargetRelease
+		s.SourceRelease != s.TargetRelease && (s.ResolverPlanSHA256 == "" || digest(s.ResolverPlanSHA256))
 }
 
 // ValidStageInputs accepts old records and rejects an incomplete material set.

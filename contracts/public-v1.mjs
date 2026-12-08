@@ -760,12 +760,16 @@ s.OVSLifecyclePreflightComparison = closed({
  original_job_id:id,state:choices('unchanged','changed','unproven'),
  reason:choices('recorded-inputs-match','inspection-scope-changed','stage-materials-changed','staged-inputs-unproven'),
 });
+s.OVSLifecycleReviewedPackagePlan = closed({
+ state:choices('verified','unknown','contradicted'),
+ reason:choices('reviewed-resolver-inputs-match','reviewed-resolver-inputs-changed','reviewed-resolver-plan-unavailable'),
+});
 s.OVSLifecyclePreflightEvidence = optionalFields(closed({
  state:choices('unknown','evidence-current','missing-prerequisites','unsupported'),reason:string(96),
  source_version:string(32),target_version:string(32),target_package_release:string(96),expected_generation_id:id,
  observed_at:ref('DateTime'),checks:array(ref('OVSLifecyclePreflightCheck'),12),rollback:ref('OVSLifecycleRollbackEvidence'),
- comparison:ref('OVSLifecyclePreflightComparison'),
-}),['source_version','target_version','target_package_release','expected_generation_id','observed_at','checks','rollback','comparison']);
+ comparison:ref('OVSLifecyclePreflightComparison'),reviewed_package_plan:ref('OVSLifecycleReviewedPackagePlan'),
+}),['source_version','target_version','target_package_release','expected_generation_id','observed_at','checks','rollback','comparison','reviewed_package_plan']);
 s.Resource.properties.lifecycle_preflight=ref('OVSLifecyclePreflightEvidence');
 s.OVSLifecycleEvidence = optionalFields(closed({
  database:ref('OVSLifecycleDaemonEvidence'),switch_daemon:ref('OVSLifecycleDaemonEvidence'),

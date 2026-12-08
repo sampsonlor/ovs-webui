@@ -1,7 +1,10 @@
 from datetime import datetime, timedelta, timezone
+import base64
 import hashlib
+import io
 import json
 import unittest
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -26,6 +29,7 @@ ISSUE_REQUEST_ID = "01900a00-0000-7000-8000-000000000040"
 REVOKE_REQUEST_ID = "01900a00-0000-7000-8000-000000000041"
 TOKEN_ID = "00000000-0000-4000-8000-000000000042"
 JOB_ID = "00000000-0000-4000-8000-000000000043"
+CORRELATION_ID = "00000000-0000-4000-8000-000000000044"
 ABOUT_PROOF = {"version": PACKAGE["version"], "source_revision": PACKAGE["commit"], "authority": "matched-ipc-build",
                "authenticated_status": 200, "anonymous_status": 401, "public_runtime_omits_build": True}
 
@@ -36,8 +40,16 @@ def expected_scoped_token(sha256):
         "steps": [{"step": step, "http_status": code} for step, code in rehearsal.TOKEN_STEPS.items()],
         "scopes": ["state.read", "inventory.read"],
         "identities": {"issue_request_id": ISSUE_REQUEST_ID, "revoke_request_id": REVOKE_REQUEST_ID,
-                       "token_id": TOKEN_ID, "revocation_job_id": JOB_ID},
+                       "token_id": TOKEN_ID, "revocation_job_id": JOB_ID, "revocation_correlation_id": CORRELATION_ID},
     }
+
+
+def expected_support(checksum, archive=None):
+    artifact = {"id": JOB_ID, "sha256": hashlib.sha256(archive).hexdigest() if archive else "3" * 64,
+                "bytes": len(archive) if archive else 1024, "parts": 1, "sections": ["runtime", "events"]}
+    steps = {**rehearsal.SUPPORT_STEPS, "part-0": 200}
+    return {"phase": rehearsal.FRESH_SUPPORT_PHASE, "guide_sha256": checksum, "package": PACKAGE,
+            "artifact": artifact, "steps": [{"step": step, "http_status": status} for step, status in steps.items()]}
 
 
 class GuideRehearsalTest(unittest.TestCase):
@@ -214,13 +226,19 @@ class GuideRehearsalTest(unittest.TestCase):
         visible = {**port, "source": {**port["source"], "observed_at": "next-observation"}, "vlan": {"native": None}}
         initial_receipt = {"request_id": ISSUE_REQUEST_ID, "request_domain": "management", "request_epoch": epoch,
                            "resource_ref": {"kind": "token", "id": TOKEN_ID}}
-        revoked = {**initial_receipt, "request_id": REVOKE_REQUEST_ID}
+        revoked = {**initial_receipt, "request_id": REVOKE_REQUEST_ID, "correlation_id": CORRELATION_ID}
+        evidence = {"job_id": JOB_ID, "correlation_id": CORRELATION_ID, "object_refs": [initial_receipt["resource_ref"]]}
         canned = [
             (200, {**session, "csrf_token": elevated_csrf}),
             (201, {"id": TOKEN_ID, "secret": bearer, "secret_available": True, "scopes": scope}),
             (200, {"items": [visible]}), (403, {}),
             (200, initial_receipt), (202, {**revoked, "job_id": JOB_ID}),
-            (200, {**revoked, "job_ref": {"kind": "job", "id": JOB_ID}}), (401, {}), (200, session),
+            (200, {**revoked, "job_ref": {"kind": "job", "id": JOB_ID}}),
+            (200, {"id": JOB_ID, "correlation_id": CORRELATION_ID, "resource_ref": initial_receipt["resource_ref"],
+                   "operation": "revokeToken", "state": "succeeded"}),
+            (200, {"items": [{**evidence, "code": "revokeToken", "result": "success"}]}),
+            (200, {"items": [{**evidence, "code": "job-created", "result": "succeeded"}]}),
+            (401, {}), (200, session),
         ]
         modified_guide = OPERATOR.replace(b"synthetic-inventory-reader", b"synthetic-clean-package-reader")
 
@@ -245,6 +263,9 @@ class GuideRehearsalTest(unittest.TestCase):
             f"/api/v1/requests/{ISSUE_REQUEST_ID}?domain=management&epoch={epoch}",
             f"/api/v1/tokens/{TOKEN_ID}/revocations",
             f"/api/v1/requests/{REVOKE_REQUEST_ID}?domain=management&epoch={epoch}",
+            f"/api/v1/jobs/{JOB_ID}",
+            f"/api/v1/audit?job_id={JOB_ID}&correlation_id={CORRELATION_ID}&limit=20",
+            f"/api/v1/events?job_id={JOB_ID}&correlation_id={CORRELATION_ID}&limit=20",
             "/api/v1/ports?limit=20", "/api/v1/session",
         ])
         issuance, revocation = calls[1][1], calls[5][1]
@@ -257,7 +278,7 @@ class GuideRehearsalTest(unittest.TestCase):
         for mutation, request_id in ((issuance, ISSUE_REQUEST_ID), (revocation, REVOKE_REQUEST_ID)):
             self.assertEqual(mutation["csrf"], elevated_csrf)
             self.assertEqual(mutation["extra"], {"Idempotency-Key": request_id, "X-OVS-Request-Epoch": epoch})
-        for index in (2, 3, 7):
+        for index in (2, 3, 10):
             self.assertEqual(calls[index][1], {"bearer": bearer, "timeout": 20})
         for secret in (password, cookie, csrf, elevated_csrf, bearer):
             self.assertNotIn(secret, json.dumps(report))
@@ -266,17 +287,81 @@ class GuideRehearsalTest(unittest.TestCase):
         for replacements, failure in (
             ({2: (200, {"items": [port]})}, "VLAN redaction differs"),
             ({4: (200, leaked)}, "redacted receipt"),
-            ({7: (200, {})}, "revoked_bearer_denied returned unexpected HTTP 200"),
+            ({8: (200, {"items": [{**evidence, "correlation_id": TOKEN_ID, "code": "revokeToken", "result": "success"}]})},
+             "revocation_audit did not contain exact revocation evidence"),
+            ({10: (200, {})}, "revoked_bearer_denied returned unexpected HTTP 200"),
         ):
             broken = [replacements.get(i, original) for i, original in enumerate(canned)]
             with self.subTest(failure=failure), self.assertRaisesRegex(RuntimeError, failure) as error:
                 run(broken)
             self.assertNotIn(bearer, str(error.exception))
 
+    def test_clean_package_support_bundle_verifies_redacted_parts_without_retaining_responses(self):
+        cookie = "private-cookie"
+        session = {"csrf_token": "private-csrf", "request_epochs": {"management": STAGE["id"]}}
+        runtime = {"architecture": "amd64", "platform": "linux", "authentication_ready": True, "configuration_ready": True}
+        events = {"records": [{"operation": "job-created", "outcome": "succeeded", "observed_at": "2026-01-01T00:00:00Z"}]}
+
+        def zip_fixture(records):
+            contents = [json.dumps(doc).encode() for doc in (runtime, records)]
+            sections = [
+                {"kind": "runtime", "state": "partial", "reason": "unqualified-metadata"},
+                {"kind": "events", "state": "included"},
+            ]
+            for section, data in zip(sections, contents):
+                section.update(file=section["kind"] + ".json", bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+            manifest = {"version": 1, "redaction": {"policy": "strict-summary-v1"}, "sections": sections}
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w") as archive:
+                archive.writestr("manifest.json", json.dumps(manifest))
+                for section, data in zip(sections, contents):
+                    archive.writestr(section["file"], data)
+            return manifest, buffer.getvalue()
+
+        def run(records, wrong_digest=False):
+            manifest, archive = zip_fixture(records)
+            report = expected_support(hashlib.sha256(OPERATOR).hexdigest(), archive)
+            responses = iter([
+                (202, {"job_id": JOB_ID, "correlation_id": CORRELATION_ID, "request_id": ISSUE_REQUEST_ID,
+                       "request_domain": "management", "request_epoch": STAGE["id"], "resource_ref": {"kind": "artifact", "id": JOB_ID}}),
+                (200, {"id": JOB_ID, "correlation_id": CORRELATION_ID, "operation": "createSupportBundle", "state": "succeeded"}),
+                (200, {"id": JOB_ID, "manifest": manifest, "bytes": len(archive), "parts": 1,
+                       "sha256": report["artifact"]["sha256"] if not wrong_digest else "0" * 64}),
+                (401, {}),
+                (200, {"id": JOB_ID, "part": 0, "data_base64": base64.b64encode(archive).decode()}),
+            ])
+            calls = []
+
+            def api(path, **options):
+                calls.append((path, options))
+                status, body = next(responses)
+                return status, body, {"ignored": cookie}
+
+            actual = rehearsal.exercise_fresh_support(OPERATOR, PACKAGE, api, cookie=cookie, session=session,
+                                                        arch="amd64", request_id=lambda: ISSUE_REQUEST_ID)
+            self.assertEqual(actual, report)
+            return calls, actual
+
+        calls, report = run(events)
+        self.assertEqual([path for path, _ in calls], [
+            "/api/v1/support-bundles", f"/api/v1/jobs/{JOB_ID}", f"/api/v1/support-bundles/{JOB_ID}",
+            f"/api/v1/support-bundles/{JOB_ID}", f"/api/v1/support-bundles/{JOB_ID}/parts?part=0",
+        ])
+        self.assertEqual(calls[3][1], {"timeout": 20})
+        self.assertEqual(calls[0][1]["body"], {"request_id": ISSUE_REQUEST_ID, "include_kinds": ["runtime", "events"], "redact": True})
+        self.assertNotIn(cookie, json.dumps(report))
+        self.assertNotIn(session["csrf_token"], json.dumps(report))
+        with self.assertRaisesRegex(RuntimeError, "digest differs"):
+            run(events, wrong_digest=True)
+        leaked = {"records": [{**events["records"][0], "correlation_id": CORRELATION_ID}]}
+        with self.assertRaisesRegex(RuntimeError, "contains extra data"):
+            run(leaked)
+
     def test_changed_guide_token_scope_or_receipt_never_reaches_transport(self):
         for doc, failure in (
             (OPERATOR.replace(b'"inventory.read"]', b'"requests.read"]'), "issuance fields changed"),
             (OPERATOR.replace(b"?domain=management&epoch=", b"?domain=invalid&epoch="), "receipt example"),
+            (OPERATOR.replace(b"/api/v1/audit?job_id=", b"/api/v1/audit?object_id="), "revocation evidence"),
         ):
             with self.subTest(failure=failure), self.assertRaisesRegex(RuntimeError, failure):
                 rehearsal.exercise_fresh_token(doc, PACKAGE, self.fail, credentials=(), observed_port={}, request_id=self.fail)
@@ -325,6 +410,7 @@ class GuideRehearsalTest(unittest.TestCase):
         report = {
             "host": host, "format": "deb", "boot_id": "fixture-boot", "candidate": PACKAGE, "candidate_initialization": initialized,
             "candidate_scoped_token": expected_scoped_token(digests[rehearsal.OPERATOR_GUIDE]),
+            "candidate_support_bundle": expected_support(digests[rehearsal.OPERATOR_GUIDE]),
             "candidate_about": dict(ABOUT_PROOF),
             "package_absent_before_install": True, "tls_verified": True, "healthz": 200, "readyz": 200, "runtime": 200,
             "local_login": 201, "current_session": 200, "ovs_version": "ovs-vswitchd (Open vSwitch) 3.3.0",

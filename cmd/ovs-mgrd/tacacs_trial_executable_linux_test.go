@@ -81,7 +81,7 @@ func verifyTACACSLoginTrialFixture(t *testing.T, dir string, clientAdmission app
 		file := writeTACACSTrialFixtureFile(t, dir, review.name+"-trial.json", encodeTACACSTrialFixture(t, changed))
 		withheldTrials = append(withheldTrials, withheldTACACSTrial{review.name, changed, file})
 	}
-	verifyTACACSReadinessFixture(t, dir, trial, manifest, withheldTrials, run, withManagerGuard)
+	checkTrial := verifyTACACSReadinessFixture(t, dir, trial, manifest, withheldTrials, run, withManagerGuard)
 	if acceptedConnections.Load() != 0 || handshakes.Load() != 0 || requests.Load() != 0 {
 		t.Fatal("offline cutover readiness reached the provider fixture")
 	}
@@ -107,6 +107,7 @@ func verifyTACACSLoginTrialFixture(t *testing.T, dir string, clientAdmission app
 	} {
 		raw := run(tc.exit, strings.NewReader(tc.input), args...)
 		expectTACACSFixtureReport(t, raw, "tacacs-provider-login-trial", tc.status, tc.reason)
+		checkTrial(tc.status == "accepted")
 		if requests.Load() != tc.requests || handshakes.Load() != tc.handshakes || acceptedConnections.Load() != tc.handshakes {
 			t.Fatalf("provider trial reported %q with %d exchanges, %d handshakes and %d connections", tc.reason,
 				requests.Load(), handshakes.Load(), acceptedConnections.Load())

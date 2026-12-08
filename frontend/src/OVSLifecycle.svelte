@@ -7,6 +7,7 @@
   import {
     lifecycleCheckLabels,
     lifecyclePreflightLabels,
+    lifecyclePackagePlanReason,
     lifecycleProofLabel,
     lifecycleReason,
     ovsLifecycleView,
@@ -123,6 +124,11 @@
             <dt>{t('Evidence reason', '证据原因')}</dt><dd><code>{review.reason}</code></dd>
           {/if}
         </dl>
+      {/if}
+      {#if review.reviewed_package_plan}
+        <h3>{t('Reviewed package resolver plan', '已审阅的软件包解析计划')}</h3>
+        <p><Status value={review.reviewed_package_plan.state} text={lifecycleProofLabel(review.reviewed_package_plan.state, locale)} /></p>
+        <p>{lifecyclePackagePlanReason(review.reviewed_package_plan.reason, locale)}</p>
       {/if}
       {#if review.checks?.length}
         <h3>{t('Preflight checks', '预检项目')}</h3>

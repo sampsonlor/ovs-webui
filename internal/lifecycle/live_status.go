@@ -52,6 +52,7 @@ type LivePreflightStatus struct {
 	ObservedAt           *time.Time             `json:"observed_at,omitempty"`
 	Checks               []Check                `json:"checks,omitempty"`
 	Rollback             *LivePreflightRollback `json:"rollback,omitempty"`
+	ReviewedPackagePlan  *ReviewedPackagePlan   `json:"reviewed_package_plan,omitempty"`
 	Comparison           *InspectionComparison  `json:"comparison,omitempty"`
 }
 
@@ -143,6 +144,7 @@ func reviewedPreflightStatus(review *ReviewedTransition, report PreflightReport)
 		TargetPackageRelease: review.plan.To.PackageRelease, ExpectedGeneration: review.intent.ExpectedGenerationID,
 		ObservedAt: sourceTime(report.observedAt), Checks: assessment.Checks,
 	}
+	status.ReviewedPackagePlan, _ = reviewedPackagePlan(report.observedAt, review.plan, report)
 	if assessment.ReviewSHA256 != "" {
 		status.Rollback = &LivePreflightRollback{
 			Declared: assessment.ProviderRollback, Effective: assessment.Rollback,

@@ -21,10 +21,11 @@ const (
 	PAPTrialRejected PAPTrialOutcome = "rejected"
 	PAPTrialError    PAPTrialOutcome = "provider-error"
 
-	PAPTrialInvalidInput ClientAdmissionError = "TACACS_PAP_TRIAL_INVALID_INPUT"
-	PAPTrialUnavailable  ClientAdmissionError = "TACACS_PAP_TRIAL_UNAVAILABLE"
-	PAPTrialTimedOut     ClientAdmissionError = "TACACS_PAP_TRIAL_TIMED_OUT"
-	PAPTrialBadReply     ClientAdmissionError = "TACACS_PAP_TRIAL_INVALID_REPLY"
+	PAPTrialInvalidInput     ClientAdmissionError = "TACACS_PAP_TRIAL_INVALID_INPUT"
+	PAPTrialUnavailable      ClientAdmissionError = "TACACS_PAP_TRIAL_UNAVAILABLE"
+	PAPTrialTimedOut         ClientAdmissionError = "TACACS_PAP_TRIAL_TIMED_OUT"
+	PAPTrialBadReply         ClientAdmissionError = "TACACS_PAP_TRIAL_INVALID_REPLY"
+	PAPTrialEvidenceUnproven ClientAdmissionError = "TACACS_CUTOVER_PAP_TRIAL_UNPROVEN"
 )
 
 // ValidPAPTrialPrincipal accepts the unchanged account identifier for a

@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -28,14 +30,24 @@ REPLY = {
 
 class RecoveryProbe(unittest.TestCase):
     def verify_stale(self, code, source=None, expected_source="RTNL_IPV4_ADDRESS"):
-        def read(_fixture, _module, _targets, diagnostics):
-            diagnostics[probe.TARGET] = {"code": code}
-            if source is not None:
-                diagnostics[probe.TARGET]["sequence_source"] = source
-            return REPLY
+        def read(fixture, _module, port_uuid, *, command):
+            self.assertEqual(command, qual.COMMAND)
+            if port_uuid == TARGETS[probe.SIBLING][0]["ovs_uuid"]:
+                return REPLY[probe.SIBLING]
+            self.assertEqual(port_uuid, TARGETS[probe.TARGET][0]["ovs_uuid"])
+            if code != "DIAGNOSTIC_MISSING":
+                suffix = "" if source is None else f" sequence_source={source}"
+                log = fixture.root / "ovs-vswitchd.log"
+                line = f"2026-12-03T00:00:01Z|00001|bridge|INFO|ovs-webui-rstp-port-diagnostic={code}{suffix}\n"
+                log.write_bytes(line.encode("ascii"))
+            return REPLY[probe.TARGET]
+
         report = {}
-        with patch.object(qual, "settled_bridge", return_value=KNOWN), patch.object(qual, "collect_port_samples", side_effect=read):
-            refused = probe.observe_stale_capture(None, None, SOURCE, TARGETS, INSTANCES, expected_source, report)
+        with (tempfile.TemporaryDirectory() as directory, patch.object(qual, "settled_bridge", return_value=KNOWN),
+              patch.object(qual, "port_reply", side_effect=read)):
+            fixture = SimpleNamespace(root=Path(directory))
+            (fixture.root / "ovs-vswitchd.log").touch()
+            refused = probe.observe_stale_capture(fixture, None, SOURCE, TARGETS, INSTANCES, expected_source, report)
         return refused, report
 
     def test_requires_exact_witness_of_netdev_sequence_advance(self):

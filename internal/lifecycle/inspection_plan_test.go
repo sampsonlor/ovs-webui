@@ -207,3 +207,47 @@ func TestCompareInspectionsRequiresExactSampleAndCompleteStagedInputs(t *testing
 		})
 	}
 }
+
+func TestReviewedPackagePlanFollowsCurrentDpkgAndArchivesAndSealsOnlyCompleteMaterials(t *testing.T) {
+	review, report := settledInspectionFixture(t)
+	now := reviewedAt
+	decl, _ := review.Binding()
+	proof := Proof{State: ProofVerified, ObservedAt: now}
+	report.transitionArchiveSetSHA256 = strings.Repeat("a", 64)
+	report.Observations.TransitionArchives = BoundObservation{Proof: proof, Value: decl.To.ManifestSHA256}
+	report.Observations.TargetArtifacts = report.Observations.TransitionArchives
+	report.Observations.ManagementBackup = ManagementBackupObservation{Proof: proof, PairID: otherGeneration, GenerationID: report.monitor.GenerationID}
+	report.DurablePair = DurablePairIdentity{PairID: otherGeneration, ManifestSHA256: strings.Repeat("b", 64)}
+	report.resolverPlan = ResolverPlanObservation{
+		Configured: true, PlanSHA256: strings.Repeat("c", 64), ReviewSHA256: decl.ReviewSHA256,
+		ArchiveSetSHA256: report.transitionArchiveSetSHA256, DpkgStatusSHA256: report.Observations.InstalledPackageState.Value,
+	}
+	status := reviewedPreflightStatus(review, report).ReviewedPackagePlan
+	before, err := PrepareInspectionPlan(now, review, report)
+	if err != nil || before.StageInputs == nil || before.StageInputs.ResolverPlanSHA256 != report.resolverPlan.PlanSHA256 ||
+		status == nil || status.State != ProofVerified {
+		t.Fatal("fresh reviewed package plan did not bind to the staged materials", err)
+	}
+	for _, tc := range []struct {
+		state  ProofState
+		change func(*PreflightReport)
+	}{
+		{ProofContradicted, func(r *PreflightReport) { r.Observations.InstalledPackageState.Value = strings.Repeat("d", 64) }},
+		{ProofContradicted, func(r *PreflightReport) { r.transitionArchiveSetSHA256 = strings.Repeat("e", 64) }},
+		{ProofContradicted, func(r *PreflightReport) { r.resolverPlan.ReviewSHA256 = strings.Repeat("f", 64) }},
+		{ProofUnknown, func(r *PreflightReport) { r.resolverPlan.PlanSHA256 = "" }},
+		{ProofUnknown, func(r *PreflightReport) { r.Observations.TransitionArchives.State = ProofUnknown }},
+	} {
+		mismatch := report
+		tc.change(&mismatch)
+		status, seal := reviewedPackagePlan(now, decl, mismatch)
+		if seal != "" || status == nil || status.State != tc.state {
+			t.Fatal("changed plan input retained a verified observation", status)
+		}
+	}
+	report.resolverPlan.PlanSHA256 = strings.Repeat("e", 64)
+	after, err := PrepareInspectionPlan(now, review, report)
+	if err != nil || CompareInspections(otherGeneration, before, after).Reason != "stage-materials-changed" {
+		t.Fatal("recorded recheck did not detect changed reviewed plan", err)
+	}
+}

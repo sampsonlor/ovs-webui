@@ -16,7 +16,7 @@ import (
 	"github.com/sampsonlor/ovs-webui/internal/repository/sqlite"
 )
 
-func verifyTACACSReadinessFixture(t *testing.T, dir string, trial approvedTACACSLiveTLS, trialFile approvedTACACSFile, withheldTrials []withheldTACACSTrial, run func(int, io.Reader, ...string) []byte, withManagerGuard func(func(*sqlite.Store))) {
+func verifyTACACSReadinessFixture(t *testing.T, dir string, trial approvedTACACSLiveTLS, trialFile approvedTACACSFile, withheldTrials []withheldTACACSTrial, run func(int, io.Reader, ...string) []byte, withManagerGuard func(func(*sqlite.Store))) func(bool) {
 	t.Helper()
 	const emergency = "synthetic-emergency-admin"
 	const mapped = "Synthetic.Provider.Reader"
@@ -86,6 +86,10 @@ func verifyTACACSReadinessFixture(t *testing.T, dir string, trial approvedTACACS
 		ValidThrough: deadline(now.Add(15 * time.Minute)),
 	}
 	preflightManifest("verified-window.json", window, 0, "window-verified", "TACACS_CUTOVER_WINDOW_VERIFIED")
+	strict := window
+	strict.Format = tacacsReadinessTrialFormat
+	strict.TrialSince = deadline(now.Add(-time.Minute))
+	preflightManifest("missing-trial-proof.json", strict, 1, "withheld", "TACACS_CUTOVER_PAP_TRIAL_UNPROVEN")
 	checked := window
 	checked.ValidThrough = deadline(now.Add(2 * time.Hour))
 	preflightManifest("insufficient-validity.json", checked, 1, "withheld", "TACACS_CUTOVER_VALIDITY_INSUFFICIENT")
@@ -94,6 +98,14 @@ func verifyTACACSReadinessFixture(t *testing.T, dir string, trial approvedTACACS
 	preflightManifest("v1-with-window.json", checked, 1, "withheld", "TACACS_CUTOVER_WINDOW_INVALID")
 	checked.ValidThrough = json.RawMessage("null")
 	preflightManifest("v1-with-null-window.json", checked, 1, "withheld", "TACACS_CUTOVER_WINDOW_INVALID")
+	checked = strict
+	checked.TrialSince = nil
+	preflightManifest("missing-trial-since.json", checked, 1, "withheld", "TACACS_CUTOVER_PAP_TRIAL_UNPROVEN")
+	checked.TrialSince = deadline(now.Add(10 * time.Minute))
+	preflightManifest("future-trial-since.json", checked, 1, "withheld", "TACACS_CUTOVER_PAP_TRIAL_UNPROVEN")
+	checked = strict
+	checked.Format = tacacsReadinessWindowFormat
+	preflightManifest("v2-with-trial-since.json", checked, 1, "withheld", "TACACS_CUTOVER_REVIEW_INVALID")
 
 	for _, invalid := range []struct {
 		name string
@@ -152,5 +164,26 @@ func verifyTACACSReadinessFixture(t *testing.T, dir string, trial approvedTACACS
 		}
 	})
 	preflight("no-recovery-readiness.json", binding, trialFile, 1, "withheld", "LAST_LOCAL_ADMINISTRATOR")
+	withManagerGuard(func(store *sqlite.Store) {
+		if err := store.Write(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, "UPDATE principals SET disabled=0 WHERE name=?", emergency)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Log("isolated Manager verified dormant mapping, exact trial transport, current client custody and Local emergency record without a provider connection")
+	return func(accepted bool) {
+		t.Helper()
+		if accepted {
+			preflightManifest("verified-pap-trial-window.json", strict, 0, "trial-window-verified", "TACACS_CUTOVER_PAP_TRIAL_VERIFIED")
+			other := strict
+			aroundAccepted := trial
+			aroundAccepted.TrialPrincipal += "-changed"
+			other.Trial = writeManifest("different-trial-manifest.json", aroundAccepted)
+			preflightManifest("wrong-pap-trial-proof.json", other, 1, "withheld", "TACACS_CUTOVER_PAP_TRIAL_UNPROVEN")
+			return
+		}
+		preflightManifest("withheld-pap-trial-window.json", strict, 1, "withheld", "TACACS_CUTOVER_PAP_TRIAL_UNPROVEN")
+	}
 }
