@@ -67,7 +67,25 @@ func (s *Store) PrepareTACACSClientCSR(ctx context.Context, identity string) ([]
 // AdmitTACACSClientCertificate seals first admission in the existing CSR slot.
 // SQLite serializes it with CSR creation and any retries.
 func (s *Store) AdmitTACACSClientCertificate(ctx context.Context, approved tacacstrustpreview.ClientTrust) error {
-	if !s.tacacsClientStore(approved.Identity) {
+	return s.updateTACACSClientCertificate(ctx, approved.Identity, func(value secret.Value) (secret.Value, bool, error) {
+		return tacacstrustpreview.AdmitClientCertificate(value, approved, time.Now())
+	})
+}
+
+// RefreshTACACSClientRevocation atomically advances the existing issuer CRLs
+// or retires the credential. It returns true after a revocation is committed.
+func (s *Store) RefreshTACACSClientRevocation(ctx context.Context, previous, replacement tacacstrustpreview.ClientTrust) (bool, error) {
+	var revoked bool
+	err := s.updateTACACSClientCertificate(ctx, replacement.Identity, func(value secret.Value) (secret.Value, bool, error) {
+		updated, changed, retired, err := tacacstrustpreview.RefreshClientRevocation(value, previous, replacement, time.Now())
+		revoked = retired
+		return updated, changed, err
+	})
+	return revoked && err == nil, err
+}
+
+func (s *Store) updateTACACSClientCertificate(ctx context.Context, identity string, update func(secret.Value) (secret.Value, bool, error)) error {
+	if !s.tacacsClientStore(identity) {
 		return secret.ErrUnavailable
 	}
 	return s.DB.Write(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -78,7 +96,7 @@ func (s *Store) AdmitTACACSClientCertificate(ctx context.Context, approved tacac
 		if err != nil {
 			return err
 		}
-		admitted, changed, err := tacacstrustpreview.AdmitClientCertificate(value, approved, time.Now())
+		admitted, changed, err := update(value)
 		if err != nil || !changed {
 			return err
 		}

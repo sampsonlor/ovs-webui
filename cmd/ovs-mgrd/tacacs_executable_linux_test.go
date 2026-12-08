@@ -122,7 +122,7 @@ func TestHostedOfflineTACACSExecutable(t *testing.T) {
 	if again := run(0, prepare...); !bytes.Equal(public, again) || !bytes.Equal(prepared, envelope()) {
 		t.Fatal("prepare retry changed the CSR or encrypted key")
 	}
-	manifest := issuedTACACSFixtureManifest(t, dir, identity, req)
+	manifest, renewedManifest, revokedManifest := issuedTACACSFixtureManifests(t, dir, identity, req)
 	admit := []string{"--admit-tacacs-client-certificate", manifest.Path, "--tacacs-client-certificate-sha256", manifest.SHA256}
 	withManagerGuard(func(_ *sqlite.Store) {
 		report(run(1, admit...), "withheld", "TACACS_CLIENT_ADMISSION_UNAVAILABLE")
@@ -143,6 +143,32 @@ func TestHostedOfflineTACACSExecutable(t *testing.T) {
 	if !bytes.Equal(admitted, envelope()) {
 		t.Fatal("provider trial changed the client secret")
 	}
+	refreshArgs := func(previous, next approvedTACACSFile) []string {
+		return []string{"--refresh-tacacs-client-crls", next.Path, "--tacacs-client-certificate-sha256", next.SHA256,
+			"--previous-tacacs-client-certificate", previous.Path, "--previous-tacacs-client-certificate-sha256", previous.SHA256}
+	}
+	refresh := refreshArgs(manifest, renewedManifest)
+	withManagerGuard(func(_ *sqlite.Store) {
+		report(run(1, refresh...), "withheld", "TACACS_CLIENT_ADMISSION_UNAVAILABLE")
+	})
+	if !bytes.Equal(admitted, envelope()) {
+		t.Fatal("blocked refresh changed the encrypted record")
+	}
+	report(run(0, refresh...), "refreshed", "TACACS_CLIENT_CRLS_REFRESHED")
+	refreshed := envelope()
+	report(run(0, refresh...), "refreshed", "TACACS_CLIENT_CRLS_REFRESHED")
+	report(run(1, admit...), "withheld", "TACACS_CLIENT_CERTIFICATE_ALREADY_ADMITTED")
+	if bytes.Equal(admitted, refreshed) || !bytes.Equal(refreshed, envelope()) {
+		t.Fatal("refresh did not commit once")
+	}
+	withdraw := refreshArgs(renewedManifest, revokedManifest)
+	report(run(0, withdraw...), "revoked", "TACACS_CLIENT_CERTIFICATE_REVOKED")
+	retired := envelope()
+	report(run(0, withdraw...), "revoked", "TACACS_CLIENT_CERTIFICATE_REVOKED")
+	report(run(1, admit...), "withheld", "TACACS_CLIENT_CERTIFICATE_REVOKED")
+	if bytes.Equal(refreshed, retired) || !bytes.Equal(retired, envelope()) || !bytes.Equal(public, run(0, prepare...)) {
+		t.Fatal("withdrawal did not commit once or changed the retained CSR")
+	}
 	withManagerGuard(func(db *sqlite.Store) {
 		if err := db.Read(ctx, func(ctx context.Context, q *sql.Conn) error {
 			var grants int
@@ -155,10 +181,10 @@ func TestHostedOfflineTACACSExecutable(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	t.Log("isolated Manager CLI verified lock refusal, first CSR, certificate admission and exact replay")
+	t.Log("isolated Manager CLI verified guarded CSR, admission, revocation advancement, withdrawal and exact replay")
 }
 
-func issuedTACACSFixtureManifest(t *testing.T, dir, identity string, req *x509.CertificateRequest) approvedTACACSFile {
+func issuedTACACSFixtureManifests(t *testing.T, dir, identity string, req *x509.CertificateRequest) (approvedTACACSFile, approvedTACACSFile, approvedTACACSFile) {
 	t.Helper()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -193,19 +219,27 @@ func issuedTACACSFixtureManifest(t *testing.T, dir, identity string, req *x509.C
 	if err != nil {
 		t.Fatal(err)
 	}
-	crlDER, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
-		Number: big.NewInt(1), ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour),
-	}, root, key)
-	if err != nil {
-		t.Fatal(err)
+	anchor, cert := write("issuer.der", rootDER), write("client.der", certDER)
+	writeManifest := func(name string, sequence int64, revoked bool) approvedTACACSFile {
+		list := &x509.RevocationList{
+			Number: big.NewInt(sequence), ThisUpdate: now.Add(-time.Minute), NextUpdate: now.Add(time.Hour),
+		}
+		if revoked {
+			list.RevokedCertificateEntries = []x509.RevocationListEntry{{SerialNumber: leaf.SerialNumber, RevocationTime: list.ThisUpdate, ReasonCode: 1}}
+		}
+		crlDER, err := x509.CreateRevocationList(rand.Reader, list, root, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifest, err := json.Marshal(approvedTACACSClientCertificate{
+			Format: tacacsClientCertificateFormat, ClientName: identity,
+			Anchor: anchor, Chain: []approvedTACACSFile{cert},
+			CRLs: []approvedTACACSFile{write(name+"-crl.der", crlDER)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return write(name+".json", manifest)
 	}
-	manifest, err := json.Marshal(approvedTACACSClientCertificate{
-		Format: tacacsClientCertificateFormat, ClientName: identity,
-		Anchor: write("issuer.der", rootDER), Chain: []approvedTACACSFile{write("client.der", certDER)},
-		CRLs: []approvedTACACSFile{write("issuer-crl.der", crlDER)},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return write("client-admission.json", manifest)
+	return writeManifest("client-admission", 1, false), writeManifest("client-renewed", 2, false), writeManifest("client-revoked", 3, true)
 }
