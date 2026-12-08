@@ -431,7 +431,7 @@ def binding_diagnostic(path, offset):
     return {"code": "DIAGNOSTIC_AMBIGUOUS" if entries else "DIAGNOSTIC_MISSING"}
 
 
-def collect_port_samples(fixture, module, targets, diagnostics, command):
+def collect_port_samples(fixture, module, targets, diagnostics, *, command=COMMAND):
     replies = {}
     log = fixture.root / "ovs-vswitchd.log"
     for name, target in targets.items():
@@ -457,7 +457,7 @@ def sample_ports(fixture, module, before, targets, costs, expected_denial, diagn
     while True:
         diagnostics = {} if diagnose else None
         command = PARAMETER_COMMAND if parameters is not None else COMMAND
-        replies = collect_port_samples(fixture, module, targets, diagnostics, command)
+        replies = collect_port_samples(fixture, module, targets, diagnostics, command=command)
         after = fence(settled_bridge(fixture))
         observed = check_sample_window(before, after, replies, targets, costs, expected_denial, diagnostics,
                                        parameters=parameters)
