@@ -2,7 +2,7 @@
 
 The OVS 3.3.9 experimental Port witness reads the locally installed RSTP path cost from one participating `system` Interface. It verifies the existing Bridge and IDL identity before and after the Port read. The Port evidence ties the OVSDB Port and Interface UUIDs to the native ofport, Linux ifindex, device change sequence and RSTP runtime incarnation. The response carries scalar values and UUIDs. Rejected responses carry a reason and omit the Port values.
 
-The patch adds a separate build-time switch, `--enable-ovs-webui-stp-port-witness`. The switch defaults to off and requires the existing Bridge witness switch. The original Bridge protocol remains available in the Bridge-enabled controls. This experiment adds no Manager admission or Port writes. It does not qualify other STP/RSTP attributes or OVS releases.
+The patch adds a separate build-time switch, `--enable-ovs-webui-stp-port-witness`. The switch defaults to off and requires the existing Bridge witness switch. The original Bridge protocol remains available in the Bridge-enabled controls. Port witness v1 retains its cost-only reply. Port witness v2 also reports explicit configured and locally installed RSTP priority and administrative edge. The daemon reads all three fields under the same RSTP mutex and withholds v2 evidence when the raw inputs are unqualified or the captured and current values disagree. The private fixture corroborates priority through the upstream RSTP view and independently reads the exact configured priority and admin-edge values in OVSDB. The witness verifies the installed administrative flag. Operational edge state, Manager admission, Port writes, other attributes and other OVS releases remain outside this qualification.
 
 ## Run the hosted qualification
 

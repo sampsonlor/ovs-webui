@@ -1,6 +1,6 @@
 # Isolated RSTP Port recovery probe
 
-This separate proof uses the reviewed OVS 3.3.9 Port diagnostic expansion with patch SHA-256 `e57e60ff6b8c8a7c242f2132881d83b8facb7b722b221461ce0128a0c9bf6a17`. Use the matching build and manifest from the isolated ASan/UBSan qualification build.
+This separate proof uses the reviewed OVS 3.3.9 Port diagnostic expansion with patch SHA-256 `6986c782472289596446cf4daa60f5d5c6df7fe69c3d5e5a234072b8f598d8ed`. Use the matching build and manifest from the isolated ASan/UBSan qualification build.
 
 Each private run adds one documentation-range IPv4 or IPv6 address to a veth with no prefix route. Fixture links suppress automatic IPv6 link-local address generation before being brought up. The IPv6 case adds its address with duplicate-address detection disabled to isolate the explicit address notification. The OVS 3.3.9 Linux provider handles the address multicast and advances the device sequence. The probe waits for the original Bridge fence and a strict Port refusal with the exact `CAPTURE_NETDEV_SEQ_CHANGED` diagnostic and `RTNL_IPV4_ADDRESS` or `RTNL_IPV6_ADDRESS` source. A changed Bridge fence, changed kernel identity, or different or unattributed refusal fails the case.
 

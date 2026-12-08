@@ -208,6 +208,31 @@ class PortWitnessContract(unittest.TestCase):
         value = parse(observed())
         self.assertEqual(qualification.port_observation(value, ANCHORS, TARGET, 1234), RUNTIME_UUID)
 
+    def test_v2_requires_typed_installed_parameters_without_changing_v1(self):
+        value = observed()
+        value["schema_version"] = qualification.PARAMETER_SCHEMA
+        value["port"].update(configured_priority=0, installed_priority=0,
+                             configured_admin_edge=False, installed_admin_edge=False)
+        decoded = qualification.load_port_reply(json.dumps(value), NONCE, schema=qualification.PARAMETER_SCHEMA)
+        self.assertEqual(qualification.port_observation(decoded, ANCHORS, TARGET, 1234), RUNTIME_UUID)
+        qualification.check_port_parameters(decoded["port"], (0, False))
+        with self.assertRaisesRegex(qualification.QualificationError, "parameters differed"):
+            qualification.check_port_parameters(decoded["port"], (0, True))
+        with self.assertRaisesRegex(qualification.QualificationError, "capability"):
+            parse(value)
+        for field, invalid in (("installed_priority", True), ("configured_priority", 17),
+                               ("installed_priority", 256), ("configured_admin_edge", 0),
+                               ("installed_admin_edge", "false")):
+            with self.subTest(field=field, invalid=invalid):
+                port = {**value["port"], field: invalid}
+                with self.assertRaisesRegex(qualification.QualificationError, "invalid RSTP Port"):
+                    qualification.load_port_reply(json.dumps({**value, "port": port}), NONCE,
+                                                  schema=qualification.PARAMETER_SCHEMA)
+        port = {k: v for k, v in value["port"].items() if k != "installed_priority"}
+        with self.assertRaisesRegex(qualification.QualificationError, "port observation shape"):
+            qualification.load_port_reply(json.dumps({**value, "port": port}), NONCE,
+                                          schema=qualification.PARAMETER_SCHEMA)
+
     def test_rejects_wrong_nonce_or_schema(self):
         for field in ("nonce", "schema_version"):
             with self.subTest(field=field):

@@ -8,7 +8,7 @@ The independent probe attests the private daemon's root peer identity and execut
 
 Before the private fixture asks for the attach, a separate observer binds a second zero-protocol descriptor and subscribes to both vport and datapath notifications in the attested daemon's network namespace. The fixture permits one mutator, observes one matching vport NEW, and checks the exact tuple and descriptor after each controlled address add and remove. The kernel attachment can survive a daemon exit. The fixture retires the proof issued during that daemon's lifetime and requires a separate adoption result after restart.
 
-Use the matched isolated ASan/UBSan build, source and build manifest. The private qualification workflow enables `--enable-ovs-webui-owned-vport-diagnostics` in its sanitizer build and records that option in the manifest. The nested C patch SHA-256 is `e57e60ff6b8c8a7c242f2132881d83b8facb7b722b221461ce0128a0c9bf6a17`.
+Use the matched isolated ASan/UBSan build, source and build manifest. The private qualification workflow enables `--enable-ovs-webui-owned-vport-diagnostics` in its sanitizer build and records that option in the manifest. The nested C patch SHA-256 is `6986c782472289596446cf4daa60f5d5c6df7fe69c3d5e5a234072b8f598d8ed`.
 
 ```sh
 sudo -- env ASAN_OPTIONS=detect_leaks=0:abort_on_error=1 UBSAN_OPTIONS=halt_on_error=1 \

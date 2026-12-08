@@ -16,6 +16,8 @@ import uuid
 FIXTURE_SHA256 = "bf090f9fc1ec0a0df1a18e9a76163d1683708fa639a204f979e643464f40a92a"
 COMMAND = "ovs-webui/stp-port-witness-v1"
 SCHEMA = "ovs-webui.stp-port-witness.v1"
+PARAMETER_COMMAND = "ovs-webui/stp-port-witness-v2"
+PARAMETER_SCHEMA = "ovs-webui.stp-port-witness.v2"
 BRIDGE = "br-witness"
 PORTS = {"owp-a": "owp-pa", "owp-b": "owp-pb"}
 COST_BEFORE, COST_AFTER, COST_SIBLING = 1234, 4321, 2345
@@ -51,6 +53,10 @@ REPORTABLE_CHECKS = {
     "native lab oracle unavailable",
     "native lab oracle had unexpected participants",
     "local installed RSTP costs differed",
+    "local installed RSTP priorities differed",
+    "disposable Port table did not contain exact RSTP parameters",
+    "installed RSTP Port parameters differed",
+    "unqualified RSTP parameters were not withheld",
     "eligible Port was withheld",
     SOURCE_FENCE_MISMATCH,
     "source identity, authority or inputs changed during Port samples",
@@ -74,12 +80,16 @@ PORT_FIELDS = {
     "ovs_uuid", "interface_uuid", "ofport", "ifindex", "runtime_instance_id",
     "protocol", "configured_path_cost", "installed_path_cost",
 }
+PORT_PARAMETER_FIELDS = {
+    "configured_priority", "installed_priority", "configured_admin_edge", "installed_admin_edge",
+}
 GONE = {"PORT_NOT_CONFIGURED", "PORT_BINDING_UNPROVEN"}
 NONPARTICIPATING = {"PORT_NOT_PARTICIPATING", "PORT_BINDING_UNPROVEN"}
 UNAPPLIED = {"PORT_COST_UNPROVEN", "PORT_COST_UNQUALIFIED", "SETTER_REPORTED_ERROR"}
 PUBLIC_WITHHELD_REASONS = TRANSIENT_PORT_REASONS | UNAPPLIED | GONE | {
     "BRIDGE_NOT_CONFIGURED", "EPOCH_EXHAUSTED", "IDL_NOT_CONNECTED", "IDL_LOCK_CONTENDED",
     "IDL_LOCK_UNOWNED", "BINDING_UNPROVEN", "PORT_PROTOCOL_UNSUPPORTED",
+    "PORT_PARAMETERS_UNQUALIFIED", "PORT_PARAMETERS_UNPROVEN",
 }
 MODES = {
     "baseline": ("v1-gap", True, False),
@@ -135,11 +145,11 @@ def valid_uuid(value):
         return False
 
 
-def load_port_reply(raw, nonce):
+def load_port_reply(raw, nonce, *, schema=SCHEMA):
     require(isinstance(raw, str) and len(raw.encode("utf-8")) <= MAX_REPLY, "reply exceeds byte ceiling")
     data = strict_json(raw)
     require(isinstance(data, dict), "reply must be an object")
-    require(data.get("schema_version") == SCHEMA and data.get("nonce") == nonce,
+    require(data.get("schema_version") == schema and data.get("nonce") == nonce,
             "wrong reply capability or nonce")
     base = {"schema_version", "nonce", "state"}
     if data.get("state") == "withheld":
@@ -151,7 +161,16 @@ def load_port_reply(raw, nonce):
     require(data.get("state") == "known", "invalid reply state")
     match_keys(data, base | {"fence", "port"}, "known reply")
     match_keys(data["fence"], ANCHORS, "source fence")
-    match_keys(data["port"], PORT_FIELDS, "port observation")
+    fields = PORT_FIELDS | PORT_PARAMETER_FIELDS if schema == PARAMETER_SCHEMA else PORT_FIELDS
+    match_keys(data["port"], fields, "port observation")
+    if schema == PARAMETER_SCHEMA:
+        port = data["port"]
+        for field in ("configured_priority", "installed_priority"):
+            value = port[field]
+            require(type(value) is int and 0 <= value <= 240 and value % 16 == 0,
+                    "invalid RSTP Port priority")
+        for field in ("configured_admin_edge", "installed_admin_edge"):
+            require(type(port[field]) is bool, "invalid RSTP Port admin edge")
     return data
 
 
@@ -173,6 +192,13 @@ def port_observation(data, expected_fence, expected_port, expected_cost):
     require(port["configured_path_cost"] == expected_cost, "wrong captured Port configuration")
     require(port["installed_path_cost"] == expected_cost, "installed cost differs from native lab oracle")
     return port["runtime_instance_id"]
+
+
+def check_port_parameters(port, expected):
+    priority, admin_edge = expected
+    require(port["configured_priority"] == port["installed_priority"] == priority and
+            port["configured_admin_edge"] is port["installed_admin_edge"] is admin_edge,
+            "installed RSTP Port parameters differed")
 
 
 def fence(witness):
@@ -289,29 +315,34 @@ def tuple_for(fixture, module, name):
             "ofport": ofport[0], "ifindex": native[0]["ifindex"]}, other_config.get("rstp-path-cost")
 
 
-def installed_costs(fixture, module, participants=PORTS):
+def installed_port_details(fixture, module, participants):
     # Oracle for short, unique synthetic names in this disposable lab only.
     # The upstream text truncates names and carries no native Port UUID.
     outer = module.control(fixture.root / "vsd.ctl", "rstp/show", [BRIDGE])
     require(outer.get("error") is None and isinstance(outer.get("result"), str), "native lab oracle unavailable")
-    costs = {}
+    details = {}
     for line in outer["result"].splitlines():
         columns = line.split()
         if not columns or columns[0] not in PORTS:
             continue
-        require(columns[0] not in costs and len(columns) == 5 and columns[3].isdigit(), "ambiguous lab oracle row")
-        costs[columns[0]] = int(columns[3])
-    require(set(costs) == set(participants), "native lab oracle had unexpected participants")
-    return costs
+        require(columns[0] not in details and len(columns) == 5 and columns[3].isdigit() and
+                re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,4}", columns[4]), "ambiguous lab oracle row")
+        details[columns[0]] = (int(columns[3]), int(columns[4].split(".")[0]))
+    require(set(details) == set(participants), "native lab oracle had unexpected participants")
+    return details
 
 
-def port_reply(fixture, module, port_uuid, bridge_uuid=None):
+def installed_costs(fixture, module, participants=PORTS):
+    return {name: values[0] for name, values in installed_port_details(fixture, module, participants).items()}
+
+
+def port_reply(fixture, module, port_uuid, bridge_uuid=None, *, command=COMMAND):
     fixture.attest()
     nonce = os.urandom(32).hex()
-    outer = module.control(fixture.root / "vsd.ctl", COMMAND, [bridge_uuid or fixture.bridge_uuid, port_uuid, nonce])
+    outer = module.control(fixture.root / "vsd.ctl", command, [bridge_uuid or fixture.bridge_uuid, port_uuid, nonce])
     fixture.attest()
     require(outer.get("error") is None, "the experimental Port witness command is not available")
-    return load_port_reply(outer.get("result"), nonce)
+    return load_port_reply(outer.get("result"), nonce, schema=PARAMETER_SCHEMA if command == PARAMETER_COMMAND else SCHEMA)
 
 
 def check_fence_scope(expected, actual):
@@ -331,7 +362,7 @@ def sampling_epoch(source, key):
     return number
 
 
-def check_sample_window(before, after, replies, targets, costs, expected_denial, diagnostics=None):
+def check_sample_window(before, after, replies, targets, costs, expected_denial, diagnostics=None, *, parameters=None):
     check_fence_scope(before, after)
     first = {key: sampling_epoch(before, key) for key in SAMPLING_EPOCHS}
     last = {key: sampling_epoch(after, key) for key in SAMPLING_EPOCHS}
@@ -358,6 +389,8 @@ def check_sample_window(before, after, replies, targets, costs, expected_denial,
             expected = before
         try:
             observed[name] = port_observation(reply, expected, targets[name][0], costs[name])
+            if parameters is not None:
+                check_port_parameters(reply["port"], parameters[name])
         except QualificationError as error:
             if diagnostics is not None and error.withheld_reason == "PORT_BINDING_UNPROVEN":
                 error.binding_diagnostic = {
@@ -398,7 +431,7 @@ def binding_diagnostic(path, offset):
     return {"code": "DIAGNOSTIC_AMBIGUOUS" if entries else "DIAGNOSTIC_MISSING"}
 
 
-def collect_port_samples(fixture, module, targets, diagnostics):
+def collect_port_samples(fixture, module, targets, diagnostics, command):
     replies = {}
     log = fixture.root / "ovs-vswitchd.log"
     for name, target in targets.items():
@@ -408,14 +441,14 @@ def collect_port_samples(fixture, module, targets, diagnostics):
                 offset = log.stat().st_size
             except OSError:
                 diagnostics[name] = {"code": "DIAGNOSTIC_UNAVAILABLE"}
-        reply = port_reply(fixture, module, target[0]["ovs_uuid"])
+        reply = port_reply(fixture, module, target[0]["ovs_uuid"], command=command)
         if offset is not None and (reply["state"] == "known" or reply.get("reason") == "PORT_BINDING_UNPROVEN"):
             diagnostics[name] = binding_diagnostic(log, offset)
         replies[name] = reply
     return replies
 
 
-def sample_ports(fixture, module, before, targets, costs, expected_denial, diagnose):
+def sample_ports(fixture, module, before, targets, costs, expected_denial, diagnose, *, parameters=None):
     # Interface notifications can advance the Bridge configuration epoch even
     # when OVSDB inputs are unchanged. Only read again after proving overlap
     # was lost within the same authority, binding and configuration input.
@@ -423,9 +456,11 @@ def sample_ports(fixture, module, before, targets, costs, expected_denial, diagn
     retries = 0
     while True:
         diagnostics = {} if diagnose else None
-        replies = collect_port_samples(fixture, module, targets, diagnostics)
+        command = PARAMETER_COMMAND if parameters is not None else COMMAND
+        replies = collect_port_samples(fixture, module, targets, diagnostics, command)
         after = fence(settled_bridge(fixture))
-        observed = check_sample_window(before, after, replies, targets, costs, expected_denial, diagnostics)
+        observed = check_sample_window(before, after, replies, targets, costs, expected_denial, diagnostics,
+                                       parameters=parameters)
         if observed is not None:
             return observed, retries, before, {name: replies[name] for name in observed}, diagnostics
         require(time.monotonic() < deadline, "no stable Bridge epoch covered the complete Port observation")
@@ -500,13 +535,72 @@ def prepare_rstp_ports(fixture):
                       "set", "Port", name, f"other_config:rstp-path-cost={cost}")
 
 
+def qualify_installed_parameters(args, fixture, module, cases):
+    expected = {"owp-a": (128, False), "owp-b": (96, True)}
+    costs = {"owp-a": COST_BEFORE, "owp-b": COST_SIBLING}
+
+    def set_parameters(name, values):
+        priority, admin_edge = values
+        fixture.vsctl("set", "Port", name, f"other_config:rstp-port-priority={priority}",
+                      f"other_config:rstp-port-admin-edge={str(admin_edge).lower()}")
+
+    def capture(name):
+        args.phase = name
+        args.checkpoint = "independent-port-parameters"
+        before = fence(settled_bridge(fixture))
+        targets = {port: tuple_for(fixture, module, port) for port in PORTS}
+        configs = {row["name"]: dict(row["other_config"][1]) for row in fixture.independent_inputs()["Port"]
+                   if row["name"] in PORTS}
+        require(all(configs[port].get("rstp-port-priority") == str(priority) and
+                    configs[port].get("rstp-port-admin-edge") == str(admin_edge).lower()
+                    for port, (priority, admin_edge) in expected.items()),
+                "disposable Port table did not contain exact RSTP parameters")
+        installed = installed_port_details(fixture, module, PORTS)
+        require(installed == {port: (costs[port], priority) for port, (priority, _) in expected.items()},
+                "local installed RSTP priorities differed")
+        args.checkpoint = "typed-port-parameters"
+        observed, _, _, _, _ = sample_ports(fixture, module, before, targets, costs, None,
+                                           diagnose=args.variant == "sanitized", parameters=expected)
+        cases.append({"name": name, "target_priority": expected["owp-a"][0],
+                      "target_admin_edge": expected["owp-a"][1], "sibling_priority": expected["owp-b"][0],
+                      "sibling_admin_edge": expected["owp-b"][1]})
+        return targets, observed
+
+    args.phase = "typed_parameters_baseline"
+    for name, values in expected.items():
+        set_parameters(name, values)
+    original, original_runtime = capture("typed_parameters_baseline")
+    expected["owp-a"] = (0, True)
+    set_parameters("owp-a", expected["owp-a"])
+    changed, changed_runtime = capture("typed_parameters_target_change")
+    require(changed == original and changed_runtime == original_runtime,
+            "unchanged Port acquired a different runtime identity")
+
+    expected["owp-a"] = (128, False)
+    set_parameters("owp-a", expected["owp-a"])
+    restored, restored_runtime = capture("typed_parameters_target_restored")
+    require(restored == original and restored_runtime == original_runtime,
+            "unchanged Port acquired a different runtime identity")
+
+    args.phase = "typed_parameters_unqualified"
+    fixture.vsctl("set", "Port", "owp-a", "other_config:rstp-port-priority=17")
+    before = fence(settled_bridge(fixture))
+    # The original cost command never promotes normalized or missing v2 fields.
+    sample_ports(fixture, module, before, original, costs, None, diagnose=args.variant == "sanitized")
+    before = fence(settled_bridge(fixture))
+    sample_ports(fixture, module, before, original, costs, {"PORT_PARAMETERS_UNQUALIFIED"},
+                 diagnose=args.variant == "sanitized", parameters=expected)
+    cases.append({"name": "typed_parameters_unqualified"})
+
+
 def run_fixture(args, module, cases):
     with module.Fixture(args.build, args.source, decoder=str(args.decoder)) as fixture:
         if args.mode == "default-denial":
             args.phase = "default-command-registration"
             fixture.attest()
             for command, params in (("ovs-webui/stp-witness-v1", [fixture.bridge_uuid, os.urandom(32).hex()]),
-                                    (COMMAND, [fixture.bridge_uuid, str(uuid.uuid4()), os.urandom(32).hex()])):
+                                    (COMMAND, [fixture.bridge_uuid, str(uuid.uuid4()), os.urandom(32).hex()]),
+                                    (PARAMETER_COMMAND, [fixture.bridge_uuid, str(uuid.uuid4()), os.urandom(32).hex()])):
                 expect_unregistered(fixture, module, command, params)
             cases.append({"name": "default_build_exposes_neither_optional_witness"})
             args.phase = "fixture-cleanup"
@@ -561,8 +655,9 @@ def run_fixture(args, module, cases):
         baseline = capture("explicit_installed_cost_baseline", COST_BEFORE, COST_BEFORE)
         args.phase = "independent-command-registration"
         if args.mode in {"legacy-only", "v1-gap"}:
-            expect_unregistered(fixture, module, COMMAND,
-                                [fixture.bridge_uuid, baseline["owp-a"][0]["ovs_uuid"], os.urandom(32).hex()])
+            for command in (COMMAND, PARAMETER_COMMAND):
+                expect_unregistered(fixture, module, command,
+                                    [fixture.bridge_uuid, baseline["owp-a"][0]["ovs_uuid"], os.urandom(32).hex()])
             cases.append({"name": "bridge_witness_available_and_port_witness_unregistered"})
         if args.mode == "legacy-only":
             args.phase = "fixture-cleanup"
@@ -615,6 +710,8 @@ def run_fixture(args, module, cases):
             denied = port_reply(fixture, module, original["ovs_uuid"])
             require(denied["state"] == "withheld" and denied["reason"] in GONE, "retired Port identity was accepted")
         cases[-1]["old_port_identity_replaced"] = True
+        if args.mode == "port-witness":
+            qualify_installed_parameters(args, fixture, module, cases)
         args.phase = "fixture-cleanup"
 
 

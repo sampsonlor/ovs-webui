@@ -52,7 +52,7 @@ diff --git a/configure.ac b/configure.ac
 diff --git a/lib/ovs-webui-witness.h b/lib/ovs-webui-witness.h
 --- a/lib/ovs-webui-witness.h
 +++ b/lib/ovs-webui-witness.h
-@@ -32,6 +32,33 @@
+@@ -32,6 +32,36 @@
  void rstp_webui_snapshot(const struct rstp *, struct webui_local *);
  int ofproto_webui_snapshot(struct ofproto *, struct webui_native *);
 
@@ -63,7 +63,9 @@ diff --git a/lib/ovs-webui-witness.h b/lib/ovs-webui-witness.h
 +    struct uuid engine_instance;
 +    uint64_t link_seq;
 +    uint32_t path_cost;
++    uint8_t priority;
 +    int ifindex;
++    bool admin_edge;
 +    bool participating;
 +#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS_DIAGNOSTICS
 +    const char *diagnostic;  /* A static identifier, never runtime data. */
@@ -78,7 +80,8 @@ diff --git a/lib/ovs-webui-witness.h b/lib/ovs-webui-witness.h
 +#define WEBUI_RSTP_DIAG_COPY(TO, FROM) ((void) 0)
 +#endif
 +bool rstp_webui_port_snapshot(const struct rstp *, const struct rstp_port *,
-+                              const void *expected_aux, uint32_t *, bool *);
++                              const void *expected_aux,
++                              struct webui_rstp_port *);
 +int ofproto_webui_rstp_port_snapshot(const struct ofproto *, uint16_t,
 +                                    const struct netdev *, struct webui_rstp_port *);
 +#endif
@@ -89,7 +92,7 @@ diff --git a/lib/ovs-webui-witness.h b/lib/ovs-webui-witness.h
 diff --git a/lib/rstp.c b/lib/rstp.c
 --- a/lib/rstp.c
 +++ b/lib/rstp.c
-@@ -1699,3 +1699,22 @@
+@@ -1699,3 +1699,25 @@
      ovs_mutex_unlock(&rstp_mutex);
  }
  #endif
@@ -97,16 +100,19 @@ diff --git a/lib/rstp.c b/lib/rstp.c
 +#ifdef ENABLE_OVS_WEBUI_STP_PORT_WITNESS
 +bool
 +rstp_webui_port_snapshot(const struct rstp *owner, const struct rstp_port *port,
-+                        const void *expected_aux, uint32_t *cost,
-+                        bool *participating) OVS_EXCLUDED(rstp_mutex)
++                        const void *expected_aux, struct webui_rstp_port *sample)
++    OVS_EXCLUDED(rstp_mutex)
 +{
 +    bool bound;
 +    ovs_mutex_lock(&rstp_mutex);
 +    bound = owner && port && expected_aux && port->rstp == owner
 +            && port->aux == expected_aux;
 +    if (bound) {
-+        *cost = port->port_path_cost;
-+        *participating = port->port_enabled && port->rstp_state != RSTP_DISABLED;
++        sample->path_cost = port->port_path_cost;
++        sample->priority = port->priority;
++        sample->admin_edge = port->admin_edge;
++        sample->participating = port->port_enabled &&
++                                port->rstp_state != RSTP_DISABLED;
 +    }
 +    ovs_mutex_unlock(&rstp_mutex);
 +    return bound;
@@ -216,7 +222,7 @@ diff --git a/ofproto/ofproto-dpif.c b/ofproto/ofproto-dpif.c
 +        return EAGAIN;
 +    }
 +    if (!rstp_webui_port_snapshot(ofproto->rstp, port->rstp_port, port,
-+                                  &sample->path_cost, &sample->participating)) {
++                                  sample)) {
 +        WEBUI_RSTP_DIAG_SET(sample, PROVIDER_ENGINE_OWNER);
 +        return EAGAIN;
 +    }
@@ -290,7 +296,7 @@ diff --git a/vswitchd/bridge.c b/vswitchd/bridge.c
  };
 
  struct mirror {
-@@ -298,6 +311,11 @@
+@@ -298,6 +311,12 @@
  static void webui_begin(struct bridge *);
  static void webui_finish(struct bridge *, const struct ovsrec_open_vswitch *);
  static void webui_show(struct unixctl_conn *, int, const char *[], void *);
@@ -298,11 +304,12 @@ diff --git a/vswitchd/bridge.c b/vswitchd/bridge.c
 +static void webui_capture_rstp_port(struct bridge *, struct port *, struct iface *,
 +                                    const struct ofproto_port_rstp_settings *);
 +static void webui_port_show(struct unixctl_conn *, int, const char *[], void *);
++static bool webui_port_parameters_probe;
 +#endif
  static struct uuid webui_daemon_instance;
  static int
  webui_check(struct bridge *br, int error)
-@@ -539,6 +557,11 @@
+@@ -539,6 +558,14 @@
      uuid_generate(&webui_daemon_instance);
      unixctl_command_register("ovs-webui/stp-witness-v1", "bridge-uuid nonce", 2, 2,
                               webui_show, NULL);
@@ -310,11 +317,14 @@ diff --git a/vswitchd/bridge.c b/vswitchd/bridge.c
 +    unixctl_command_register("ovs-webui/stp-port-witness-v1",
 +                             "bridge-uuid port-uuid nonce", 3, 3,
 +                             webui_port_show, NULL);
++    unixctl_command_register("ovs-webui/stp-port-witness-v2",
++                             "bridge-uuid port-uuid nonce", 3, 3,
++                             webui_port_show, &webui_port_parameters_probe);
 +#endif
  #endif
      /* Register unixctl commands. */
      unixctl_command_register("qos/show-types", "interface", 1, 1,
-@@ -2035,6 +2058,9 @@
+@@ -2035,6 +2062,9 @@
                      VLOG_ERR("port %s: could not enable RSTP", port->name);
                      continue;
                  }
@@ -324,7 +334,7 @@ diff --git a/vswitchd/bridge.c b/vswitchd/bridge.c
              }
          }
      }
-@@ -5355,4 +5381,7 @@
+@@ -5355,4 +5385,7 @@
 
  #ifdef ENABLE_OVS_WEBUI_WITNESS
  #include "vswitchd/ovs-webui-witness.inc"
@@ -712,7 +722,7 @@ diff --git a/vswitchd/ovs-webui-stp-port-witness.inc b/vswitchd/ovs-webui-stp-po
 new file mode 100644
 --- /dev/null
 +++ b/vswitchd/ovs-webui-stp-port-witness.inc
-@@ -0,0 +1,367 @@
+@@ -0,0 +1,407 @@
 +/* SPDX-License-Identifier: Apache-2.0 */
 +/* Optional, main-thread read-only RSTP Port evidence. No write authority. */
 +
@@ -745,6 +755,24 @@ new file mode 100644
 +        return false;
 +    }
 +    *cost = value;
++    return true;
++}
++
++static bool
++webui_explicit_port_parameters(const struct ovsrec_port *port,
++                               uint8_t *priority, bool *admin_edge)
++{
++    const char *raw = smap_get(&port->other_config, "rstp-port-priority");
++    const char *edge = smap_get(&port->other_config, "rstp-port-admin-edge");
++    unsigned long long value;
++    if (!raw || !raw[0] || (raw[0] == '0' && raw[1]) || strlen(raw) > 3 ||
++        strspn(raw, "0123456789") != strlen(raw) ||
++        !str_to_ullong(raw, 10, &value) || value > 240 || value % 16 ||
++        !edge || (strcmp(edge, "true") && strcmp(edge, "false"))) {
++        return false;
++    }
++    *priority = value;
++    *admin_edge = !strcmp(edge, "true");
 +    return true;
 +}
 +
@@ -1004,8 +1032,9 @@ new file mode 100644
 +
 +static void
 +webui_port_show(struct unixctl_conn *conn, int argc OVS_UNUSED,
-+                const char *argv[], void *aux OVS_UNUSED)
++                const char *argv[], void *aux)
 +{
++    const bool parameters = aux != NULL;
 +    struct uuid bridge_id, port_id;
 +    if (!webui_port_canonical_uuid(argv[1], &bridge_id) ||
 +        !webui_port_canonical_uuid(argv[2], &port_id) ||
@@ -1018,10 +1047,23 @@ new file mode 100644
 +    const struct iface *iface = NULL;
 +    struct webui_rstp_port native = {0};
 +    uint32_t cost = 0;
++    uint8_t priority = 0;
++    bool admin_edge = false;
 +    uint64_t authority = 0, after = 0;
 +    const char *reason = webui_port_parent(&bridge_id, &br, &authority);
 +    if (!reason) {
 +        reason = webui_port_sample(br, &port_id, &iface, &native, &cost);
++    }
++    if (!reason && parameters) {
++        const struct webui_rstp_port *captured = &iface->webui_rstp.native;
++        if (!webui_explicit_port_parameters(iface->port->cfg, &priority,
++                                            &admin_edge)) {
++            reason = "PORT_PARAMETERS_UNQUALIFIED";
++        } else if (captured->priority != priority || native.priority != priority ||
++                   captured->admin_edge != admin_edge ||
++                   native.admin_edge != admin_edge) {
++            reason = "PORT_PARAMETERS_UNPROVEN";
++        }
 +    }
 +    if (!reason) {
 +        reason = webui_port_parent(&bridge_id, &checked, &after);
@@ -1040,7 +1082,9 @@ new file mode 100644
 +    }
 +
 +    struct json *reply = json_object_create();
-+    json_object_put_string(reply, "schema_version", "ovs-webui.stp-port-witness.v1");
++    json_object_put_string(reply, "schema_version", parameters
++                           ? "ovs-webui.stp-port-witness.v2"
++                           : "ovs-webui.stp-port-witness.v1");
 +    json_object_put_string(reply, "nonce", argv[3]);
 +    if (reason) {
 +        json_object_put_string(reply, "state", "withheld");
@@ -1074,6 +1118,12 @@ new file mode 100644
 +        json_object_put_string(port, "protocol", "rstp");
 +        json_object_put(port, "configured_path_cost", json_integer_create(cost));
 +        json_object_put(port, "installed_path_cost", json_integer_create(native.path_cost));
++        if (parameters) {
++            json_object_put(port, "configured_priority", json_integer_create(priority));
++            json_object_put(port, "installed_priority", json_integer_create(native.priority));
++            json_object_put(port, "configured_admin_edge", json_boolean_create(admin_edge));
++            json_object_put(port, "installed_admin_edge", json_boolean_create(native.admin_edge));
++        }
 +    }
 +    char *text = json_to_string(reply, JSSF_SORT);
 +    unixctl_command_reply(conn, text);
