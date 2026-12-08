@@ -215,8 +215,11 @@ def substrate(root, arch, verify_open, profile):
     return document
 
 
-def materialize(arch, output, indices=None, objects=None, fetch=download, *, profile_name=HISTORICAL_PROFILE_NAME):
+def materialize(arch, output, indices=None, objects=None, fetch=download, *,
+                profile_name=HISTORICAL_PROFILE_NAME, offline=False):
     profile = metadata_profile(profile_name)
+    assets.require(not offline or (indices is not None and objects is not None),
+                   "reviewed signed metadata archive is required")
     parent = output.parent
     assets.require(parent.resolve(strict=True) == parent and not os.path.lexists(output), "use a new canonical metadata directory")
     with tempfile.TemporaryDirectory(prefix="alma-metadata-", dir=parent) as temp:
@@ -261,6 +264,7 @@ def materialize(arch, output, indices=None, objects=None, fetch=download, *, pro
                 if copied is not None and os.path.lexists(copied):
                     local.write_bytes(assets.read_asset(copied, item.size))
                 else:
+                    assets.require(not offline, "reviewed signed metadata archive is incomplete")
                     fetch(base + item.href, local, item.size)
         data = (json.dumps(substrate(tree, arch, True, profile), sort_keys=True, indent=2) + "\n").encode("ascii")
         receipt = digest(data)

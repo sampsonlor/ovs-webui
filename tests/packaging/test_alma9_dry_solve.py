@@ -70,6 +70,33 @@ class AlmaSolverMetadataTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "signed metadata digest differs"):
                 metadata.verify_materialized(output, "amd64", receipt)
 
+    def test_offline_materialization_requires_every_reviewed_object(self):
+        with (tempfile.TemporaryDirectory() as tmp, patch.object(metadata, "PINS", self.pins),
+              patch.object(metadata.assets, "gpg"), patch.object(metadata.assets, "verify_key"),
+              patch.object(metadata.assets, "verify_signature_status")):
+            root = Path(tmp).resolve()
+            indices, objects = root / "indices", root / "objects"
+            indices.mkdir()
+            objects.mkdir()
+            for name in ("alma9.key", "nfv.key"):
+                (indices / name).write_bytes(b"synthetic-key")
+            metadata.archive_index(indices, "BaseOS", "amd64", "").write_bytes(self.repomd)
+            metadata.archive_index(indices, "BaseOS", "amd64", ".asc").write_bytes(b"synthetic-signature")
+            for kind, _, body in self.objects:
+                (objects / f"{metadata.digest(body)}-{metadata.FILES[kind]}").write_bytes(body)
+
+            fetch = Mock(side_effect=AssertionError("offline materialization must not fetch"))
+            output = root / "accepted"
+            digest = metadata.materialize("amd64", output, indices, objects, fetch=fetch, offline=True)
+            metadata.verify_materialized(output, "amd64", digest)
+
+            next(objects.glob("*-filelists.xml.gz")).unlink()
+            refused = root / "refused"
+            with self.assertRaisesRegex(ValueError, "signed metadata archive is incomplete"):
+                metadata.materialize("amd64", refused, indices, objects, fetch=fetch, offline=True)
+            self.assertFalse(refused.exists())
+            fetch.assert_not_called()
+
     def test_refreshed_profile_requires_an_explicit_dry_solve_and_exact_receipt(self):
         tree = {f"repodata/{metadata.digest(body)}-{metadata.FILES[kind]}": body
                 for kind, _, body in self.objects}
