@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from '@playwright/test';
 import { mkdirSync, readFileSync } from 'node:fs';
-import type { Port, PortsPage } from '../../clients/typescript/public-v1.generated';
+import type { Port, PortsPage, Resource } from '../../clients/typescript/public-v1.generated';
 
 const fixturePath = process.env.OVS_FRONTEND_FIXTURE;
 if (!fixturePath) throw new Error('Requires actual isolated Go/OVS services.');
@@ -36,7 +36,19 @@ test('approved administration views preserve account permissions, locale and dep
   await expect(page.getByRole('rowheader', { name: 'browser-page-admin', exact: true })).toBeVisible();
   await page.getByRole('link', { name: 'Roles', exact: true }).click();
   await expect(page.getByRole('rowheader', { name: 'Administrator', exact: true })).toBeVisible();
+  const buildRead = page.waitForResponse((reply) => reply.url() === fixture.origin + '/api/v1/about');
   await page.getByRole('link', { name: 'About & Support', exact: true }).click();
+  const buildResponse = await buildRead;
+  expect(buildResponse.status()).toBe(200);
+  const about: Resource = await buildResponse.json();
+  expect(about).toMatchObject({
+    resource_kind: 'about',
+    state: 'ready',
+    source: { provider_id: 'ovs-webd', authority: 'matched-ipc-build', freshness: 'fresh', confidence: 'proven' },
+    runtime_build: { version: expect.stringMatching(/^[0-9]/u), source_revision: expect.stringMatching(/^[0-9a-f]{40}$/u) },
+  });
+  await expect(page.getByRole('heading', { name: 'Running Manager and Web build', exact: true })).toBeVisible();
+  await expect(page.getByText(about.runtime_build!.source_revision, { exact: true })).toBeVisible();
   await expect(page.getByText('Contract endpoint version', { exact: true })).toBeVisible();
   await expect(page.getByText('Unbound', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Administrator and API guide', exact: true }))
@@ -61,6 +73,8 @@ test('approved administration views preserve account permissions, locale and dep
   mkdirSync(evidence, { recursive: true });
   await page.screenshot({ path: evidence + '/approved-settings-zh-expert.png', fullPage: true });
   await page.getByRole('link', { name: '关于与支持', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Manager 与 Web 运行构建', exact: true })).toBeVisible();
+  await expect(page.getByText(about.runtime_build!.source_revision, { exact: true })).toBeVisible();
   await expect(page.getByText('未绑定', { exact: true })).toBeVisible();
   await expect(page.getByRole('link', { name: '管理员与 API 手册', exact: true }))
     .toHaveAttribute('href', guideRoot + 'PHASE1_OPERATOR_GUIDE_v0.1.md');

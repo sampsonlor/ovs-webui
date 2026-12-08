@@ -1018,7 +1018,7 @@
         {:else if path === settingsRoute}
           <SystemSettings value={preferences} update={updatePreferences} saved={preferencesSaved} />
         {:else if path === aboutRoute}
-          <About {locale} {expert} contract={$model.aboutContract} runtime={$model.aboutRuntime}
+          <About {locale} {expert} contract={$model.aboutContract} runtime={$model.aboutRuntime} build={$model.aboutBuild}
             showHealth={$model.sessionReady && has($model.session, 'state.read')}
             showDiagnostics={$model.sessionReady && (canObserveDiagnostics($model.session) || canSampleInterfaceCounters($model.session))} />
         {:else if path === managementNetworkRoute}

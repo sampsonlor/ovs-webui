@@ -271,6 +271,13 @@ states. [Frozen v1.0.0](../../contracts/releases/v1.0.0.openapi.json)
 [Current OpenAPI](../../contracts/v1.openapi.json)
 [Compatibility and limits](PUBLIC_API_v1.0.md)
 
+To identify the running daemons, sign in with `state.read` and open About
+or request `GET /api/v1/about`. Compare the returned
+`runtime_build.source_revision` with the reviewed installation record.
+The page labels the running daemon revision and the frontend bundle
+revision. If the pair's running identity is unknown or the request fails,
+record the observed state and recheck it over the trusted connection.
+
 The examples use synthetic IDs, credentials and inputs. Replace them with
 new UUIDv7 request IDs and the live response values before running a workflow.
 Send the same request ID in the `Idempotency-Key` header and body for each

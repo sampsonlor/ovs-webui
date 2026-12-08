@@ -894,6 +894,26 @@ def install_clean(kind, package, *, progress=exercise_stage):
     progress("prior-services-disabled")
 
 
+def verify_installed_about(package, cookie, public_runtime):
+    expected_build = {"version": package["version"], "source_revision": package["commit"]}
+    status, about, _ = api("/api/v1/about", cookie=cookie)
+    require(status == 200 and isinstance(about, dict) and about.get("resource_kind") == "about" and
+            about.get("state") == "ready" and about.get("runtime_build") == expected_build,
+            "installed About build differs from the reviewed candidate package")
+    source = about.get("source", {})
+    expected_source = {"provider_id": "ovs-webd", "authority": "matched-ipc-build", "freshness": "fresh", "confidence": "proven"}
+    require(isinstance(source, dict) and all(source.get(key) == value for key, value in expected_source.items()) and
+            isinstance(source.get("observed_at"), str) and
+            re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z", source["observed_at"]),
+            "installed About response lacks current peer-attested build evidence")
+
+    anonymous_status, anonymous, _ = api("/api/v1/about")
+    require(anonymous_status == 401 and isinstance(anonymous, dict) and "runtime_build" not in anonymous and
+            isinstance(public_runtime, dict) and "runtime_build" not in public_runtime, "installed build evidence was returned without authorization")
+    return {**expected_build, "authority": "matched-ipc-build", "authenticated_status": status,
+            "anonymous_status": anonymous_status, "public_runtime_omits_build": True}
+
+
 def candidate_fresh_install(args, host):
     from guide_rehearsal import FRESH_INITIALIZATION_PHASE, OPERATOR_GUIDE, exercise_fresh_token, verify_fresh_inventory
 
@@ -931,6 +951,8 @@ def candidate_fresh_install(args, host):
         require(status == 200 and current.get("principal_id") == session["principal_id"] and
                 "inventory.read" in current.get("effective_capabilities", []), "fresh Local administrator identity differs")
         progress("session-verified")
+        about = verify_installed_about(package, cookie, runtime)
+        progress("about-verified")
 
         inventory = {}
 
@@ -963,7 +985,8 @@ def candidate_fresh_install(args, host):
         "candidate_initialization": initialization, "candidate_scoped_token": scoped_token,
         "package_absent_before_install": True,
         "tls_verified": True, "healthz": 200, "readyz": 200, "runtime": 200, "local_login": 201, "current_session": 200,
-        "current_inventory": topology, "ovs_version": output("ovs-vswitchd", "--version").splitlines()[0],
+        "candidate_about": about, "current_inventory": topology,
+        "ovs_version": output("ovs-vswitchd", "--version").splitlines()[0],
         "ovs_config_sha256": configuration, "forwarding_samples": witness["samples"],
     }))
 

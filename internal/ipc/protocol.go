@@ -57,6 +57,9 @@ type Health struct {
 	ConfigurationReady  bool              `json:"configuration_ready"`
 	Storage             *StorageHealth    `json:"storage,omitempty"`
 	Components          []HealthComponent `json:"components,omitempty"`
+
+	// Set by the client only after peer negotiation and an authorized inspection.
+	VerifiedSoftware string `json:"-"`
 }
 
 type HealthComponent struct {

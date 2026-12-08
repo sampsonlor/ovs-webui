@@ -590,6 +590,7 @@ type Resource struct {
 	Lldp                LldpAdvertisement             `json:"lldp,omitempty"`
 	Fdb                 FdbObservation                `json:"fdb,omitempty"`
 	Endpoint            EndpointObservation           `json:"endpoint,omitempty"`
+	RuntimeBuild        RuntimeBuild                  `json:"runtime_build,omitempty"`
 	Components          []HealthComponent             `json:"components,omitempty"`
 	CapabilityEvidence  ManagementCapability          `json:"capability_evidence,omitempty"`
 	AuthenticationReady bool                          `json:"authentication_ready,omitempty"`
@@ -2449,6 +2450,10 @@ type HealthComponent struct {
 	Source   Source `json:"source"`
 	Active   int64  `json:"active,omitempty"`
 	Capacity int64  `json:"capacity,omitempty"`
+}
+type RuntimeBuild struct {
+	Version        string `json:"version"`
+	SourceRevision string `json:"source_revision"`
 }
 type ManagementCapability struct {
 	Key                  string   `json:"key"`

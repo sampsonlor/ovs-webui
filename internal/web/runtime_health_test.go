@@ -25,6 +25,7 @@ type runtimeManagerFixture struct {
 	authErr        error
 	inspectErr     error
 	inspectionCall int
+	afterInspect   func()
 }
 
 func (m *runtimeManagerFixture) Probe(context.Context) (ipc.Health, error) {
@@ -50,6 +51,9 @@ func (m *runtimeManagerFixture) CheckAuth(_ context.Context, _ string, check aut
 
 func (m *runtimeManagerFixture) Inspect(context.Context, string) (ipc.Health, error) {
 	m.inspectionCall++
+	if m.afterInspect != nil {
+		m.afterInspect()
+	}
 	return m.report, m.inspectErr
 }
 
@@ -115,6 +119,65 @@ func TestRuntimeHealthComposesIndependentSources(t *testing.T) {
 	priorCalls := manager.inspectionCall
 	if response := read("/health"); response.Code != 503 || manager.inspectionCall != priorCalls {
 		t.Fatalf("manager disconnection bypassed authentication: %s", response.Body.String())
+	}
+}
+
+func TestRuntimeBuildRequiresCurrentStateReadAndLivePeerEvidence(t *testing.T) {
+	if runtimeBuildID == runtimeHealthID || isRuntimeCapability(runtimeBuildID) {
+		t.Fatal("About build ID collides with an existing management runtime resource")
+	}
+	manager, read := fixtureRuntimeHTTP(t, repository.Status{State: "ready", Readable: true, Writable: true})
+	manager.claims.Capabilities = []string{"state.read"}
+	revision := strings.Repeat("a", 40)
+	version := "1.8.2+fixture"
+	manager.report.VerifiedSoftware = version + "+" + revision
+
+	response := read("/about")
+	var value runtimeBuildResource
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &value) != nil ||
+		value.ID != runtimeBuildID || value.Kind != "about" || value.State != "ready" ||
+		value.Build == nil || value.Build.Version != version || value.Build.SourceRevision != revision ||
+		value.Source.ObservedAt == nil || value.Source.Authority != "matched-ipc-build" ||
+		value.Source.Freshness != "fresh" || value.Source.Confidence != "proven" || len(value.AllowedActions) != 0 {
+		t.Fatalf("valid build identity missing: %d %s", response.Code, response.Body)
+	}
+	for _, path := range []string{"/runtime", "/health"} {
+		response := read(path)
+		if response.Code != 200 || strings.Contains(response.Body.String(), "runtime_build") ||
+			strings.Contains(response.Body.String(), revision) {
+			t.Fatalf("%s disclosed About build evidence: %d %s", path, response.Code, response.Body)
+		}
+	}
+	for _, software := range []string{"", version + "+unknown", version + "+" + revision + ".dirty", "private path+" + revision} {
+		manager.report.VerifiedSoftware = software
+		response := read("/about")
+		value = runtimeBuildResource{}
+		if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &value) != nil ||
+			value.State != "unknown" || value.Build != nil || value.Source.Confidence != "unknown" ||
+			strings.Contains(response.Body.String(), "runtime_build") {
+			t.Fatalf("unverified build metadata escaped: %d %s", response.Code, response.Body)
+		}
+	}
+
+	manager.report.VerifiedSoftware = version + "+" + revision
+	manager.report.Scope = "runtime-bootstrap"
+	response = read("/about")
+	if response.Code != 503 || strings.Contains(response.Body.String(), revision) {
+		t.Fatalf("bootstrap scope supplied build metadata: %d %s", response.Code, response.Body)
+	}
+	manager.report.Scope = "runtime-inspection"
+	manager.afterInspect = func() { manager.claims.Revision = "updated-during-inspection" }
+	response = read("/about")
+	if response.Code != 403 || !strings.Contains(response.Body.String(), "AUTHORIZATION_CHANGED") ||
+		strings.Contains(response.Body.String(), revision) {
+		t.Fatalf("grant revision changed without withholding build identity: %d %s", response.Code, response.Body)
+	}
+	manager.afterInspect = nil
+	manager.claims.Capabilities = []string{"inventory.read"}
+	before := manager.inspectionCall
+	response = read("/about")
+	if response.Code != 403 || manager.inspectionCall != before || strings.Contains(response.Body.String(), revision) {
+		t.Fatalf("missing state.read reached inspection: %d %s", response.Code, response.Body)
 	}
 }
 
