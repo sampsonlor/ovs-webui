@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Response } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import type {
@@ -335,4 +335,73 @@ test('Statistics permission denial and unavailable provider views withhold count
   await expect(
     page.getByRole('region', { name: 'Traffic counters', exact: true }),
   ).toBeVisible();
+});
+
+test('a missed native Statistics notification triggers an exact REST resync before fallback polling', async ({ page }) => {
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 1000);
+  const forwarded: StreamEnvelope[] = [];
+  const missed: StreamEnvelope[] = [];
+  let deliverGap = () => {};
+  await page.routeWebSocket((url) => url.pathname === '/api/v1/stream', (browser) => {
+    const server = browser.connectToServer();
+    const waiting: { frame: StreamEnvelope; message: string }[] = [];
+    let readyForGap = false;
+    const relayGap = () => {
+      if (!readyForGap || waiting.length !== 2 || forwarded.length !== 1) return;
+      missed.push(waiting[0].frame);
+      forwarded.push(waiting[1].frame);
+      browser.send(waiting[1].message);
+    };
+    deliverGap = () => {
+      readyForGap = true;
+      relayGap();
+    };
+    server.onMessage((message) => {
+      if (typeof message !== 'string') throw new Error('Statistics stream emitted an unexpected binary frame.');
+      const frame: StreamEnvelope = JSON.parse(message);
+      if (!forwarded.length) {
+        forwarded.push(frame);
+        browser.send(message);
+      } else if (waiting.length < 2) {
+        waiting.push({ frame, message });
+        relayGap();
+      }
+    });
+  });
+  await login(page, 'browser-statistics-observer');
+  const row = await selected(page);
+  const detail = fixture.origin + '/api/v1/statistics/' + row.id;
+  await page.goto(href + '/' + row.id);
+  await expect(page.getByRole('region', { name: 'Traffic counters', exact: true })).toBeVisible();
+  await expect.poll(() => forwarded[0]?.type).toBe('resync.required');
+  expect(forwarded[0].sequence).toBe('1');
+  const isDetail = (reply: Response) =>
+    reply.url() === detail && reply.request().method() === 'GET' && reply.status() === 200;
+  const initialResync = page.waitForResponse(isDetail);
+  await page.clock.runFor(250);
+  await initialResync;
+
+  expect(forwarded).toHaveLength(1);
+  deliverGap();
+  await expect.poll(() => [missed.length, forwarded.length], { timeout: 20000 }).toEqual([1, 2]);
+  const [initial, afterGap] = forwarded;
+  expect(missed[0].stream_id).toBe(initial.stream_id);
+  expect(afterGap.stream_id).toBe(initial.stream_id);
+  expect(BigInt(missed[0].sequence)).toBe(BigInt(initial.sequence) + BigInt(1));
+  expect(BigInt(afterGap.sequence)).toBe(BigInt(missed[0].sequence) + BigInt(1));
+
+  const nextRead = page.waitForResponse(isDetail);
+  // Native frames arrive in real time. Advance only the hint-refresh timer,
+  // leaving the two-second polling interval unable to explain this GET.
+  await page.clock.runFor(250);
+  const fresh: ObservedStatistic = await (await nextRead).json();
+  expect(fresh).toMatchObject({
+    id: row.id,
+    interface_ref: row.interface_ref,
+    native_uuid: row.native_uuid,
+  });
+  await expect(page).toHaveURL(href + '/' + row.id);
+  await expect(page.getByRole('region', { name: 'Traffic counters', exact: true })).toBeVisible();
 });

@@ -915,7 +915,7 @@ def verify_installed_about(package, cookie, public_runtime):
 
 
 def candidate_fresh_install(args, host):
-    from guide_rehearsal import FRESH_INITIALIZATION_PHASE, OPERATOR_GUIDE, exercise_fresh_token, verify_fresh_inventory
+    from guide_rehearsal import FRESH_INITIALIZATION_PHASE, OPERATOR_GUIDE, exercise_fresh_support, exercise_fresh_token, verify_fresh_inventory
 
     require_clean_application(ROOT / args.nonce)
     package_query = ("dpkg-query", "--show", "--showformat=${db:Status-Abbrev} ${Version}", NAME)
@@ -973,19 +973,26 @@ def candidate_fresh_install(args, host):
         topology = verify_fresh_inventory(inventory, pages, native, native_root)
         progress("inventory-verified")
         port = next(row for row in pages["Port"]["items"] if row["name"] == "ci-pkg-in")
-        scoped_token = exercise_fresh_token(reviewed_guide(OPERATOR_GUIDE, args.operator_guide_sha256), package, api,
+        guide = reviewed_guide(OPERATOR_GUIDE, args.operator_guide_sha256)
+        scoped_token = exercise_fresh_token(guide, package, api,
                                             credentials=(cookie, password, current), observed_port=port,
                                             request_id=fresh_request_id)
         progress("scoped-token-verified")
+        status, active, _ = api("/api/v1/session", cookie=cookie)
+        require(status == 200 and active.get("principal_id") == current["principal_id"],
+                "fresh guide lost the original Local administrator context")
+        support = exercise_fresh_support(guide, package, api, cookie=cookie, session=active,
+                                         arch=host["arch"], request_id=fresh_request_id)
+        progress("support-bundle-verified")
         require(ovs_config() == configuration and ovs_identity() == processes and fixture_ovs_root() == native_root,
-                "fresh candidate installation or token workflow changed the isolated OVS instance")
+                "fresh candidate guide rehearsal changed the isolated OVS instance")
 
     print(json.dumps({
         "host": host, "boot_id": BOOT_ID.read_text().strip(), "format": "deb", "candidate": package,
         "candidate_initialization": initialization, "candidate_scoped_token": scoped_token,
         "package_absent_before_install": True,
         "tls_verified": True, "healthz": 200, "readyz": 200, "runtime": 200, "local_login": 201, "current_session": 200,
-        "candidate_about": about, "current_inventory": topology,
+        "candidate_about": about, "candidate_support_bundle": support, "current_inventory": topology,
         "ovs_version": output("ovs-vswitchd", "--version").splitlines()[0],
         "ovs_config_sha256": configuration, "forwarding_samples": witness["samples"],
     }))
