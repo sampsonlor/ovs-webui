@@ -30,6 +30,7 @@ const (
 	tacacsReadinessPinFlag      = "tacacs-cutover-readiness-sha256"
 	tacacsReadinessFormat       = "ovs-webui.tacacs-cutover-readiness.v1"
 	tacacsReadinessWindowFormat = "ovs-webui.tacacs-cutover-readiness.v2"
+	tacacsReadinessTrialFormat  = "ovs-webui.tacacs-cutover-readiness.v3"
 )
 
 type approvedTACACSReadiness struct {
@@ -37,12 +38,15 @@ type approvedTACACSReadiness struct {
 	Binding      approvedTACACSFile `json:"principal_binding"`
 	Trial        approvedTACACSFile `json:"login_trial"`
 	ValidThrough json.RawMessage    `json:"valid_through,omitempty"`
+	TrialSince   json.RawMessage    `json:"trial_observed_since,omitempty"`
 }
 
 type tacacsReadinessReview struct {
 	binding   auth.TACACSPrincipalReview
 	transport tacacsLiveReview
 	through   time.Time
+	trialPin  string
+	since     time.Time
 }
 
 func requestedTACACSReadiness(flags *flag.FlagSet) bool {
@@ -95,6 +99,8 @@ func runTACACSReadiness(flags *flag.FlagSet, manifest, pin, database, authKey, k
 		var problem *apitypes.Problem
 		var trustError tacacstrustpreview.ClientAdmissionError
 		switch {
+		case err == nil && !review.since.IsZero():
+			report.Status, report.Reason = "trial-window-verified", "TACACS_CUTOVER_PAP_TRIAL_VERIFIED"
 		case err == nil && !review.through.IsZero():
 			report.Status, report.Reason = "window-verified", "TACACS_CUTOVER_WINDOW_VERIFIED"
 		case err == nil:
@@ -125,24 +131,29 @@ func loadTACACSReadiness(ctx context.Context, raw []byte, read func(context.Cont
 	if ipc.DecodeStrict(raw, &manifest) != nil {
 		return empty, apitypes.Fail(422, "TACACS_CUTOVER_REVIEW_INVALID")
 	}
-	var through time.Time
+	var through, since time.Time
+	now := time.Now()
+	if manifest.Format != tacacsReadinessTrialFormat && len(manifest.TrialSince) != 0 {
+		return empty, apitypes.Fail(422, "TACACS_CUTOVER_REVIEW_INVALID")
+	}
 	switch manifest.Format {
 	case tacacsReadinessFormat:
 		if len(manifest.ValidThrough) != 0 {
 			return empty, tacacstrustpreview.CutoverWindowInvalid
 		}
-	case tacacsReadinessWindowFormat:
-		var deadline string
-		if json.Unmarshal(manifest.ValidThrough, &deadline) != nil {
-			return empty, tacacstrustpreview.CutoverWindowInvalid
-		}
-		var err error
-		through, err = time.Parse(time.RFC3339, deadline)
-		if err != nil || through.UTC().Format(time.RFC3339) != deadline || !through.After(time.Now()) {
+	case tacacsReadinessWindowFormat, tacacsReadinessTrialFormat:
+		through = parseTACACSReviewTime(manifest.ValidThrough)
+		if !through.After(now) {
 			return empty, tacacstrustpreview.CutoverWindowInvalid
 		}
 	default:
 		return empty, apitypes.Fail(422, "TACACS_CUTOVER_REVIEW_INVALID")
+	}
+	if manifest.Format == tacacsReadinessTrialFormat {
+		since = parseTACACSReviewTime(manifest.TrialSince)
+		if since.IsZero() || since.After(now) {
+			return empty, tacacstrustpreview.PAPTrialEvidenceUnproven
+		}
 	}
 	bindingRaw, ok := read(ctx, manifest.Binding.Path, manifest.Binding.SHA256, 16<<10)
 	if !ok {
@@ -167,7 +178,19 @@ func loadTACACSReadiness(ctx context.Context, raw []byte, read func(context.Cont
 	if strings.EqualFold(trial.principal, binding.Subject) {
 		return empty, apitypes.Fail(409, "TACACS_CUTOVER_TRIAL_IDENTITY_OVERLAP")
 	}
-	return tacacsReadinessReview{binding: binding, transport: transport, through: through}, nil
+	return tacacsReadinessReview{binding: binding, transport: transport, through: through,
+		trialPin: manifest.Trial.SHA256, since: since}, nil
+}
+
+func parseTACACSReviewTime(raw json.RawMessage) time.Time {
+	var value string
+	if json.Unmarshal(raw, &value) == nil {
+		parsed, err := time.Parse(time.RFC3339, value)
+		if err == nil && parsed.UTC().Format(time.RFC3339) == value {
+			return parsed
+		}
+	}
+	return time.Time{}
 }
 
 func verifyTACACSReadiness(ctx context.Context, database, authKey, keyDirectory string, review tacacsReadinessReview) error {
@@ -186,6 +209,11 @@ func verifyTACACSReadiness(ctx context.Context, database, authKey, keyDirectory 
 		}
 		if err := store.ReviewTACACSClientTrust(ctx, review.transport.server, review.transport.client, review.through); err != nil {
 			return err
+		}
+		if !review.since.IsZero() {
+			if err := store.VerifyTACACSTrialAcceptance(ctx, review.transport.client.Identity, review.trialPin, review.since); err != nil {
+				return err
+			}
 		}
 		if !review.through.IsZero() && !review.through.After(time.Now()) {
 			return tacacstrustpreview.CutoverWindowInvalid

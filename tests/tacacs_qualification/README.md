@@ -286,6 +286,12 @@ It reports accepted, rejected, provider error or withheld observation. A
 trial creates no Manager grant and leaves the active chain unchanged. Record
 the result and keep the separately verified Local sign-in available.
 
+Manager records the start of an approved trial before the connection and
+seals its accepted result in the privileged store. A later failed or
+interrupted provider exchange leaves the new attempt without acceptance.
+The record holds the approved trial manifest digest, Manager auth epoch
+and timestamps. The password remains in the private input and exchange.
+
 ## Offline cutover readiness review
 
 After staging a binding, a root operator can verify that it uses the same
@@ -329,6 +335,15 @@ X.509 endpoints accepted by the existing verifier. Exit 0 with
 instant. A deadline that is invalid or has passed reports
 `TACACS_CUTOVER_WINDOW_INVALID`. Material that is current but expires
 within the requested window reports `TACACS_CUTOVER_VALIDITY_INSUFFICIENT`.
+
+Use `ovs-webui.tacacs-cutover-readiness.v3` to also require Manager's
+recorded PAP acceptance. Keep the same fields as v2 and add
+`trial_observed_since`, the approved earliest trial start in the same UTC
+format. Run the approved trial after that time, then run the readiness
+review. `trial-window-verified` confirms that the latest completed
+acceptance was for the exact pinned trial in the current Manager auth
+epoch. A missing, interrupted, superseded or out-of-window result
+reports `TACACS_CUTOVER_PAP_TRIAL_UNPROVEN`.
 
 This is an offline observation of the supplied approvals. Provider reachability,
 new revocations and changes after review require their own evidence, as do Local
