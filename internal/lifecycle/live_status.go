@@ -52,6 +52,7 @@ type LivePreflightStatus struct {
 	ObservedAt           *time.Time             `json:"observed_at,omitempty"`
 	Checks               []Check                `json:"checks,omitempty"`
 	Rollback             *LivePreflightRollback `json:"rollback,omitempty"`
+	Comparison           *InspectionComparison  `json:"comparison,omitempty"`
 }
 
 type LiveStatus struct {

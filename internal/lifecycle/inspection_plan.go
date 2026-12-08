@@ -11,9 +11,26 @@ import (
 	"github.com/sampsonlor/ovs-webui/internal/apitypes"
 )
 
-const InspectionOperation = "preflightOVSLifecycle"
+const (
+	InspectionOperation = "preflightOVSLifecycle"
+	RecheckOperation    = "recheckOVSLifecyclePreflight"
+)
+
+func InspectionJobOperation(op string) bool {
+	return op == InspectionOperation || op == RecheckOperation
+}
 
 var errInspectionScopeUnproven = errors.New("reviewed inspection scope unproven")
+
+// InspectionOrigin links a recheck to the exact plan loaded from its original Job.
+type InspectionOrigin struct {
+	JobID      string `json:"job_id"`
+	PlanSHA256 string `json:"plan_sha256"`
+}
+
+func (o InspectionOrigin) Valid() bool {
+	return generationID.MatchString(o.JobID) && digest(o.PlanSHA256)
+}
 
 // InspectionPlan binds the scope of one recorded read-only assessment. It is
 // private Manager evidence, not a lifecycle command or an execution token.
@@ -25,6 +42,7 @@ type InspectionPlan struct {
 	DatabaseProcess, SwitchProcess, PackageStatus string
 	MonitorLossEpoch                              uint64
 	StageInputs                                   *InspectionStageInputs `json:"stage_inputs,omitempty"`
+	RecheckOf                                     *InspectionOrigin      `json:"recheck_of,omitempty"`
 }
 
 // PrepareInspectionPlan seals a current identity even if the assessment lacks

@@ -8,6 +8,42 @@ import { label, type Locale } from './preferences.ts';
 
 export const ovsLifecycleRoute = '/admin/ovs-lifecycle';
 export const ovsLifecycleEvidencePath = '/ovs-lifecycle/evidence';
+export const ovsLifecyclePreflightPath = '/ovs-lifecycle/preflights';
+
+export function ovsLifecycleRecheckPath(id: string): string | null {
+  return generationID.test(id) ? `${ovsLifecyclePreflightPath}/${id}/rechecks` : null;
+}
+
+export function originalOVSLifecycleJobID(path: string): string | null {
+  const id = path.split('/')[3];
+  return id && ovsLifecycleRecheckPath(id) === path ? id : null;
+}
+
+export function isOVSLifecyclePreflightPath(path: string): boolean {
+  return path === ovsLifecyclePreflightPath || originalOVSLifecycleJobID(path) !== null;
+}
+
+export function canRecordOVSLifecycle(session: { effective_capabilities?: readonly string[] } | null): boolean {
+  return canReadOVSLifecycle(session) && !!session?.effective_capabilities?.includes('ovs.lifecycle.manage') &&
+    session.effective_capabilities.includes('jobs.read');
+}
+
+export function lifecycleElevationActive(session: Record<string, unknown> | null, now: number): boolean {
+  const expires = session?.elevated_until;
+  return typeof expires === 'string' && Date.parse(expires) > now;
+}
+
+const comparisonLabels = {
+  'recorded-inputs-match': ['Sampled inputs match the original preflight.', '本次采集的输入与原预检一致。'],
+  'inspection-scope-changed': ['The reviewed scope, running processes or installed state changed.', '审阅范围、运行进程或安装状态发生变化。'],
+  'stage-materials-changed': ['The sampled package or backup materials changed.', '本次采集的软件包或备份材料发生变化。'],
+  'staged-inputs-unproven': ['The two preflights lack a complete verified input set.', '两次预检未能取得完整可核验的输入。'],
+} as const;
+
+export function lifecycleComparisonReason(reason: string, locale: Locale): string {
+  const copy = Object.hasOwn(comparisonLabels, reason) ? comparisonLabels[reason as keyof typeof comparisonLabels] : null;
+  return copy ? label(locale, copy[0], copy[1]) : label(locale, 'Comparison unavailable', '复核结果不可用');
+}
 
 type ProofState = OVSLifecycleDaemonEvidence['identity_state'];
 
@@ -20,6 +56,11 @@ export function canReadOVSLifecycle(
     capabilities.includes('state.read') &&
     capabilities.includes('inventory.read')
   );
+}
+
+export function canSampleLifecyclePreflight(evidence: OVSLifecycleEvidence | null): boolean {
+  return evidence?.package?.state === 'verified' && evidence.binding?.state === 'verified' &&
+    !!evidence.preflight?.observed_at;
 }
 
 const proofStates = ['verified', 'unknown', 'missing', 'contradicted'] as const;

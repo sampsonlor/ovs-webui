@@ -381,7 +381,7 @@ func (r *Repository) receipt(ctx context.Context, q querier, c authn.Claims, id 
 	if err := r.allowPrior(ctx, q, c, operation, receipt.Resource); err != nil {
 		return apitypes.Receipt{}, err
 	}
-	if operation == lifecycle.InspectionOperation {
+	if lifecycle.InspectionJobOperation(operation) {
 		if err := evidence.ValidateLifecycleReceipt(ctx, q, c.PrincipalID, id, values.Get("epoch"), receipt); err != nil {
 			return apitypes.Receipt{}, err
 		}

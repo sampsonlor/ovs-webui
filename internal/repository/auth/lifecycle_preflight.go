@@ -15,8 +15,8 @@ import (
 	"github.com/sampsonlor/ovs-webui/internal/repository/requests"
 )
 
-func (r *Repository) preflightOVSLifecycle(ctx context.Context, credential string, input authn.Command) (apitypes.Result, error) {
-	op, body, err := r.candidateCommand(input, lifecycle.InspectionOperation)
+func (r *Repository) preflightOVSLifecycle(ctx context.Context, credential string, input authn.Command, operation, originalJobID string) (apitypes.Result, error) {
+	op, body, err := r.candidateCommand(input, operation)
 	if err != nil {
 		return apitypes.Result{}, err
 	}
@@ -31,6 +31,11 @@ func (r *Repository) preflightOVSLifecycle(ctx context.Context, credential strin
 		}
 		for _, permission := range []string{"state.read", "inventory.read"} {
 			if err := require(c, permission, false, 0); err != nil {
+				return c, err
+			}
+		}
+		if originalJobID != "" {
+			if err := require(c, "jobs.read", false, 0); err != nil {
 				return c, err
 			}
 		}
@@ -72,10 +77,28 @@ func (r *Repository) preflightOVSLifecycle(ctx context.Context, credential strin
 		return validateReplay(prior)
 	}
 
+	var priorPlan lifecycle.InspectionPlan
+	if originalJobID != "" {
+		if err := r.store.Read(ctx, func(ctx context.Context, q *sql.Conn) error {
+			c, err := check(ctx, q)
+			if err != nil {
+				return err
+			}
+			priorPlan, err = evidence.LoadLifecycleInspectionOrigin(ctx, q, c.PrincipalID, input.Epoch, originalJobID)
+			return err
+		}); err != nil {
+			return apitypes.Result{}, err
+		}
+	}
+
 	// Native observation is bounded and runs outside the Manager write lock.
 	plan, assessment, err := r.lifecycleView.InspectReviewed(ctx)
 	if err != nil {
 		return apitypes.Result{}, apitypes.Fail(409, "LIFECYCLE_PREFLIGHT_SCOPE_UNPROVEN")
+	}
+	if originalJobID != "" {
+		assessment.Comparison = lifecycle.CompareInspections(originalJobID, priorPlan, plan)
+		plan.RecheckOf = &lifecycle.InspectionOrigin{JobID: originalJobID, PlanSHA256: priorPlan.SHA256()}
 	}
 	raw, err := json.Marshal(assessment)
 	if err != nil || len(raw) > 4096 {
@@ -92,6 +115,15 @@ func (r *Repository) preflightOVSLifecycle(ctx context.Context, credential strin
 		c, err := check(ctx, tx)
 		if err != nil {
 			return requests.Mutation{}, err
+		}
+		if originalJobID != "" {
+			latest, err := evidence.LoadLifecycleInspectionOrigin(ctx, tx, c.PrincipalID, input.Epoch, originalJobID)
+			if err != nil {
+				return requests.Mutation{}, err
+			}
+			if latest.SHA256() != priorPlan.SHA256() {
+				return requests.Mutation{}, apitypes.Fail(503, "LIFECYCLE_PREFLIGHT_EVIDENCE_INVALID")
+			}
 		}
 		req := evidence.RequestFrom(ctx)
 		ref := &apitypes.Ref{Kind: "job", ID: repository.NewID()}
@@ -111,7 +143,12 @@ func (r *Repository) preflightOVSLifecycle(ctx context.Context, credential strin
 		}); err != nil {
 			return requests.Mutation{}, err
 		}
-		if err = r.audit(ctx, tx, c, op.ID, ref.ID, "assessment-recorded", input.RequestID, ref, ref); err != nil {
+		object, result := ref, "assessment-recorded"
+		if assessment.Comparison != nil {
+			object = &apitypes.Ref{Kind: "job", ID: originalJobID}
+			result = "comparison-" + assessment.Comparison.State
+		}
+		if err = r.audit(ctx, tx, c, op.ID, ref.ID, result, input.RequestID, object, ref); err != nil {
 			return requests.Mutation{}, err
 		}
 		if err = r.touch(ctx, tx, credential, c); err != nil {

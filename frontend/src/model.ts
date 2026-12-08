@@ -48,7 +48,7 @@ import {
   profileBindingPath, profileBindingPort, sameProfilePort, type ProfileBindingReview,
 } from './profile-binding.ts';
 import { checkedProfileOverride, checkedProfileOverrideEvent, profileOverridePath, type ProfileOverrideReview } from './profile-override.ts';
-import { ovsLifecycleEvidencePath, ovsLifecycleRoute } from './ovs-lifecycle.ts';
+import { canRecordOVSLifecycle, canSampleLifecyclePreflight, lifecycleElevationActive, ovsLifecycleEvidencePath, ovsLifecyclePreflightPath, ovsLifecycleRecheckPath, ovsLifecycleRoute } from './ovs-lifecycle.ts';
 import { isOpenFlowRoute, openFlowBridgePage, openFlowLocation, openFlowSnapshotPath, validOpenFlowPage } from './openflow.ts';
 import { openFlowControllerCursor, openFlowControllerPath, openFlowControllersRoute } from './openflow-controllers.ts';
 import { API, APIError } from './api.ts';
@@ -1520,6 +1520,31 @@ export class Controller {
     };
     if (!stillCurrent() || !validUserPortLabel(draft)) return;
     return this.mutate(() => this.api.saveUserPortLabel(review, draft, stillCurrent));
+  }
+  recordLifecyclePreflight(desktop: boolean, originalJobID?: string) {
+    const { path, session, resource, ovsLifecycle } = this.state;
+    if (!desktop || !canRecordOVSLifecycle(session) || !lifecycleElevationActive(session, Date.now()) ||
+        (typeof window !== 'undefined' &&
+          (!window.isSecureContext || window.location.protocol !== 'https:' || window.innerWidth < 1100))) return;
+    const url = originalJobID === undefined ? ovsLifecyclePreflightPath : ovsLifecycleRecheckPath(originalJobID);
+    const original = resource.status === 'ready' ? resource.value : null;
+    if (!url || (originalJobID === undefined
+      ? path !== ovsLifecycleRoute || ovsLifecycle.status !== 'ready' || !canSampleLifecyclePreflight(ovsLifecycle.value)
+      : path !== `/operations/jobs/${originalJobID}` || original?.id !== originalJobID ||
+        original.operation !== 'preflightOVSLifecycle' || original.owner_id !== session?.principal_id ||
+        original.request_epoch !== session?.request_epochs.management || !original.lifecycle_preflight)) return;
+    const route = this.routeGeneration;
+    const stillCurrent = () => this.routeGeneration === route && this.state.sessionReady &&
+      this.state.session?.principal_id === session?.principal_id &&
+      this.state.session?.request_epochs.management === session?.request_epochs.management &&
+      this.state.session?.csrf_token === session?.csrf_token &&
+      (typeof window === 'undefined' ||
+        (window.isSecureContext && window.location.protocol === 'https:' && window.innerWidth >= 1100));
+    return this.mutate(
+      () => this.api.recordLifecyclePreflight(url, stillCurrent),
+      (response) => this.routeGeneration === route && isManagementID(response.job_id)
+        ? `/operations/jobs/${response.job_id}` : null,
+    );
   }
   setManagementDebug(duration: ManagementDebugCommand['duration_seconds']) {
     if (
