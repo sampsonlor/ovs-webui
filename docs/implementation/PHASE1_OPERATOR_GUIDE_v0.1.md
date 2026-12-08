@@ -320,6 +320,26 @@ the browser CSRF token.
 ```
 
 Recover the original revocation receipt and check its token and Job references.
+Use the same still-authorized browser session to read the Job and its related
+Audit and Events. The checks require `jobs.read`, `audit.read`, and
+`events.read`. Substitute the receipt's `job_ref.id` and `correlation_id` in
+these synthetic examples. Keep the same filters and limit when following a
+returned cursor.
+
+<!-- example GET token-revocation-evidence -->
+```http
+GET /api/v1/jobs/10000000-0000-4000-8000-000000000009
+GET /api/v1/audit?job_id=10000000-0000-4000-8000-000000000009&correlation_id=10000000-0000-4000-8000-000000000010&limit=20
+GET /api/v1/events?job_id=10000000-0000-4000-8000-000000000009&correlation_id=10000000-0000-4000-8000-000000000010&limit=20
+```
+
+Check that the Job targets the same token and reports `revokeToken` with a
+`succeeded` state. Match the successful `revokeToken` Audit and the `job-created`
+Event by Job and correlation IDs. The Event records Job creation. Keep the
+receipt and terminal Job as the record of what completed. If evidence is
+missing or access is denied, record the observed result and keep the original
+identifiers for review.
+
 Use an isolated client to verify that the old bearer returns HTTP 401 for the
 same inventory request. Check the browser session separately.
 

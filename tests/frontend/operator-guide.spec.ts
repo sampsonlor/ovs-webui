@@ -2,6 +2,8 @@ import { expect, test } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import type {
   Accepted,
+  EvidencePage,
+  Job,
   Login,
   Port,
   RequestReceipt,
@@ -11,7 +13,7 @@ import type {
   TokenCreated,
 } from '../../clients/typescript/public-v1.generated';
 import { requestID } from '../../frontend/src/api';
-import { postExample } from './operator-guide-examples';
+import { postExample, revocationEvidencePaths } from './operator-guide-examples';
 
 const fixturePath = process.env.OVS_FRONTEND_FIXTURE;
 if (!fixturePath) throw new Error('Requires the isolated native Go/OVS frontend fixture.');
@@ -36,12 +38,13 @@ test('operator guide scoped token issuance, recovery and revocation work against
   const login = { ...postExample<Login>(sessions), username, password };
   const command = { ...postExample<TokenCommand>(tokens), request_id: requestID(),
     expires_at: new Date(Date.now() + 3600_000).toISOString() };
+  const evidencePaths = revocationEvidencePaths();
   expect([...command.scopes].sort()).toEqual(['inventory.read', 'state.read']);
   expect((await page.goto(fixture.origin + '/overview'))?.status()).toBe(200);
 
   // Keep the session, CSRF and one-time bearer in the browser context. Return
   // only sanitized results, including when an HTTP or JSON check fails.
-  const result = await page.evaluate(async ({ sessions, tokens, login, command, revocation }) => {
+  const result = await page.evaluate(async ({ sessions, tokens, login, command, revocation, evidencePaths }) => {
     const fetchExpected = async (step: string, path: string, status: number, init?: RequestInit) => {
       const response = await fetch(path, { ...init, cache: 'no-store', redirect: 'error' });
       if (response.status !== status) throw new Error(step + ' returned HTTP ' + response.status);
@@ -107,14 +110,41 @@ test('operator guide scoped token issuance, recovery and revocation work against
         revokeReceipt.request_epoch !== epoch || revokeReceipt.resource_ref?.kind !== 'token' ||
         revokeReceipt.resource_ref.id !== token.id || revokeReceipt.job_ref?.kind !== 'job' ||
         typeof revoke.job_id !== 'string' || revokeReceipt.job_ref.id !== revoke.job_id ||
+        revokeReceipt.correlation_id !== revoke.correlation_id ||
         JSON.stringify(revokeReceipt).includes(token.secret))
       throw new Error('Revocation did not return the expected token and Job evidence.');
+
+    const jobPath = evidencePaths.job.replace(/[^/]+$/u, encodeURIComponent(revokeReceipt.job_ref.id));
+    const scopedEvidencePath = (example: string) => {
+      const url = new URL(example, location.origin);
+      url.searchParams.set('job_id', revoke.job_id);
+      url.searchParams.set('correlation_id', revokeReceipt.correlation_id);
+      return url.pathname + url.search;
+    };
+    const [job, audit, events] = await Promise.all([
+      fetchExpected('Revocation Job', jobPath, 200).then(json<Job>),
+      fetchExpected('Revocation Audit', scopedEvidencePath(evidencePaths.audit), 200).then(json<EvidencePage>),
+      fetchExpected('Revocation Events', scopedEvidencePath(evidencePaths.events), 200).then(json<EvidencePage>),
+    ]);
+    if (job.id !== revokeReceipt.job_ref.id || job.operation !== 'revokeToken' || job.state !== 'succeeded' ||
+        job.correlation_id !== revokeReceipt.correlation_id || job.resource_ref?.kind !== 'token' ||
+        job.resource_ref.id !== token.id) {
+      throw new Error('The recovered Job did not show a completed revocation for the same token.');
+    }
+    const linked = (entry: EvidencePage['items'][number]) =>
+      entry.correlation_id === revokeReceipt.correlation_id && entry.job_id === revoke.job_id &&
+      entry.object_refs.some((ref) => ref.kind === 'token' && ref.id === token.id);
+    if (!audit.items.some((entry) => linked(entry) && entry.code === 'revokeToken' && entry.result === 'success') ||
+        !events.items.some((entry) => linked(entry) && entry.code === 'job-created') ||
+        JSON.stringify([job, audit, events]).includes(token.secret)) {
+      throw new Error('Revocation evidence did not preserve the correlation and redaction boundary.');
+    }
     await fetchExpected('Revoked bearer inventory', inventory, 401, bearer);
     const activeSession = await json<Session>(await fetchExpected('Browser session after revocation', '/api/v1/session', 200));
     const currentPort = await port('Browser inventory after revocation');
     if (activeSession.principal_id !== session.principal_id || currentPort?.management_id !== observed.management_id)
       throw new Error('Revoking the API credential altered the browser session or inventory identity.');
-    return { readiness: true, scopedInventory: true, receiptRecovery: true, scopedRevocation: true };
-  }, { sessions, tokens, login, command, revocation });
-  expect(result).toEqual({ readiness: true, scopedInventory: true, receiptRecovery: true, scopedRevocation: true });
+    return { readiness: true, scopedInventory: true, receiptRecovery: true, scopedRevocation: true, correlatedEvidence: true };
+  }, { sessions, tokens, login, command, revocation, evidencePaths });
+  expect(result).toEqual({ readiness: true, scopedInventory: true, receiptRecovery: true, scopedRevocation: true, correlatedEvidence: true });
 });

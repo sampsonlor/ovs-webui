@@ -70,3 +70,34 @@ void test('operator guide recovery example preserves the original scope and loca
     assert.ok(existsSync(new URL(relative, guideURL)), 'Missing guide reference ' + relative);
   }
 });
+
+void test('operator guide revocation recovery uses released, correlated Job, Audit, and Event reads', () => {
+  const source = /<!-- example GET token-revocation-evidence -->\s*`{3}http\s+([\s\S]*?)\s*`{3}/u.exec(guide)?.[1];
+  assert.ok(source, 'Missing token revocation evidence examples');
+  const lines = source.split(/\r?\n/u);
+  assert.equal(lines.length, 3);
+  const routes = ['/jobs/{job_id}', '/audit', '/events'];
+  const [job, audit, events] = lines.map((line, index) => {
+    const path = /^GET (\/api\/v1\/[^\s#]+)$/u.exec(line)?.[1];
+    assert.ok(path, 'Expected a relative public API GET example');
+    const url = new URL(path, schemaURL);
+    const route = routes[index];
+    const operation = openAPI.paths[route].get;
+    const jobID = index === 0 ? url.pathname.split('/').at(-1) : null;
+    assert.equal(url.pathname, '/api/v1' + route.replace('{job_id}', jobID));
+    assert.deepEqual([...url.searchParams.keys()].sort(), index === 0 ? [] : ['correlation_id', 'job_id', 'limit']);
+    for (const [parameterIndex, parameter] of operation.parameters.entries()) {
+      const value = parameter.in === 'path' ? jobID : url.searchParams.get(parameter.name);
+      if (value == null) assert.ok(!parameter.required, 'Required evidence parameter ' + parameter.name);
+      else checkExample(parameter.name, '#/paths/' + pointer(route) + '/get/parameters/' + parameterIndex + '/schema',
+        parameter.schema.type === 'integer' ? Number(value) : value);
+    }
+    return url;
+  });
+  const jobID = job.pathname.split('/').at(-1);
+  assert.equal(audit.searchParams.get('job_id'), jobID);
+  assert.equal(events.searchParams.get('job_id'), jobID);
+  assert.equal(events.searchParams.get('correlation_id'), audit.searchParams.get('correlation_id'));
+  assert.equal(audit.searchParams.get('limit'), '20');
+  assert.equal(events.searchParams.get('limit'), '20');
+});
