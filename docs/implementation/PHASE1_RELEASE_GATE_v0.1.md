@@ -172,7 +172,7 @@ amd64、arm64 均通过。该提交新增的主机离线检查只验证当前 Lo
 | [#27](https://github.com/sampsonlor/ovs-webui/issues/27) | 真实提供方的互信、账号绑定及受控试切，独立 Local 应急会话和运行中恢复。 |
 | [#43](https://github.com/sampsonlor/ovs-webui/issues/43) | STP/RSTP 端口的持续 vport 归属、正式写入授权，以及失败与回滚的持久记录。 |
 | [#49](https://github.com/sampsonlor/ovs-webui/issues/49) | 实际物理接口管理路径迁移、带外控制台与独立连通性，以及生产包写入和回退的独占执行与恢复。 |
-| [#53](https://github.com/sampsonlor/ovs-webui/issues/53) | 保持 Observe。开放正式写入须有生产独占授权和跨进程恢复证据。 |
+| [#53](https://github.com/sampsonlor/ovs-webui/issues/53) | Phase 1 已完成 Observe 处置。生产独占授权和跨重启恢复随 Expert 写入在 [#162](https://github.com/sampsonlor/ovs-webui/issues/162) 验收。 |
 | [#54](https://github.com/sampsonlor/ovs-webui/issues/54) | 按 53 页映射复核真实服务的状态、角色、键盘操作和各设备职责，并关联页面依赖的验收结论。 |
 | [#55](https://github.com/sampsonlor/ovs-webui/issues/55) | 用同一已安装候选按管理员手册执行完整联合验收，保留运行版本、原始证据和失败处置。 |
 

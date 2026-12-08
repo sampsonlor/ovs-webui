@@ -156,7 +156,7 @@ G1 = Domain/unit/lint/static/fuzz；G2 = 公共 API/兼容与客户端契约；G
 | SW-14 | QoS & Queues `/switching/qos` | 未实现 | QoS/Queue native fields and relationships | [#43](https://github.com/sampsonlor/ovs-webui/issues/43)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G3 G5 UX |
 | SW-15 | Isolation `/switching/isolation` | 局部 | native isolation capability and guarded mutation | [#43](https://github.com/sampsonlor/ovs-webui/issues/43)、[#45](https://github.com/sampsonlor/ovs-webui/issues/45)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G3 G5 UX |
 | SW-16 | OpenFlow Overview `/switching/openflow` | 局部 | OpenFlow pipeline observation provider | [#47](https://github.com/sampsonlor/ovs-webui/issues/47)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G2 G3 G6 UX |
-| SW-17 | Flows `/switching/openflow/flows` | 局部 | Observe; separate conditional local flow operation | [#47](https://github.com/sampsonlor/ovs-webui/issues/47)、[#53](https://github.com/sampsonlor/ovs-webui/issues/53)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G1 G3 G5 G6 UX |
+| SW-17 | Flows `/switching/openflow/flows` | 局部 | Phase 1 Observe，Expert 写入在后续验收 | [#47](https://github.com/sampsonlor/ovs-webui/issues/47)、[#53](https://github.com/sampsonlor/ovs-webui/issues/53)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54)、[#162](https://github.com/sampsonlor/ovs-webui/issues/162) | G1 G3 G5 G6 UX |
 | SW-18 | Groups & Meters `/switching/openflow/groups-meters` | 未实现 | groups/meters Observe only | [#47](https://github.com/sampsonlor/ovs-webui/issues/47)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G2 G3 G6 UX |
 | SW-19 | Controllers `/switching/openflow/controllers` | 局部 | controller endpoint/role/ownership Observe | [#47](https://github.com/sampsonlor/ovs-webui/issues/47)、[#54](https://github.com/sampsonlor/ovs-webui/issues/54) | G2 G3 G6 UX |
 
@@ -263,7 +263,7 @@ Expert 保留原生名称和现有字段值。动态内容与异常场景仍按�
 | --- | --- | --- |
 | D-01 | Scope 正文为 Draft；IA 引用 Scope v1.0 为 delivery basis | 保留原状态与 SHA-256；设计/Scope 接受记录纳入 #30，未标 Approved。 |
 | D-02 | IA VI-06/VI-07 有 conditional enable；Architecture §11 与 Scope P1-SW-12/13 明确 Observe | 以上位约束为准，#47/#54 保持 Observe；不开发 DPDK enable、switchdev 或 SR-IOV restructuring。 |
-| D-03 | 当前已接受 OpenFlow 原型仅 Observe；Architecture/Scope/IA SW-17 另列有限 local Expert Manage | 以 #53 独立跟踪；ownership、native operation、恢复和安全 Gate 通过前不开放写入，#47 不被扩大。 |
+| D-03 | Phase 1 已接受 OpenFlow Observe，见 #53。 | Architecture/Scope/IA SW-17 的有限 Expert 写入由 #162 跟踪。开放条件包括 ownership、原生操作、恢复和安全门禁。 |
 | D-04 | lab VLAN 缺 native-untagged/all-VLAN/QinQ/cvlans，原型不能代表 Manage 完成 | 在 #22/#42 补齐原生语义，#38/#39/#40 完成安全闭环；高级能力依 provider/validator。 |
 | D-05 | #26 等原型条目只明确 sFlow/IPFIX，Scope 和 Architecture 还包括 NetFlow | #26/#43 明确 NetFlow，三类 exporter 分别验收；不建设 collector。 |
 | D-06 | IA Tunnels/Telemetry 写 Basic Manage，Scope/Architecture 对原生常用域为 Manage | Basic 表示界面开放的已闭环子集；#43 的 GA 仍验证承诺的静态 Tunnel 和原生 exporter，不以页面等级静默删功能。 |

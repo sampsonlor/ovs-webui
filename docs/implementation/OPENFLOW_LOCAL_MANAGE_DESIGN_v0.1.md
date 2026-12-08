@@ -1,8 +1,9 @@
 # OpenFlow 本地托管写入设计
 
-对应 [#53](https://github.com/sampsonlor/ovs-webui/issues/53) 和 Scope P1-SW-11。当前运行时保留
-Observe，使用现有 [原生观察](NATIVE_OPENFLOW_ACCELERATION_v0.1.md) 能力。本设计供独立审阅，
-写入能力须在原生执行和恢复闭环通过后单独开放。
+Phase 1 已按 [#53](https://github.com/sampsonlor/ovs-webui/issues/53) 验收 Observe，
+使用现有 [原生观察](NATIVE_OPENFLOW_ACCELERATION_v0.1.md) 能力。Scope P1-SW-11 的条件型
+Expert 写入由 [#162](https://github.com/sampsonlor/ovs-webui/issues/162) 继续跟踪。开放写入前
+须完成本设计的原生执行、独占授权和恢复验收。
 
 ## 协议与权威边界
 
