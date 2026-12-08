@@ -38,6 +38,11 @@ func (c *Client) Inspect(ctx context.Context, grant string) (Health, error) {
 	err := c.withConnection(ctx, func(conn net.Conn, reader *bufio.Reader) error {
 		return exchange(conn, reader, http.MethodPost, "/ipc/v1/operations/runtime.inspect", grant, InspectRequest{}, &health)
 	})
+	if err == nil && ctx.Err() == nil && health.Scope == "runtime-inspection" {
+		// withConnection requires the peer's reply to exactly match our local
+		// protocol, including Software, before the peer authorizes inspection.
+		health.VerifiedSoftware = c.protocol.Software
+	}
 	return health, err
 }
 

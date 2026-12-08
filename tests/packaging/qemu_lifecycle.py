@@ -121,7 +121,8 @@ GUEST_STAGE_MARKERS = {f"package fixture stage: {stage}".encode("ascii"): stage
                                      "readonly-inputs-device-verified", "candidate-fresh-clean-state-verified",
                                      "candidate-fresh-installed-versions-verified", "candidate-fresh-app-admin-initialized",
                                      "candidate-fresh-app-services-started", "candidate-fresh-https-verified",
-                                     "candidate-fresh-session-verified", "candidate-fresh-inventory-verified",
+                                     "candidate-fresh-session-verified", "candidate-fresh-about-verified",
+                                     "candidate-fresh-inventory-verified",
                                      "candidate-fresh-scoped-token-verified",
                                      "reboot-identity-verified", "boot-forwarding-verified",
                                      "restore-isolation-negative-cases-verified", "restore-isolation-masks-installed",
@@ -1015,12 +1016,17 @@ def fresh_candidate_trial(work, port, args, nonce, before, offline_ovs, guide_di
     fixed = {"format": "deb", "package_absent_before_install": True, "tls_verified": True, "healthz": 200,
              "readyz": 200, "runtime": 200, "local_login": 201, "current_session": 200}
     required = {*fixed, "host", "boot_id", "candidate", "candidate_initialization", "candidate_scoped_token",
-                "current_inventory", "ovs_version", "ovs_config_sha256", "forwarding_samples"}
+                "candidate_about", "current_inventory", "ovs_version", "ovs_config_sha256", "forwarding_samples"}
     require(set(report) == required and all(report[key] == value for key, value in fixed.items()) and
             report["boot_id"] == before["boot_id"] and all(report["host"][key] == before[key] for key in ("arch", "distribution", "release")) and
             package["sha256"] == args.candidate_sha256 and report["forwarding_samples"] > 0 and
             HASH.fullmatch(report["ovs_config_sha256"]) and re.fullmatch(r"ovs-vswitchd \(Open vSwitch\) [0-9A-Za-z.+-]{1,48}", report["ovs_version"]),
             "fresh candidate evidence does not match the reviewed disposable guest and package")
+    require(report["candidate_about"] == {
+        "version": package["version"], "source_revision": package["commit"], "authority": "matched-ipc-build",
+        "authenticated_status": 200, "anonymous_status": 401, "public_runtime_omits_build": True,
+    } and report["candidate_about"]["public_runtime_omits_build"] is True,
+            "fresh candidate About evidence differs from the installed package and authorization")
     topology = report["current_inventory"]
     expected_topology = {"source": "ovsdb", "freshness": "fresh", "bridges": 1, "ports": 3, "interfaces": 3}
     require(set(topology) == {*expected_topology, "instance_generation", "ovsdb_root"} and

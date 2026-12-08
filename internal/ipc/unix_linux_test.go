@@ -86,7 +86,7 @@ func TestRuntimeInspectionRequiresCurrentGrantAndSeparatesBootstrap(t *testing.T
 		return nil
 	}), nil).WithRuntimeInspection(func(context.Context) (Health, error) {
 		calls.Add(1)
-		return Health{State: "ready", Scope: "runtime-inspection", Components: []HealthComponent{
+		return Health{State: "ready", Scope: "runtime-inspection", VerifiedSoftware: "not-a-wire-field", Components: []HealthComponent{
 			{Key: "manager", State: "ready", Authority: "manager-runtime"},
 		}}, nil
 	})
@@ -95,11 +95,11 @@ func TestRuntimeInspectionRequiresCurrentGrantAndSeparatesBootstrap(t *testing.T
 	}
 	client, _ := testServer(t, handler, uint32(os.Geteuid()))
 	probe, err := client.Probe(t.Context())
-	if err != nil || probe.Scope != "runtime-bootstrap" || len(probe.Components) != 0 || calls.Load() != 0 {
+	if err != nil || probe.Scope != "runtime-bootstrap" || probe.VerifiedSoftware != "" || len(probe.Components) != 0 || calls.Load() != 0 {
 		t.Fatalf("bootstrap disclosed protected runtime state: %+v, %v", probe, err)
 	}
 	view, err := client.Inspect(t.Context(), "synthetic-state-grant")
-	if err != nil || view.Scope != "runtime-inspection" || len(view.Components) != 6 || calls.Load() != 1 {
+	if err != nil || view.Scope != "runtime-inspection" || view.VerifiedSoftware != "health-test" || len(view.Components) != 6 || calls.Load() != 1 {
 		t.Fatalf("protected runtime state omitted or duplicated: %+v, %v", view, err)
 	}
 	foundHeavy := false
@@ -115,10 +115,16 @@ func TestRuntimeInspectionRequiresCurrentGrantAndSeparatesBootstrap(t *testing.T
 		t.Fatal("Health did not report the saturated heavy queue")
 	}
 	revoked.Store(true)
-	_, err = client.Inspect(t.Context(), "synthetic-state-grant")
+	view, err = client.Inspect(t.Context(), "synthetic-state-grant")
 	var remote *RemoteError
-	if !errors.As(err, &remote) || remote.Status != 403 || calls.Load() != 1 {
+	if !errors.As(err, &remote) || remote.Status != 403 || view.VerifiedSoftware != "" || calls.Load() != 1 {
 		t.Fatalf("revocation did not withhold protected Health state: %v", err)
+	}
+	mismatched := *client
+	mismatched.protocol.Software = "different-build"
+	view, err = mismatched.Inspect(t.Context(), "synthetic-state-grant")
+	if !errors.As(err, &remote) || remote.Code != "IPC_VERSION_MISMATCH" || view.VerifiedSoftware != "" || calls.Load() != 1 {
+		t.Fatalf("mismatched peer disclosed build evidence: %v", err)
 	}
 }
 

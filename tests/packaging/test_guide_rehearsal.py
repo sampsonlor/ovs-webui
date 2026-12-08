@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import guide_rehearsal as rehearsal
+import lifecycle_vm as installed
 import qemu_lifecycle as launcher
 
 
@@ -25,6 +26,8 @@ ISSUE_REQUEST_ID = "01900a00-0000-7000-8000-000000000040"
 REVOKE_REQUEST_ID = "01900a00-0000-7000-8000-000000000041"
 TOKEN_ID = "00000000-0000-4000-8000-000000000042"
 JOB_ID = "00000000-0000-4000-8000-000000000043"
+ABOUT_PROOF = {"version": PACKAGE["version"], "source_revision": PACKAGE["commit"], "authority": "matched-ipc-build",
+               "authenticated_status": 200, "anonymous_status": 401, "public_runtime_omits_build": True}
 
 
 def expected_scoped_token(sha256):
@@ -277,6 +280,33 @@ class GuideRehearsalTest(unittest.TestCase):
         ):
             with self.subTest(failure=failure), self.assertRaisesRegex(RuntimeError, failure):
                 rehearsal.exercise_fresh_token(doc, PACKAGE, self.fail, credentials=(), observed_port={}, request_id=self.fail)
+    def test_installed_about_uses_exact_build_and_never_emits_the_auth_cookie(self):
+        response = {
+            "resource_kind": "about", "state": "ready",
+            "runtime_build": {"version": PACKAGE["version"], "source_revision": PACKAGE["commit"]},
+            "source": {"provider_id": "ovs-webd", "authority": "matched-ipc-build",
+                       "freshness": "fresh", "confidence": "proven", "observed_at": "2026-01-01T00:00:00Z"},
+        }
+        cookie = "test-cookie"
+        with patch.object(installed, "api", side_effect=[(200, response, {}), (401, {}, {})]) as api:
+            result = installed.verify_installed_about(PACKAGE, cookie, {"state": "ready"})
+            self.assertEqual(result, ABOUT_PROOF)
+            self.assertNotIn(cookie, json.dumps(result))
+            self.assertEqual([call.args for call in api.call_args_list], [("/api/v1/about",)] * 2)
+            self.assertEqual([call.kwargs for call in api.call_args_list], [{"cookie": cookie}, {}])
+        for changed_about, anonymous, runtime in (
+            ({**response, "runtime_build": {**response["runtime_build"], "source_revision": "a" * 40}}, {}, {}),
+            ({**response, "source": {**response["source"], "authority": "spa"}}, {}, {}),
+            ({**response, "source": {**response["source"], "observed_at": "unknownZ"}}, {}, {}),
+            (response, {"runtime_build": {}}, {}),
+            (response, {}, {"runtime_build": {}}),
+        ):
+            with self.subTest(about=changed_about, anonymous=anonymous, runtime=runtime), patch.object(
+                installed, "api", side_effect=[(200, changed_about, {}), (401, anonymous, {})],
+            ):
+                with self.assertRaises(RuntimeError):
+                    installed.verify_installed_about(PACKAGE, cookie, runtime)
+
     def test_fresh_trial_uploads_only_candidate_and_operator_guide_and_requires_candidate_phase(self):
         args = SimpleNamespace(
             operator_guide_fresh_install=True, distribution="ubuntu", release="24.04", arch="amd64", format="deb",
@@ -295,6 +325,7 @@ class GuideRehearsalTest(unittest.TestCase):
         report = {
             "host": host, "format": "deb", "boot_id": "fixture-boot", "candidate": PACKAGE, "candidate_initialization": initialized,
             "candidate_scoped_token": expected_scoped_token(digests[rehearsal.OPERATOR_GUIDE]),
+            "candidate_about": dict(ABOUT_PROOF),
             "package_absent_before_install": True, "tls_verified": True, "healthz": 200, "readyz": 200, "runtime": 200,
             "local_login": 201, "current_session": 200, "ovs_version": "ovs-vswitchd (Open vSwitch) 3.3.0",
             "ovs_config_sha256": "6" * 64, "forwarding_samples": 3,
@@ -313,6 +344,17 @@ class GuideRehearsalTest(unittest.TestCase):
                 guest.return_value.stdout = json.dumps(report).encode()
                 with self.assertRaisesRegex(RuntimeError, "noncanonical scoped token evidence"):
                     launcher.fresh_candidate_trial(Path("work"), 15500, args, "5" * 32, before, None, digests)
+            for bad in (
+                {"source_revision": "3" * 40}, {"version": "0.1.0"}, {"authority": "static"}, {"anonymous_status": 200},
+            ):
+                with self.subTest(about=bad), patch.dict(report["candidate_about"], bad):
+                    guest.return_value.stdout = json.dumps(report).encode()
+                    with self.assertRaisesRegex(RuntimeError, "fresh candidate About evidence differs"):
+                        launcher.fresh_candidate_trial(Path("work"), 15500, args, "5" * 32, before, None, digests)
+            unreported = {key: value for key, value in report.items() if key != "candidate_about"}
+            guest.return_value.stdout = json.dumps(unreported).encode()
+            with self.assertRaisesRegex(RuntimeError, "fresh candidate evidence does not match"):
+                launcher.fresh_candidate_trial(Path("work"), 15500, args, "5" * 32, before, None, digests)
             initialized["phase"] = rehearsal.INITIALIZATION_PHASE
             guest.return_value.stdout = json.dumps(report).encode()
             with self.assertRaisesRegex(RuntimeError, "candidate-package-fresh-initialization"):

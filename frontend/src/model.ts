@@ -22,6 +22,7 @@ import type {
   InterfacePage,
   Port,
   PortsPage,
+  Resource,
   ResourceRef,
   OpenFlowReadPage,
   OVSLifecycleEvidence,
@@ -73,6 +74,7 @@ import {
   checkedContract,
   checkedLocalAAA,
   checkedRuntime,
+  checkedRuntimeBuild,
   checkedSecurityPage,
   securityCapability,
   securityEndpoint,
@@ -239,6 +241,7 @@ export type Model = {
   managementNetwork: Load<ManagementNetworkView>;
   aboutContract: Load<ContractInfo>;
   aboutRuntime: Load<Runtime>;
+  aboutBuild: Load<Resource>;
   search: Load<SearchPage>;
   localTopology: Load<LocalTopology>;
   switchingOverview: Load<SwitchingOverview>;
@@ -346,6 +349,7 @@ function initial(path: string): Model {
     managementNetwork: empty(),
     aboutContract: empty(),
     aboutRuntime: empty(),
+    aboutBuild: empty(),
     search: empty(),
     localTopology: empty(),
     switchingOverview: empty(),
@@ -510,6 +514,7 @@ export class Controller {
       managementNetwork: empty(),
       aboutContract: empty(),
       aboutRuntime: empty(),
+      aboutBuild: empty(),
       search: empty(),
       localTopology: empty(),
       switchingOverview: empty(),
@@ -650,6 +655,7 @@ export class Controller {
         tasks.push(
           read<ContractInfo>('/contract').then((load) => { changes.aboutContract = checkedRead(load, checkedContract); }),
           read<Runtime>('/runtime').then((load) => { changes.aboutRuntime = checkedRead(load, checkedRuntime); }),
+          read<Resource>('/about', 'state.read').then((load) => { changes.aboutBuild = checkedRead(load, checkedRuntimeBuild); }),
         );
       }
       if (path === searchRoute) {
@@ -1170,6 +1176,7 @@ export class Controller {
           managementNetwork: empty(),
           aboutContract: empty(),
           aboutRuntime: empty(),
+          aboutBuild: empty(),
           search: empty(),
           localTopology: empty(),
           switchingOverview: empty(),

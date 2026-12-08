@@ -236,7 +236,7 @@ func (a *Authentication) Read(ctx context.Context, s publicapi.Subject, q public
 		}
 		out, err := a.workspace.readAccessVLANProfiles(ctx, s, q)
 		return out, authError(err)
-	case "readHealth", "listCapabilities", "readCapability":
+	case "readAbout", "readHealth", "listCapabilities", "readCapability":
 		return a.readRuntimeHealth(ctx, s, q)
 	case "listPorts":
 		if q.Values.Has("user_label") {

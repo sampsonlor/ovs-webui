@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ContractInfo, Runtime } from '../../clients/typescript/public-v1.generated';
+  import type { ContractInfo, Resource, Runtime } from '../../clients/typescript/public-v1.generated';
   import type { Load } from './model';
   import Link from './Link.svelte';
   import { runtimeSchema } from './administration';
@@ -8,8 +8,8 @@
   import { label, type Locale } from './preferences';
   import { frontendSourceRevision, implementationDocsURL, projectSourceURL, projectURL } from './project-documentation';
 
-  let { locale, expert, contract, runtime, showHealth, showDiagnostics }: {
-    locale: Locale; expert: boolean; contract: Load<ContractInfo>; runtime: Load<Runtime>;
+  let { locale, expert, contract, runtime, build, showHealth, showDiagnostics }: {
+    locale: Locale; expert: boolean; contract: Load<ContractInfo>; runtime: Load<Runtime>; build: Load<Resource>;
     showHealth: boolean; showDiagnostics: boolean;
   } = $props();
   const t = (en: string, zh: string) => label(locale, en, zh);
@@ -53,6 +53,21 @@
       <p role="status">{runtime.status === 'loading' ? t('Loading runtime state…', '正在加载运行状态…') : t('Current runtime evidence is unavailable.', '当前运行证据不可用。')}</p>
       {#if runtime.error}<p class="mono">{runtime.error}</p>{/if}
     {/if}
+    <h3>{t('Running Manager and Web build', 'Manager 与 Web 运行构建')}</h3>
+    {#if build.status === 'ready' && build.value?.runtime_build}
+      <dl>
+        <dt>{t('Daemon version', '守护进程版本')}</dt><dd><code>{build.value.runtime_build.version}</code></dd>
+        <dt>{t('Daemon source revision', '守护进程源代码提交')}</dt><dd><code class="build-revision">{build.value.runtime_build.source_revision}</code></dd>
+      </dl>
+    {:else}
+      <p role="status">{build.status === 'loading'
+        ? t('Checking the running build…', '正在核对运行构建…')
+        : build.status === 'denied'
+          ? t('Permission denied for running build details.', '无权查看运行构建。')
+          : build.status === 'ready'
+            ? t('Running build is unverified.', '运行构建未验证。')
+            : t('Running build is unavailable.', '运行构建不可用。')}</p>
+    {/if}
     {#if showHealth}<p><Link href={healthRoute}>{t('System Health', '系统健康')}</Link></p>{/if}
     {#if showDiagnostics}<p><Link href={diagnosticsRoute}>{t('Diagnostics', '诊断')}</Link></p>{/if}
   </section>
@@ -74,3 +89,7 @@
     <li><a href={projectURL + '/issues'} rel="noreferrer">{t('Project issues', '项目议题')}</a></li>
   </ul>
 </section>
+
+<style>
+  .build-revision { overflow-wrap: anywhere; }
+</style>

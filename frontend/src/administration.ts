@@ -1,5 +1,5 @@
 import type {
-  CertificatePage, ContractInfo, LocalAAAStatus, RolePage, Runtime, Session, TokenPage, UserPage,
+  CertificatePage, ContractInfo, LocalAAAStatus, Resource, RolePage, Runtime, Session, TokenPage, UserPage,
 } from '../../clients/typescript/public-v1.generated';
 import { label, type Locale } from './preferences.ts';
 
@@ -137,6 +137,23 @@ export function checkedRuntime(value: unknown): Runtime | null {
   return isObject(value) && typeof value.state === 'string' && typeof value.scope === 'string' &&
     typeof value.configuration_ready === 'boolean' && typeof value.authentication_ready === 'boolean'
     ? value as Runtime : null;
+}
+
+export function checkedRuntimeBuild(value: unknown): Resource | null {
+  if (!isObject(value) || value.resource_kind !== 'about' || typeof value.id !== 'string' ||
+      !managementID.test(value.id) || value.sequence !== '1' || !Array.isArray(value.allowed_actions) ||
+      value.allowed_actions.length !== 0 || !isObject(value.source) ||
+      value.source.provider_id !== 'ovs-webd' || value.source.authority !== 'matched-ipc-build' ||
+      typeof value.source.observed_at !== 'string' || !Number.isFinite(Date.parse(value.source.observed_at))) return null;
+
+  const build = value.runtime_build;
+  if (value.state === 'unknown' && build === undefined &&
+      value.source.freshness === 'unknown' && value.source.confidence === 'unknown') return value as Resource;
+  if (value.state !== 'ready' || value.source.freshness !== 'fresh' || value.source.confidence !== 'proven' ||
+      !isObject(build) || typeof build.version !== 'string' || !/^[0-9][0-9A-Za-z.+:~-]{0,95}$/.test(build.version) ||
+      typeof build.source_revision !== 'string' || !/^[0-9a-f]{40}$/.test(build.source_revision)) return null;
+
+  return value as Resource;
 }
 
 export function runtimeSchema(runtime: Runtime | null, store: 'manager' | 'web'): number | null {

@@ -201,7 +201,8 @@ func (a *Authentication) runtimeClaims(ctx context.Context, subject publicapi.Su
 }
 
 func (a *Authentication) readRuntimeHealth(ctx context.Context, subject publicapi.Subject, query publicapi.Query) (publicapi.Response, error) {
-	claims, err := a.runtimeClaims(ctx, subject, query.Operation.ID != "readHealth")
+	op := query.Operation.ID
+	claims, err := a.runtimeClaims(ctx, subject, op == "listCapabilities" || op == "readCapability")
 	if err != nil {
 		return publicapi.Response{}, err
 	}
@@ -217,6 +218,9 @@ func (a *Authentication) readRuntimeHealth(ctx context.Context, subject publicap
 	}
 	if report.Scope != "runtime-inspection" {
 		return publicapi.Response{}, apitypes.Fail(503, "HEALTH_EVIDENCE_UNAVAILABLE")
+	}
+	if op == "readAbout" {
+		return a.readRuntimeBuild(ctx, subject, report.VerifiedSoftware, time.Now().UTC())
 	}
 	health := a.runtimeHealth.assembleHealth(ctx, report)
 	if ctx.Err() != nil {
