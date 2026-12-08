@@ -722,10 +722,12 @@
       "id": "P1-LIFE-02",
       "name": "Lifecycle provider boundary",
       "paths": [
-        "/ovs-lifecycle/preflights"
+        "/ovs-lifecycle/preflights",
+        "/ovs-lifecycle/preflights/{job_id}/rechecks"
       ],
       "operations": [
-        "preflightOVSLifecycle"
+        "preflightOVSLifecycle",
+        "recheckOVSLifecyclePreflight"
       ],
       "status": "transport-contract; service acceptance remains with linked engineering issue"
     },

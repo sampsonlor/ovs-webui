@@ -28,6 +28,7 @@ import { capturePath, jobCancellationID } from './packet-capture.ts';
 import { checkpointRestorePath, isManagementID } from './checkpoints.ts';
 import { canReadUserPortLabel, checkedUserPortLabel, userPortLabelID, userPortLabelPath, validUserPortLabel } from './port-label.ts';
 import { has } from './policy.ts';
+import { canRecordOVSLifecycle, isOVSLifecyclePreflightPath, lifecycleElevationActive, originalOVSLifecycleJobID } from './ovs-lifecycle.ts';
 import {
   accessVLANProfileID, accessVLANProfileKind, accessVLANProfilePath, canReadAccessVLANProfiles,
   checkedAccessVLANProfile, isAccessVLANProfileCommand, validAccessVLANProfile, type AccessVLANProfileDraft,
@@ -225,6 +226,14 @@ export class API {
           !isManagementID(revision) || !review.stillCurrent())
         throw new Error('CHECKPOINT_REVIEW_CHANGED');
       return this.dispatch<T>(path, method, domain, body, revision, review.id);
+    });
+  }
+  recordLifecyclePreflight(path: string, stillCurrent: () => boolean): Promise<Accepted> {
+    return this.withRequestLock(() => {
+      if (!isOVSLifecyclePreflightPath(path) || !stillCurrent() ||
+          !canRecordOVSLifecycle(this.session) || !lifecycleElevationActive(this.session, Date.now()))
+        throw new Error('LIFECYCLE_PREFLIGHT_REVIEW_CHANGED');
+      return this.dispatch<Accepted>(path, 'POST', 'management', {});
     });
   }
   stageVLANMembership(review: VLANMembershipReview, stillCurrent: () => boolean): Promise<Candidate> {
@@ -722,6 +731,7 @@ export class API {
           receipt.job_ref?.kind !== 'job' || !isManagementID(receipt.job_ref.id)
         )) ||
         (isTLSCommand(pending.path) && !isManagementID(receipt.correlation_id)) ||
+        (isOVSLifecyclePreflightPath(pending.path) && receipt.job_ref?.kind !== 'job') ||
         (cancelled && (receipt.job_ref?.kind !== 'job' || !isManagementID(receipt.job_ref.id) ||
           receipt.job_ref.id === cancelled)) ||
         ((pending.path === linkLACPPath ||
@@ -759,6 +769,9 @@ export class API {
         this.referenceMatches('job', value) &&
         (value as { id: string }).id === jobID
       );
+    if (isOVSLifecyclePreflightPath(path))
+      return this.referenceMatches('job', value) &&
+        (value as { id: string }).id === jobID && jobID !== originalOVSLifecycleJobID(path);
     if (path === interfaceCounterPath) return !!interfaceCounterPortID(value);
     if (path === linkLACPPath)
       return (

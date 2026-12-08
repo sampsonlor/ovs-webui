@@ -118,6 +118,15 @@ RPMs per architecture match the historical package set byte for byte. The
 application package build must still match the candidate commit. The
 workflow cannot stage expired source artifacts.
 
+The package pilot for this review takes the original signed repository
+metadata from `refs/tags/alma9-review-20261207-source` and requires its
+exact commit `7a586785f82b9549c4355e9ef3f041f21193354b`. The data tag
+retains the publisher keys, detached signatures, and all signed metadata
+objects for both architectures. The pilot checks the signatures and
+reproduces the original metadata receipt without fetching replacement
+metadata from the live repositories. It still fetches and verifies the
+RPMs at their exact signed paths.
+
 - Select `ovs-only` to rehearse the two-boot native OVS fixture.
 - Select `full` to qualify the application RPMs through DNF.
 - Select `full-tar` to qualify the manual tar archives on both architectures.

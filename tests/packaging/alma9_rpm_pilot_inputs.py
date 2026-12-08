@@ -222,7 +222,8 @@ def stage(args, api):
             unpack(archive, destination, layouts[key][1])
 
         tree = work / "metadata"
-        digest = metadata.materialize(arch, tree, args.signed_indices, args.objects, profile_name=args.evidence_profile)
+        digest = metadata.materialize(arch, tree, args.signed_indices, args.objects, profile_name=args.evidence_profile,
+                                      offline=args.evidence_profile == metadata.REFRESHED_PROFILE_NAME)
         assets.require(digest == pins["metadata_sha256"], "signed repositories differ from the observed solve")
         keys = work / "keys"
         keys.mkdir(mode=0o700)

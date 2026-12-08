@@ -23,7 +23,10 @@ import (
 
 const (
 	admitTACACSClientCertificateFlag = "admit-tacacs-client-certificate"
+	refreshTACACSClientCRLFlag       = "refresh-tacacs-client-crls"
 	tacacsClientCertificatePinFlag   = "tacacs-client-certificate-sha256"
+	previousTACACSClientManifestFlag = "previous-tacacs-client-certificate"
+	previousTACACSClientPinFlag      = "previous-tacacs-client-certificate-sha256"
 	tacacsClientCertificateFormat    = "ovs-webui.tacacs-client-certificate.v1"
 )
 
@@ -35,26 +38,54 @@ type approvedTACACSClientCertificate struct {
 	CRLs       []approvedTACACSFile `json:"issuer_crls"`
 }
 
+type tacacsClientAdmissionOptions struct {
+	admit, refresh, pin, previous, previousPin string
+}
+
+func registerTACACSClientAdmissionFlags(flags *flag.FlagSet) *tacacsClientAdmissionOptions {
+	options := new(tacacsClientAdmissionOptions)
+	flags.StringVar(&options.admit, admitTACACSClientCertificateFlag, "", "Offline root action to admit a pinned issued TACACS+ client certificate")
+	flags.StringVar(&options.refresh, refreshTACACSClientCRLFlag, "", "Offline root action to advance issuer CRLs for the exact staged TACACS+ client")
+	flags.StringVar(&options.pin, tacacsClientCertificatePinFlag, "", "Independently approved SHA-256 for the TACACS+ client certificate manifest")
+	flags.StringVar(&options.previous, previousTACACSClientManifestFlag, "", "Archived manifest for the currently admitted TACACS+ client CRLs")
+	flags.StringVar(&options.previousPin, previousTACACSClientPinFlag, "", "Independently approved SHA-256 for the archived TACACS+ client certificate manifest")
+	return options
+}
+
 func requestedTACACSClientAdmission(flags *flag.FlagSet) bool {
 	requested := false
 	flags.Visit(func(f *flag.Flag) {
-		requested = requested || f.Name == admitTACACSClientCertificateFlag || f.Name == tacacsClientCertificatePinFlag
+		switch f.Name {
+		case admitTACACSClientCertificateFlag, refreshTACACSClientCRLFlag, tacacsClientCertificatePinFlag,
+			previousTACACSClientManifestFlag, previousTACACSClientPinFlag:
+			requested = true
+		}
 	})
 	return requested
 }
 
-func runTACACSClientAdmission(flags *flag.FlagSet, manifest, pin, database, keyDirectory string, output, failure io.Writer) int {
-	valid := flags.NArg() == 0 && os.Geteuid() == 0 && manifest != "" && pin != "" && database != ""
+func runTACACSClientAdmission(flags *flag.FlagSet, options *tacacsClientAdmissionOptions, database, keyDirectory string, output, failure io.Writer) int {
+	refresh := options.refresh != ""
+	valid := flags.NArg() == 0 && os.Geteuid() == 0 && options.pin != "" && database != ""
+	manifest := options.admit
+	if refresh {
+		manifest = options.refresh
+		valid = valid && options.previous != "" && options.previousPin != ""
+	}
 	flags.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case admitTACACSClientCertificateFlag, tacacsClientCertificatePinFlag, "database":
+		case admitTACACSClientCertificateFlag:
+			valid = valid && !refresh && manifest != ""
+		case refreshTACACSClientCRLFlag, previousTACACSClientManifestFlag, previousTACACSClientPinFlag:
+			valid = valid && refresh
+		case tacacsClientCertificatePinFlag, "database":
 		case "secret-key-directory":
 			valid = valid && keyDirectory != ""
 		default:
 			valid = false
 		}
 	})
-	if !valid || !requestedTACACSClientAdmission(flags) {
+	if !valid || manifest == "" {
 		fmt.Fprintln(failure, "TACACS_CLIENT_ADMISSION_CONFIGURATION_INVALID")
 		return 2
 	}
@@ -67,15 +98,21 @@ func runTACACSClientAdmission(flags *flag.FlagSet, manifest, pin, database, keyD
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	var err error = tacacstrustpreview.ClientTrustUnavailable
-	if raw, ok := runtimehost.ReadApprovedHostFile(ctx, manifest, pin, 16<<10); ok {
-		var approved tacacstrustpreview.ClientTrust
-		approved, err = loadTACACSClientAdmission(ctx, raw, pin, runtimehost.ReadApprovedHostFile)
-		if err == nil {
-			err = withTACACSClientStore(ctx, database, keyDirectory, func(store *secrets.Store) error {
-				return store.AdmitTACACSClientCertificate(ctx, approved)
-			})
-		}
+	approved, err := readTACACSClientAdmission(ctx, manifest, options.pin)
+	var previous tacacstrustpreview.ClientTrust
+	if err == nil && refresh {
+		previous, err = readTACACSClientAdmission(ctx, options.previous, options.previousPin)
+	}
+	var revoked bool
+	if err == nil {
+		err = withTACACSClientStore(ctx, database, keyDirectory, func(store *secrets.Store) error {
+			if refresh {
+				var err error
+				revoked, err = store.RefreshTACACSClientRevocation(ctx, previous, approved)
+				return err
+			}
+			return store.AdmitTACACSClientCertificate(ctx, approved)
+		})
 	}
 	report := struct {
 		Scope  string `json:"scope"`
@@ -84,6 +121,10 @@ func runTACACSClientAdmission(flags *flag.FlagSet, manifest, pin, database, keyD
 	}{"staged-tacacs-client-certificate", "withheld", "TACACS_CLIENT_ADMISSION_UNAVAILABLE"}
 	var approvedError tacacstrustpreview.ClientAdmissionError
 	switch {
+	case err == nil && revoked:
+		report.Status, report.Reason = "revoked", tacacstrustpreview.ClientCertificateRevoked.Error()
+	case err == nil && refresh:
+		report.Status, report.Reason = "refreshed", "TACACS_CLIENT_CRLS_REFRESHED"
 	case err == nil:
 		report.Status, report.Reason = "admitted", "TACACS_CLIENT_CERTIFICATE_ADMITTED"
 	case errors.As(err, &approvedError):
@@ -99,6 +140,14 @@ func runTACACSClientAdmission(flags *flag.FlagSet, manifest, pin, database, keyD
 		return 1
 	}
 	return 0
+}
+
+func readTACACSClientAdmission(ctx context.Context, path, pin string) (tacacstrustpreview.ClientTrust, error) {
+	raw, ok := runtimehost.ReadApprovedHostFile(ctx, path, pin, 16<<10)
+	if !ok {
+		return tacacstrustpreview.ClientTrust{}, tacacstrustpreview.ClientTrustUnavailable
+	}
+	return loadTACACSClientAdmission(ctx, raw, pin, runtimehost.ReadApprovedHostFile)
 }
 
 func loadTACACSClientAdmission(ctx context.Context, raw []byte, pin string, read func(context.Context, string, string, int64) ([]byte, bool)) (tacacstrustpreview.ClientTrust, error) {

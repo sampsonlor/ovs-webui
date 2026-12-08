@@ -157,3 +157,57 @@ test('synthetic Lifecycle rollback matrix scrolls by keyboard within the zoomed 
   await expect.poll(() => matrix.evaluate((region) => region.scrollLeft)).toBeGreaterThan(0);
   await expectPageFits(page);
 });
+
+test('desktop Lifecycle recheck carries the authenticated original Job through acknowledgement', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 940 });
+  const account = 'browser-profile-confirmation';
+  await login(page, account);
+  const sessionResponse = await page.request.get(fixture.origin + '/api/v1/session');
+  expect(sessionResponse.status()).toBe(200);
+  const session = await sessionResponse.json();
+  expect(session.effective_capabilities).toContain('ovs.lifecycle.manage');
+  const original = '12e3bdfb-ce27-4c32-bc77-7a2eefb3e12d';
+  const compared = 'e079ae08-c8be-4c9c-8b7e-9221c48d6554';
+  const recheck = '/api/v1/ovs-lifecycle/preflights/' + original + '/rechecks';
+  // Use the real authenticated session and reauthentication. Mock only the
+  // saved jobs and comparison receipt for this interaction test.
+  const job = (id: string, operation: string) => ({
+    id, operation, state: 'succeeded', resource_kind: 'job', sequence: '1',
+    owner_id: session.principal_id, request_epoch: session.request_epochs.management,
+    dispatch_state: 'not-started', allowed_actions: [],
+    lifecycle_preflight: { state: 'missing-prerequisites', reason: 'required-evidence-failed', observed_at: '2026-01-01T12:00:00Z' },
+  });
+  await page.route(fixture.origin + '/api/v1/jobs/' + original, (route) =>
+    route.fulfill({ json: job(original, 'preflightOVSLifecycle') }),
+  );
+  const result = job(compared, 'recheckOVSLifecyclePreflight');
+  await page.route(fixture.origin + '/api/v1/jobs/' + compared, (route) =>
+    route.fulfill({ json: { ...result, lifecycle_preflight: { ...result.lifecycle_preflight,
+      comparison: { original_job_id: original, state: 'changed', reason: 'stage-materials-changed' },
+    } } }),
+  );
+  await page.route(fixture.origin + recheck, async (route) => {
+    expect(route.request().method()).toBe('POST');
+    const body = route.request().postDataJSON();
+    expect(Object.keys(body)).toEqual(['request_id']);
+    expect(route.request().headers()['x-ovs-request-epoch']).toBe(session.request_epochs.management);
+    await route.fulfill({ status: 202, json: {
+      request_id: body.request_id, request_domain: 'management', request_epoch: session.request_epochs.management,
+      job_id: compared, resource_ref: { kind: 'job', id: compared },
+      correlation_id: '6c22d906-e9a7-4dbb-89f9-dccf1f7d0e46',
+    } });
+  });
+  await page.goto(fixture.origin + '/operations/jobs/' + original);
+  const panel = page.getByRole('region', { name: 'Recorded OVS preflight' });
+  const action = panel.getByRole('button', { name: 'Recheck recorded inputs' });
+  await expect(action).toBeDisabled();
+  await panel.getByLabel('Verify your password').fill(fixture.accounts[account]);
+  const verified = page.waitForResponse((reply) => reply.url().endsWith('/api/v1/session/reauthentication') && reply.request().method() === 'POST');
+  await panel.getByRole('button', { name: 'Verify identity' }).click();
+  expect((await verified).status()).toBe(200);
+  await expect(action).toBeEnabled();
+  await action.click();
+  await expect(page).toHaveURL(fixture.origin + '/operations/jobs/' + compared);
+  await expect(panel.getByText('The sampled package or backup materials changed.')).toBeVisible();
+  await expect(panel.getByRole('link', { name: 'Open original preflight' })).toHaveAttribute('href', '/operations/jobs/' + original);
+});

@@ -11,6 +11,7 @@ on:
       - 'extensions/ovs-witness/3.3.9/lab-flow-cas-fixture-fence.patch'
       - 'extensions/ovs-witness/3.3.9/lab-flow-cas-receipt.patch'
       - 'tests/ovs_witness/flow_cas_native.py'
+      - 'tests/ovs_witness/test_flow_cas_recovery.py'
       - 'tests/ovs_witness/flow_slot_build.sh'
       - 'tests/ovs_witness/flow_slot_native.py'
   workflow_dispatch:

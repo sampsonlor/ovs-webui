@@ -2641,16 +2641,22 @@ type OVSLifecyclePreflightCheck struct {
 	Key   string `json:"key"`
 	State string `json:"state"`
 }
+type OVSLifecyclePreflightComparison struct {
+	OriginalJobId Id     `json:"original_job_id"`
+	State         string `json:"state"`
+	Reason        string `json:"reason"`
+}
 type OVSLifecyclePreflightEvidence struct {
-	State                string                       `json:"state"`
-	Reason               string                       `json:"reason"`
-	SourceVersion        string                       `json:"source_version,omitempty"`
-	TargetVersion        string                       `json:"target_version,omitempty"`
-	TargetPackageRelease string                       `json:"target_package_release,omitempty"`
-	ExpectedGenerationId Id                           `json:"expected_generation_id,omitempty"`
-	ObservedAt           DateTime                     `json:"observed_at,omitempty"`
-	Checks               []OVSLifecyclePreflightCheck `json:"checks,omitempty"`
-	Rollback             OVSLifecycleRollbackEvidence `json:"rollback,omitempty"`
+	State                string                          `json:"state"`
+	Reason               string                          `json:"reason"`
+	SourceVersion        string                          `json:"source_version,omitempty"`
+	TargetVersion        string                          `json:"target_version,omitempty"`
+	TargetPackageRelease string                          `json:"target_package_release,omitempty"`
+	ExpectedGenerationId Id                              `json:"expected_generation_id,omitempty"`
+	ObservedAt           DateTime                        `json:"observed_at,omitempty"`
+	Checks               []OVSLifecyclePreflightCheck    `json:"checks,omitempty"`
+	Rollback             OVSLifecycleRollbackEvidence    `json:"rollback,omitempty"`
+	Comparison           OVSLifecyclePreflightComparison `json:"comparison,omitempty"`
 }
 type OVSLifecycleEvidence struct {
 	Database     OVSLifecycleDaemonEvidence    `json:"database"`

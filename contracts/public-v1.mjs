@@ -750,11 +750,16 @@ s.OVSLifecyclePreflightCheck = closed({
   'installed-package-state','transition-package-archives'),
  state:lifecycleProof,
 });
+s.OVSLifecyclePreflightComparison = closed({
+ original_job_id:id,state:choices('unchanged','changed','unproven'),
+ reason:choices('recorded-inputs-match','inspection-scope-changed','stage-materials-changed','staged-inputs-unproven'),
+});
 s.OVSLifecyclePreflightEvidence = optionalFields(closed({
  state:choices('unknown','evidence-current','missing-prerequisites','unsupported'),reason:string(96),
  source_version:string(32),target_version:string(32),target_package_release:string(96),expected_generation_id:id,
  observed_at:ref('DateTime'),checks:array(ref('OVSLifecyclePreflightCheck'),12),rollback:ref('OVSLifecycleRollbackEvidence'),
-}),['source_version','target_version','target_package_release','expected_generation_id','observed_at','checks','rollback']);
+ comparison:ref('OVSLifecyclePreflightComparison'),
+}),['source_version','target_version','target_package_release','expected_generation_id','observed_at','checks','rollback','comparison']);
 s.Resource.properties.lifecycle_preflight=ref('OVSLifecyclePreflightEvidence');
 s.OVSLifecycleEvidence = optionalFields(closed({
  database:ref('OVSLifecycleDaemonEvidence'),switch_daemon:ref('OVSLifecycleDaemonEvidence'),
@@ -1138,6 +1143,7 @@ for (const [path, op, body, cap, issue, options] of [
  ['/support-bundles','createSupportBundle','SupportCommand','support.export',46,{}],
  ['/jobs/{job_id}/cancellations','cancelJob','EmptyCommand','job.cancel',37,{}],
  ['/ovs-lifecycle/preflights','preflightOVSLifecycle','EmptyCommand','lifecycle.manage',49,{}],
+ ['/ovs-lifecycle/preflights/{job_id}/rechecks','recheckOVSLifecyclePreflight','EmptyCommand','lifecycle.manage',49,{kind:'job'}],
  ['/ovs-lifecycle/commands','changeOVSLifecycle','LifecycleCommand','lifecycle.manage',49,{}],
  ['/checkpoints','createCheckpoint','EmptyCommand','recovery.manage',48,{}],
  ['/backups','createBackup','EmptyCommand','backup.manage',48,{}],
@@ -1152,6 +1158,8 @@ for (const [path, op, body, cap, issue, options] of [
 
 api.paths['/ovs-lifecycle/preflights'].post['x-service-state'] = 'implemented';
 api.paths['/ovs-lifecycle/preflights'].post.description = 'Records one bounded read-only assessment of the deployment-approved OVS transition in a completed Manager Job. Requires elevation, lifecycle.manage, state.read and inventory.read. The current authorized owner can retrieve the original lifecycle_preflight assessment through Job detail.';
+api.paths['/ovs-lifecycle/preflights/{job_id}/rechecks'].post['x-service-state'] = 'implemented';
+api.paths['/ovs-lifecycle/preflights/{job_id}/rechecks'].post.description = 'Compare one fresh read-only assessment with the original confirmed receipt and assessment Job owned by the caller in the current request epoch. Requires elevation, lifecycle.manage, jobs.read, state.read and inventory.read. Job detail records the comparison of those two sampled inputs.';
 
 add('/support-bundles/{job_id}','get','readSupportBundle','SupportBundleMetadata','artifacts.read',46,{kind:'job'});
 add('/support-bundles/{job_id}/parts','get','readSupportBundlePart','SupportBundlePart','artifacts.read',46,{kind:'job',query:[param('part','query',integer(0,21),true)]});
@@ -1207,7 +1215,7 @@ export const scopePaths = {
  'P1-OPS-01':['/statistics','/health'], 'P1-OPS-02':['/events'], 'P1-OPS-03':['/health'], 'P1-OPS-04':['/diagnostics','/diagnostics/link-lacp','/diagnostics/link-lacp/{job_id}','/diagnostics/interface-counters','/diagnostics/interface-counters/{job_id}'], 'P1-OPS-05':['/captures','/captures/targets','/captures/{job_id}','/captures/{job_id}/parts'], 'P1-OPS-06':['/support-bundles','/support-bundles/{job_id}','/support-bundles/{job_id}/parts'], 'P1-OPS-07':['/runtime','/health'], 'P1-OPS-08':['/stream','/ports'],
  'P1-SEC-01':['/sessions','/users'], 'P1-SEC-02':['/aaa'], 'P1-SEC-03':['/roles','/capabilities'], 'P1-SEC-04':['/sessions','/session'], 'P1-SEC-05':['/tokens'], 'P1-SEC-06':['/certificates'], 'P1-SEC-07':['/certificates','/tokens'], 'P1-SEC-08':['/audit'],
  'P1-API-01':['/contract'], 'P1-API-02':['/openapi.json'], 'P1-API-03':['/stream'], 'P1-API-04':['/contract'], 'P1-API-05':['/requests/{request_id}'], 'P1-API-06':['/jobs','/jobs/{job_id}'], 'P1-API-07':['/contract','/openapi.json'],
- 'P1-LIFE-01':['/ovs-lifecycle/commands'], 'P1-LIFE-02':['/ovs-lifecycle/preflights'], 'P1-LIFE-03':['/checkpoints'], 'P1-LIFE-04':['/configuration/exports','/configuration/imports'], 'P1-LIFE-05':['/backups','/restores'], 'P1-LIFE-06':['/restores','/transactions/{transaction_id}/reconciliations'], 'P1-LIFE-07':['/runtime'],
+ 'P1-LIFE-01':['/ovs-lifecycle/commands'], 'P1-LIFE-02':['/ovs-lifecycle/preflights','/ovs-lifecycle/preflights/{job_id}/rechecks'], 'P1-LIFE-03':['/checkpoints'], 'P1-LIFE-04':['/configuration/exports','/configuration/imports'], 'P1-LIFE-05':['/backups','/restores'], 'P1-LIFE-06':['/restores','/transactions/{transaction_id}/reconciliations'], 'P1-LIFE-07':['/runtime'],
 };
 
 // Add optional Controller fields after the shared shapes have been specialized.

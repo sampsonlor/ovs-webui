@@ -42,7 +42,7 @@ diff --git a/vswitchd/ovs-webui-flow-slot.inc b/vswitchd/ovs-webui-flow-slot.inc
  {
      bool expected_present = !strcmp(argv[7], "drop-to-empty");
      uint64_t binding, configuration, idl_epoch, connection, tables;
-@@ -68,6 +91,25 @@
+@@ -68,6 +91,32 @@
      if (hmap_count(&all_bridges) != 1 || strcmp(br->name, "br-flow-slot") ||
          br->cfg->n_controller || binding != br->webui.binding_epoch ||
          configuration != br->webui.configuration_epoch || idl_epoch != authority) {
@@ -57,7 +57,14 @@ diff --git a/vswitchd/ovs-webui-flow-slot.inc b/vswitchd/ovs-webui-flow-slot.inc
 +             i++) {
 +            matches = !strcmp(argv[i + 1], webui_flow_receipt.args[i]);
 +        }
-+        if (matches) {
++        struct webui_flow_slot current;
++        if (matches &&
++            !ofproto_webui_flow_slot(br->ofproto, runtime_uuid, datapath_id,
++                                    &current) &&
++            current.connection_epoch == connection &&
++            !current.connections_present && current.service_count == 1 &&
++            current.tables_version == webui_flow_receipt.committed_version &&
++            current.drop_present != expected_present) {
 +            webui_flow_reply_receipt(conn);
 +        } else {
 +            unixctl_command_reply_error(conn, "LAB_FLOW_CAS_RECEIPT_UNAVAILABLE");
@@ -68,7 +75,7 @@ diff --git a/vswitchd/ovs-webui-flow-slot.inc b/vswitchd/ovs-webui-flow-slot.inc
          unixctl_command_reply_error(conn, "LAB_FLOW_CAS_REFUSED");
          return;
      }
-@@ -80,15 +122,13 @@
+@@ -80,15 +129,13 @@
                                      : "LAB_FLOW_CAS_REFUSED");
          return;
      }
@@ -91,7 +98,7 @@ diff --git a/vswitchd/ovs-webui-flow-slot.inc b/vswitchd/ovs-webui-flow-slot.inc
  }
  #endif
  
-@@ -156,8 +196,9 @@
+@@ -156,8 +203,9 @@
          return;
      }
  #ifdef ENABLE_OVS_WEBUI_LAB_FLOW_CAS
@@ -103,7 +110,7 @@ diff --git a/vswitchd/ovs-webui-flow-slot.inc b/vswitchd/ovs-webui-flow-slot.inc
          return;
      }
  #endif
-@@ -245,6 +286,12 @@
+@@ -245,6 +293,12 @@
                      "datapath-id nonce transition binding configuration idl "
                      "connection tables-version",
                      12, 12, webui_flow_show, &webui_flow_cas_probe);

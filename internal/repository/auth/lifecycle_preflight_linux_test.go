@@ -27,9 +27,10 @@ func (m lifecycleCommandMonitor) ReadLifecycleOVSDB() lifecycle.OVSDBObservation
 }
 
 type lifecycleCommandNative struct {
-	view    runtimehost.OVSLifecycleEvidence
-	calls   int
-	onVisit func()
+	view             runtimehost.OVSLifecycleEvidence
+	archiveSetDigest string
+	calls            int
+	onVisit          func()
 }
 
 func (n *lifecycleCommandNative) Observe(context.Context) runtimehost.OVSLifecycleEvidence {
@@ -89,7 +90,21 @@ func fixtureLifecycleCommand(t *testing.T, r *Repository) *lifecycleCommandNativ
 	if err != nil {
 		t.Fatal(err)
 	}
-	view := lifecycle.NewPreflightObserver(nil, native, mon, nil)
+	recovery := func(_ context.Context, scope lifecycle.RecoveryEvidenceScope) lifecycle.RecoveryEvidence {
+		if native.archiveSetDigest == "" {
+			return lifecycle.RecoveryEvidence{}
+		}
+		proof := lifecycle.Proof{State: lifecycle.ProofVerified, ObservedAt: time.Now().UTC()}
+		target := lifecycle.BoundObservation{Proof: proof, Value: scope.TargetManifestSHA256}
+		pair := lifecycle.DurablePairIdentity{PairID: "2c0c5481-3341-4afa-b94d-2cb1c8353879", ManifestSHA256: digest(60)}
+		return lifecycle.RecoveryEvidence{
+			TargetArtifacts: target, TransitionArchives: target, TransitionArchiveSetSHA256: native.archiveSetDigest,
+			PairIntegrity: lifecycle.PairIntegrityObservation{Proof: proof, DurablePairIdentity: pair},
+			PairUse: lifecycle.PairUseObservation{Proof: proof, DurablePairIdentity: pair,
+				GenerationID: scope.GenerationID, SchemaSHA256: scope.SchemaSHA256, RootUUID: scope.RootUUID},
+		}
+	}
+	view := lifecycle.NewPreflightObserver(nil, native, mon, recovery)
 	view.WithReviewedTransition(func(context.Context) *lifecycle.ReviewedTransition { return review })
 	view.WithInstalledPackageObserver(func(context.Context, lifecycle.Platform, lifecycle.Build) lifecycle.BoundObservation {
 		return lifecycle.BoundObservation{Proof: lifecycle.Proof{
@@ -226,5 +241,101 @@ func TestLifecyclePreflightReceiptDoesNotRecoverAChangedJobBinding(t *testing.T)
 	}
 	if native.calls != 1 {
 		t.Fatalf("a read-only recovery sampled the native host %d times", native.calls)
+	}
+}
+
+func TestOVSLifecycleRecheckBindsOriginalReceiptAndFreshInputs(t *testing.T) {
+	r, _ := fixture(t)
+	native := fixtureLifecycleCommand(t, r)
+	native.archiveSetDigest = strings.Repeat("c", 64)
+	admin := login(t, r, "admin", true)
+	original := request(t, r, "POST", "/ovs-lifecycle/preflights", map[string]any{}, "")
+	initial, err := r.ExecuteAuth(t.Context(), admin.Grant, original)
+	if err != nil || initial.Receipt.Job == nil {
+		t.Fatalf("original assessment could not be recorded: %v", err)
+	}
+	path := "/ovs-lifecycle/preflights/" + initial.Receipt.Job.ID + "/rechecks"
+	createUser(t, r, admin, "other-lifecycle-owner", roleID(t, r, admin, "NetworkAdmin"))
+	other := login(t, r, "other-lifecycle-owner", true)
+	foreign := request(t, r, "POST", path, map[string]any{}, "")
+	_, err = r.ExecuteAuth(t.Context(), other.Grant, foreign)
+	wantCode(t, err, "NOT_FOUND")
+	if native.calls != 1 {
+		t.Fatal("another owner reached native observation")
+	}
+
+	recheck := func(state, reason string) (authn.Command, string) {
+		t.Helper()
+		compare := request(t, r, "POST", path, map[string]any{}, "")
+		out, err := r.ExecuteAuth(t.Context(), admin.Grant, compare)
+		if err != nil || out.Status != 202 || out.Receipt.Job == nil || out.Receipt.Job.ID == initial.Receipt.Job.ID {
+			t.Fatalf("recheck did not record its own read-only Job: %v", err)
+		}
+		details := read(t, r, admin, "/jobs/"+out.Receipt.Job.ID)
+		assessment, ok := details["lifecycle_preflight"].(map[string]any)
+		if !ok {
+			t.Fatal("recheck assessment missing")
+		}
+		comparison, ok := assessment["comparison"].(map[string]any)
+		if !ok || comparison["original_job_id"] != initial.Receipt.Job.ID ||
+			comparison["state"] != state || comparison["reason"] != reason ||
+			details["dispatch_state"] != "not-started" || details["operation"] != lifecycle.RecheckOperation {
+			t.Fatalf("incorrect read-only comparison: %+v", details)
+		}
+		wire, _ := json.Marshal(details)
+		if strings.Contains(string(wire), strings.Repeat("c", 64)) ||
+			strings.Contains(string(wire), strings.Repeat("b", 64)) || strings.Contains(string(wire), "plan_sha256") {
+			t.Fatal("comparison disclosed private material")
+		}
+		return compare, out.Receipt.Job.ID
+	}
+
+	prior, recheckJob := recheck("unchanged", "recorded-inputs-match")
+	native.archiveSetDigest = strings.Repeat("d", 64)
+	recheck("changed", "stage-materials-changed")
+	native.archiveSetDigest = strings.Repeat("c", 64)
+	originalProcess := native.view.Switch.ProcessIdentity
+	native.view.Switch.ProcessIdentity = strings.Repeat("e", 64)
+	recheck("changed", "inspection-scope-changed")
+	native.view.Switch.ProcessIdentity = originalProcess
+	native.archiveSetDigest = ""
+	recheck("unproven", "staged-inputs-unproven")
+
+	if err := r.store.Read(t.Context(), func(ctx context.Context, conn *sql.Conn) error {
+		var n int
+		err := conn.QueryRowContext(ctx, "SELECT count(*) FROM evidence_records WHERE collection='audit' AND job_id=?", recheckJob).Scan(&n)
+		if err == nil && n != 1 {
+			t.Fatalf("expected one comparison audit, found %d", n)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	native.onVisit = func() {
+		// Retire the original receipt between sampling and committing the new
+		// Job. It must be checked again under the writer before admission.
+		if err := r.store.Write(t.Context(), func(ctx context.Context, tx *sql.Tx) error {
+			_, err := tx.ExecContext(ctx, "DELETE FROM api_receipts WHERE request_id=?", original.RequestID)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	untrusted := request(t, r, "POST", path, map[string]any{}, "")
+	_, err = r.ExecuteAuth(t.Context(), admin.Grant, untrusted)
+	wantCode(t, err, "LIFECYCLE_PREFLIGHT_EVIDENCE_INVALID")
+	beforeReplay := native.calls
+	r.WithLifecycleObservation(nil)
+	if err := r.InitializeEvidence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	replay, err := r.ExecuteAuth(t.Context(), admin.Grant, prior)
+	if err != nil || !replay.Replayed || replay.Receipt.Job == nil || replay.Receipt.Job.ID != recheckJob || native.calls != beforeReplay {
+		t.Fatalf("saved comparison could not be recovered without sampling: %v", err)
+	}
+	receiptPath := "/requests/" + prior.RequestID + "?domain=management&epoch=" + prior.Epoch
+	if details := read(t, r, admin, receiptPath); details["correlation_id"] != replay.Receipt.CorrelationID {
+		t.Fatal("the original comparison receipt was not linked")
 	}
 }

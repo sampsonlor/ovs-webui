@@ -89,12 +89,13 @@ sudo -- env GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRON
 # Build the optional CAS only after read-only qualification and explicit dispatch.
 if [[ "${OVS_FLOW_CAS_QUALIFICATION:-}" == 1 ]]; then
   test "${GITHUB_EVENT_NAME:-}" = workflow_dispatch
+  (cd "$repo/tests/ovs_witness" && python3 -B -m unittest test_flow_cas_recovery)
   cas_patch="$extension/lab-flow-cas.patch"
   fence_patch="$extension/lab-flow-cas-fixture-fence.patch"
   receipt_patch="$extension/lab-flow-cas-receipt.patch"
   fence_digest='315b1724ebf3699a767f178c980c1eb2379a9386e405c30d01e2cdb21209934c'
   cas_digest='ca2d5e6c0a3624714d16ddc8286018692aede0bbd673d37b75c1d7098725699e'
-  receipt_digest='64490f55e87d4f081e9dc6a3191773583af2d03945b63057c6a7729bd590b285'
+  receipt_digest='92c6d8e1e86bd9b8f6b21392aae7bd388c06e8fa012899d66010b88388d4d694'
   cas_source="$out/cas-source"
   cas_build="$out/cas"
   printf '%s  %s\n' "$cas_digest" "$cas_patch" | sha256sum --check --status

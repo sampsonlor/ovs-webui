@@ -41,7 +41,8 @@
   import { openFlowControllersRoute } from './openflow-controllers';
   import OpenFlowControllers from './OpenFlowControllers.svelte';
   import { canUseVlanTransfer, vlanTransferRoute } from './vlan-transfer';
-  import { canReadOVSLifecycle, lifecyclePreflightLabels, lifecycleReason, ovsLifecycleRoute } from './ovs-lifecycle';
+  import { canReadOVSLifecycle, canRecordOVSLifecycle, canSampleLifecyclePreflight, lifecycleComparisonReason, lifecycleElevationActive, lifecyclePreflightLabels, lifecycleReason, ovsLifecycleRecheckPath, ovsLifecycleRoute } from './ovs-lifecycle';
+  import OVSLifecyclePreflightAction from './OVSLifecyclePreflightAction.svelte';
   import {
     statisticDetailID,
     watchStatisticNotifications,
@@ -934,7 +935,8 @@
                     <pre>{JSON.stringify(resource, null, 2)}</pre>
                   </details>{/if}
               </section>
-              {#if jobDetail && resource.operation === 'preflightOVSLifecycle' && resource.lifecycle_preflight &&
+              {#if jobDetail && (resource.operation === 'preflightOVSLifecycle' || resource.operation === 'recheckOVSLifecyclePreflight') &&
+                resource.lifecycle_preflight &&
                 resource.owner_id === $model.session?.principal_id && $model.sessionReady &&
                 canReadOVSLifecycle($model.session) && has($model.session, 'ovs.lifecycle.manage')}
                 {@const assessment = resource.lifecycle_preflight as OVSLifecyclePreflightEvidence}
@@ -951,7 +953,21 @@
                     {/if}
                   </dl>
                   {#if reason}<p>{reason}</p>{/if}
-                  <Link href={ovsLifecycleRoute}>{t('Review current lifecycle evidence', '审阅当前生命周期证据')}</Link>
+                  {#if assessment.comparison}
+                    <h3>{t('Comparison with the original preflight', '与原预检比较')}</h3>
+                    <p role="status">{lifecycleComparisonReason(assessment.comparison.reason, locale)}</p>
+                    {#if ovsLifecycleRecheckPath(assessment.comparison.original_job_id)}
+                      <p><Link href={`/operations/jobs/${assessment.comparison.original_job_id}`}>{t('Open original preflight', '打开原预检')}</Link></p>
+                    {/if}
+                  {/if}
+                  <p><Link href={ovsLifecycleRoute}>{t('Review current lifecycle evidence', '审阅当前生命周期证据')}</Link></p>
+                  {#if desktop && canRecordOVSLifecycle($model.session) && resource.operation === 'preflightOVSLifecycle' &&
+                    resource.request_epoch === $model.session?.request_epochs.management && typeof resource.id === 'string'}
+                    {@const originalJobID = resource.id}
+                    <OVSLifecyclePreflightAction {locale} recheck busy={$model.busy || !!$model.pending} elevated={lifecycleElevationActive($model.session, performance.timeOrigin + tick)}
+                      verify={(password) => controller.elevate(password)}
+                      run={() => controller.recordLifecyclePreflight(desktop, originalJobID)} />
+                  {/if}
                 </section>
               {/if}
               {#if $model.sessionReady && path.startsWith('/operations/jobs/') && canObserveDiagnostics($model.session) && isLinkLACPJob(resource, $model.session)}
@@ -977,6 +993,15 @@
             <p class="notice" role="status">{t('Loading OVS Lifecycle…', '正在加载 OVS 生命周期…')}</p>
           {:then { default: OVSLifecycle }}
             <OVSLifecycle load={$model.ovsLifecycle} {expert} {locale} refresh={() => controller.refresh()} />
+            {#if desktop && $model.sessionReady && canRecordOVSLifecycle($model.session) && $model.ovsLifecycle.status === 'ready' &&
+              canSampleLifecyclePreflight($model.ovsLifecycle.value)}
+              <section class="panel" aria-labelledby="record-ovs-preflight">
+                <h2 id="record-ovs-preflight">{t('Record reviewed inputs', '记录已审阅输入')}</h2>
+                <OVSLifecyclePreflightAction {locale} busy={$model.busy || !!$model.pending} elevated={lifecycleElevationActive($model.session, performance.timeOrigin + tick)}
+                  verify={(password) => controller.elevate(password)}
+                  run={() => controller.recordLifecyclePreflight(desktop)} />
+              </section>
+            {/if}
           {:catch}
             <p class="notice warning" role="alert">{t('The OVS Lifecycle page could not load.', '无法加载 OVS 生命周期页面。')}</p>
           {/await}

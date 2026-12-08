@@ -130,14 +130,21 @@ func (t trustSnapshot) verifyPath(peerDER [][]byte, now time.Time, usage x509.Ex
 	if err != nil || len(chains) != 1 || !slices.EqualFunc(chains[0], path, sameCert) {
 		return errPeerPath
 	}
+	revoked := false
 	for i, crl := range t.issuerCRLs {
 		child, issuer := path[i], path[i+1]
 		if !bytes.Equal(child.AuthorityKeyId, issuer.SubjectKeyId) {
 			return errPeerPath
 		}
-		if err = verifyFullCRL(crl, child, issuer, now); err != nil {
+		err = verifyFullCRL(crl, child, issuer, now)
+		if errors.Is(err, errPeerRevoked) {
+			revoked = true
+		} else if err != nil {
 			return err
 		}
+	}
+	if revoked {
+		return errPeerRevoked
 	}
 	return nil
 }

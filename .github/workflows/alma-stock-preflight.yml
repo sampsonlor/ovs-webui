@@ -198,6 +198,23 @@ jobs:
         if: env.PILOT_MODE != 'ovs-only'
         with:
           go-version-file: go.mod
+      - name: Check out the frozen signed repository metadata
+        if: env.PILOT_STOCK_PROFILE == 'review-20261207'
+        shell: bash
+        env:
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          frozen="$RUNNER_TEMP/alma-reviewed-source"
+          revision=7a586785f82b9549c4355e9ef3f041f21193354b
+          mkdir -m 0700 -- "$frozen"
+          git -C "$frozen" init --quiet
+          git -C "$frozen" fetch --quiet --no-tags --depth=1 \
+            https://github.com/sampsonlor/ovs-webui.git refs/tags/alma9-review-20261207-source
+          test "$(git -C "$frozen" rev-parse 'FETCH_HEAD^{commit}')" = "$revision"
+          git -C "$frozen" -c core.hooksPath=/dev/null checkout --quiet --detach "$revision"
+          test "$(git -C "$frozen" rev-parse HEAD)" = "$revision"
       - name: Verify provenance and stage the signed native inputs
         shell: bash
         timeout-minutes: 15
@@ -211,9 +228,14 @@ jobs:
             echo '::error::Supply the Linux package upgrade pairs run ID for the exact candidate revision.'
             exit 1
           fi
+          source_args=()
+          if [[ "$PILOT_STOCK_PROFILE" == 'review-20261207' ]]; then
+            frozen="$RUNNER_TEMP/alma-reviewed-source/$PILOT_ARCH"
+            source_args=(--signed-indices "$frozen/indices" --objects "$frozen/objects")
+          fi
           python3 -B tests/packaging/alma9_rpm_pilot_inputs.py --arch "$PILOT_ARCH" \
             --candidate "$CANDIDATE_COMMIT" --package-run "$PACKAGE_RUN_ID" --format "$PILOT_FORMAT" \
-            --evidence-profile "$PILOT_STOCK_PROFILE" --output "$RUNNER_TEMP/alma-pilot-inputs"
+            --evidence-profile "$PILOT_STOCK_PROFILE" --output "$RUNNER_TEMP/alma-pilot-inputs" "${source_args[@]}"
       - name: Prepare QEMU on the disposable runner
         shell: bash
         run: |

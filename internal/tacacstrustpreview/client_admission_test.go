@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sampsonlor/ovs-webui/internal/secret"
 )
 
 func TestClientCertificateAdmissionExactCSRAndFullIssuerCoverage(t *testing.T) {
@@ -107,6 +109,91 @@ func TestClientCertificateAdmissionExactCSRAndFullIssuerCoverage(t *testing.T) {
 	}
 }
 
+func TestClientRevocationRefreshUsesExactMonotonicEvidence(t *testing.T) {
+	now := time.Date(2026, time.December, 3, 8, 0, 0, 0, time.UTC)
+	const identity = "switch.example.test"
+	csr, stored, err := NewClientRequest(identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := x509.ParseCertificateRequest(csr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, rootKey := issueClientTestCA(t, now, 11, nil, nil)
+	issuer, issuerKey := issueClientTestCA(t, now, 12, root, rootKey)
+	leaf := issueClientTestCertificate(t, &x509.Certificate{
+		SerialNumber: big.NewInt(13), DNSNames: []string{identity},
+		NotBefore: now.Add(-2 * time.Hour), NotAfter: now.Add(2 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}, issuer, request.PublicKey, issuerKey)
+	rootCRL := issueClientTestCRL(t, now, now.Add(2*time.Hour), root, rootKey, nil)
+	old := ClientTrust{
+		Identity: identity, ManifestSHA256: strings.Repeat("a", 64), Anchor: admitTestPin(root.Raw),
+		Chain: []Material{admitTestPin(leaf.Raw), admitTestPin(issuer.Raw)},
+		CRLs:  []Material{issueClientTestCRL(t, now, now.Add(time.Minute), issuer, issuerKey, nil), rootCRL},
+	}
+	admitted, changed, err := AdmitClientCertificate(stored, old, now)
+	if err != nil || !changed {
+		t.Fatal("admit", err)
+	}
+	advance := func(pin string, number int64, issued time.Time, serial *big.Int) ClientTrust {
+		next := old
+		next.ManifestSHA256 = strings.Repeat(pin, 64)
+		next.CRLs = []Material{issueClientTestNumberedCRL(t, issued, now.Add(2*time.Hour), issuer, issuerKey, number, serial), rootCRL}
+		return next
+	}
+	reviewTime := now.Add(time.Hour)
+	next := advance("b", 2, now, nil)
+	reject := func(from secret.Value, archived, candidate ClientTrust, want error) {
+		t.Helper()
+		if _, changed, revoked, err := RefreshClientRevocation(from, archived, candidate, reviewTime); !errors.Is(err, want) || changed || revoked {
+			t.Fatalf("refresh changed=%v revoked=%v err=%v, want %v", changed, revoked, err, want)
+		}
+	}
+	reject(admitted, old, advance("b", 1, now, nil), ClientRevocationSequence)
+	reject(admitted, old, advance("b", 2, now.Add(-90*time.Minute), nil), ClientRevocationSequence)
+	alternative := next
+	otherLeaf := &x509.Certificate{
+		SerialNumber: big.NewInt(14), DNSNames: []string{identity},
+		NotBefore: leaf.NotBefore, NotAfter: leaf.NotAfter,
+		KeyUsage: leaf.KeyUsage, ExtKeyUsage: leaf.ExtKeyUsage,
+	}
+	alternative.Chain = []Material{admitTestPin(issueClientTestCertificate(t, otherLeaf, issuer, request.PublicKey, issuerKey).Raw), old.Chain[1]}
+	reject(admitted, old, alternative, ClientRevocationSequence)
+	tampered := old
+	tampered.CRLs = []Material{{SHA256: old.CRLs[0].SHA256, DER: next.CRLs[0].DER}, rootCRL}
+	reject(admitted, tampered, next, ClientRevocationSequence)
+	renewed, changed, revoked, err := RefreshClientRevocation(admitted, old, next, reviewTime)
+	if err != nil || !changed || revoked {
+		t.Fatalf("valid refresh changed=%v revoked=%v err=%v", changed, revoked, err)
+	}
+	if _, changed, revoked, err = RefreshClientRevocation(renewed, old, next, reviewTime); err != nil || changed || revoked {
+		t.Fatalf("refresh replay changed=%v revoked=%v err=%v", changed, revoked, err)
+	}
+	if _, err = loadAdmittedClientTLS(renewed, next, reviewTime); err != nil {
+		t.Fatal("renewed credential unusable", err)
+	}
+	wrongPrevious := next
+	wrongPrevious.ManifestSHA256 = strings.Repeat("e", 64)
+	reject(renewed, wrongPrevious, next, ClientRevocationSequence)
+	withdraw := advance("c", 3, now.Add(time.Minute), leaf.SerialNumber)
+	incomplete := withdraw
+	incomplete.CRLs = []Material{withdraw.CRLs[0], {}}
+	reject(renewed, next, incomplete, ClientRevocationUnknown)
+	retired, changed, revoked, err := RefreshClientRevocation(renewed, next, withdraw, reviewTime)
+	if err != nil || !changed || !revoked {
+		t.Fatalf("signed revocation changed=%v revoked=%v err=%v", changed, revoked, err)
+	}
+	if _, changed, revoked, err = RefreshClientRevocation(retired, next, withdraw, reviewTime); err != nil || changed || !revoked {
+		t.Fatalf("revocation replay changed=%v revoked=%v err=%v", changed, revoked, err)
+	}
+	if _, err = loadAdmittedClientTLS(retired, next, reviewTime); !errors.Is(err, ClientCertificateRevoked) {
+		t.Fatal("previous approval reused after revocation", err)
+	}
+	reject(retired, withdraw, advance("d", 4, now.Add(2*time.Minute), nil), ClientCertificateRevoked)
+}
+
 func issueClientTestCA(t *testing.T, now time.Time, id int64, parent *x509.Certificate, issuerKey ed25519.PrivateKey) (*x509.Certificate, ed25519.PrivateKey) {
 	t.Helper()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
@@ -140,9 +227,14 @@ func issueClientTestCertificate(t *testing.T, cert, issuer *x509.Certificate, pu
 
 func issueClientTestCRL(t *testing.T, now, expiry time.Time, issuer *x509.Certificate, signer crypto.Signer, revoked *big.Int) Material {
 	t.Helper()
-	list := &x509.RevocationList{Number: big.NewInt(1), ThisUpdate: now.Add(-time.Hour), NextUpdate: expiry}
+	return issueClientTestNumberedCRL(t, now.Add(-time.Hour), expiry, issuer, signer, 1, revoked)
+}
+
+func issueClientTestNumberedCRL(t *testing.T, issued, expiry time.Time, issuer *x509.Certificate, signer crypto.Signer, number int64, revoked *big.Int) Material {
+	t.Helper()
+	list := &x509.RevocationList{Number: big.NewInt(number), ThisUpdate: issued, NextUpdate: expiry}
 	if revoked != nil {
-		list.RevokedCertificateEntries = []x509.RevocationListEntry{{SerialNumber: revoked, RevocationTime: now.Add(-90 * time.Minute), ReasonCode: 1}}
+		list.RevokedCertificateEntries = []x509.RevocationListEntry{{SerialNumber: revoked, RevocationTime: issued.Add(-30 * time.Minute), ReasonCode: 1}}
 	}
 	der, err := x509.CreateRevocationList(rand.Reader, list, issuer, signer)
 	if err != nil {

@@ -178,6 +178,32 @@ full signed CRL while it is current. The command withholds changed approvals
 or replacement certificates. Live mutual TLS and later AAA trial activation
 require separately verified current trust and Local emergency access.
 
+### Advance the staged client's issuer CRLs
+
+Before a staged CRL expires, archive the current approved manifest and its public DER files.
+Prepare a separately pinned replacement manifest of the same format, with the same client
+name, exact leaf and issuing chain, and trust anchor. Obtain current full signed CRLs from
+each issuing CA. Every changed CRL needs a greater CRL Number and a This Update time at
+least as recent as the archived list. An unchanged list can be retained while it is current.
+
+During an approved maintenance window with Manager stopped, run:
+
+```sh
+sudo /usr/libexec/ovs-mgrd --refresh-tacacs-client-crls /etc/ovs-webui/tacacs-client-next.json \
+  --tacacs-client-certificate-sha256 "$reviewed_next_manifest_sha256" \
+  --previous-tacacs-client-certificate /etc/ovs-webui/tacacs-client-current.json \
+  --previous-tacacs-client-certificate-sha256 "$reviewed_current_manifest_sha256"
+```
+
+Check the report before running further trials. `refreshed` records the replacement approval.
+Update the separately reviewed transport references to its exact manifest, then recheck the
+provider binding and readiness. `revoked` means a signed CRL has retired the sealed credential
+and all approvals for that slot are withheld from TLS. Keep Local authentication in service
+and handle replacement through the approved credential recovery procedure. `withheld` means
+the guard or approval check failed. A retry of the same successfully committed change leaves
+the encrypted record intact while the replacement CRLs are current. After restoring an older
+backup, obtain current issuer material and recheck the credential before any provider trial.
+
 ## Bounded live mutual TLS observation
 
 Follow an approved maintenance window and stop Manager before invoking the

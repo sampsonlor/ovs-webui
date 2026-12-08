@@ -168,3 +168,42 @@ func TestInspectionPlanRetainsOnlyCurrentReviewedStageInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestCompareInspectionsRequiresExactSampleAndCompleteStagedInputs(t *testing.T) {
+	review, report := settledInspectionFixture(t)
+	now := reviewedAt
+	plan, err := PrepareInspectionPlan(now, review, report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.StageInputs = &InspectionStageInputs{
+		ArchiveSetSHA256: strings.Repeat("a", 64), TargetSchemaSHA256: strings.Repeat("b", 64),
+		ManagementBackup: DurablePairIdentity{PairID: fixtureGeneration, ManifestSHA256: strings.Repeat("c", 64)},
+		SourceRelease:    "3.3.0-1ubuntu3.2", TargetRelease: "3.3.9-0ubuntu0.24.04.1",
+	}
+	for _, tc := range []struct {
+		name, state string
+		change      func(*InspectionPlan)
+	}{
+		{"independent observation", "unchanged", func(*InspectionPlan) {}},
+		{"missing materials", "unproven", func(p *InspectionPlan) { p.StageInputs = nil }},
+		{"changed packages", "changed", func(p *InspectionPlan) { p.PackageStatus = strings.Repeat("e", 64) }},
+		{"changed generation", "changed", func(p *InspectionPlan) { p.Generation = otherGeneration }},
+		{"changed OVSDB root", "changed", func(p *InspectionPlan) { p.Root = otherGeneration }},
+		{"lost monitor continuity", "changed", func(p *InspectionPlan) { p.MonitorLossEpoch++ }},
+		{"changed archive", "changed", func(p *InspectionPlan) { p.StageInputs.ArchiveSetSHA256 = strings.Repeat("d", 64) }},
+		{"changed backup", "changed", func(p *InspectionPlan) { p.StageInputs.ManagementBackup.ManifestSHA256 = strings.Repeat("e", 64) }},
+		{"incomplete backup", "unproven", func(p *InspectionPlan) { p.StageInputs.ManagementBackup.ManifestSHA256 = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := plan
+			separateMaterials := *plan.StageInputs
+			next.StageInputs = &separateMaterials
+			tc.change(&next)
+			got := CompareInspections(fixtureGeneration, plan, next)
+			if got.State != tc.state || got.OriginalJobID != fixtureGeneration || !got.Valid() {
+				t.Fatalf("unexpected comparison: %+v", got)
+			}
+		})
+	}
+}

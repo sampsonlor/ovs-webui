@@ -2,6 +2,48 @@ package lifecycle
 
 import "time"
 
+// InspectionComparison compares two point-in-time observations. It says
+// nothing about continuity between samples or authority to dispatch an upgrade.
+type InspectionComparison struct {
+	OriginalJobID string `json:"original_job_id"`
+	State         string `json:"state"`
+	Reason        string `json:"reason"`
+}
+
+func (c InspectionComparison) Valid() bool {
+	switch c.State {
+	case "unchanged":
+		return c.Reason == "recorded-inputs-match"
+	case "changed":
+		return c.Reason == "inspection-scope-changed" || c.Reason == "stage-materials-changed"
+	case "unproven":
+		return c.Reason == "staged-inputs-unproven"
+	default:
+		return false
+	}
+}
+
+func CompareInspections(originalJobID string, original, current InspectionPlan) *InspectionComparison {
+	comparison := &InspectionComparison{
+		OriginalJobID: originalJobID, State: "unproven", Reason: "staged-inputs-unproven",
+	}
+	if !original.ValidStageInputs() || !current.ValidStageInputs() {
+		return comparison
+	}
+	oldMaterials, newMaterials := original.StageInputs, current.StageInputs
+	original.StageInputs, current.StageInputs = nil, nil
+	switch {
+	case original != current:
+		comparison.State, comparison.Reason = "changed", "inspection-scope-changed"
+	case oldMaterials == nil || newMaterials == nil:
+	case *oldMaterials != *newMaterials:
+		comparison.State, comparison.Reason = "changed", "stage-materials-changed"
+	default:
+		comparison.State, comparison.Reason = "unchanged", "recorded-inputs-match"
+	}
+	return comparison
+}
+
 // InspectionStageInputs identifies verified inputs for later upgrade planning.
 // It records a point-in-time observation. A queued or restarted upgrade must
 // establish its own authority, native transition and recovery evidence.

@@ -90,8 +90,8 @@ func (r *Repository) ExecuteAuth(ctx context.Context, credential string, input a
 	if op.ID == captureOperation {
 		return r.prepareCapture(ctx, credential, input)
 	}
-	if op.ID == lifecycle.InspectionOperation {
-		return r.preflightOVSLifecycle(ctx, credential, input)
+	if lifecycle.InspectionJobOperation(op.ID) {
+		return r.preflightOVSLifecycle(ctx, credential, input, op.ID, path["job_id"])
 	}
 	if op.ID == "restartManagementService" {
 		return r.restartManagementService(ctx, credential, input)
